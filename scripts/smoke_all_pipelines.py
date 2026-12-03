@@ -40,9 +40,12 @@ REQUIRED_PROV_KEYS = (
     "jamica_commit",
     "jamica_file",
     "jamica_tree_digest",
+    "harness_commit",
     "jax_version",
     "actual_backend",
     "device",
+    "gpu_slice",
+    "ptxas_version",
     "requested_chunk_size",
     "effective_chunk_size",
 )

@@ -25,9 +25,9 @@
 set -o pipefail
 
 cd "$SLURM_SUBMIT_DIR"          # benchmark/cc_benchmark/sweep/
-source ../fir_env.sh || exit 1  # modules (env.local may rename cuda/cudnn) + .venv_fir + BIDS roots
+source ../fir_env.sh || exit 1  # modules (cuda/12.9) + venv + BIDS roots
 REPO_ROOT="${REPO_ROOT:-$(cd "$SLURM_SUBMIT_DIR/../../.." && pwd)}"
-export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-$REPO_ROOT/.venv_fir/bin/python}"
+export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}/bin/python}"
 source ../assert_jamica.sh || exit 1
 
 # The fit must run on the GPU: a CPU-only jaxlib produces a complete-looking sweep

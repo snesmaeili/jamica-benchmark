@@ -8,8 +8,8 @@
 #SBATCH --output=logs/bench-gpu-%j.out
 #SBATCH --error=logs/bench-gpu-%j.err
 
-source "${AMICA_BENCH_VENV:-${AMICA_BENCH_REPO:-.}/.venv_fir}/bin/activate"
-module load cuda/12.6 2>/dev/null || true
+module purge && module load StdEnv/2023 python/3.11 cuda/12.9
+source "${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}/bin/activate"
 export JAX_PLATFORMS=gpu
 
 for SEED in 0 1 2; do

@@ -7,7 +7,7 @@
 #SBATCH --output=logs/profile-cpu-%j.out
 #SBATCH --error=logs/profile-cpu-%j.err
 
-source "${AMICA_BENCH_VENV:-${AMICA_BENCH_REPO:-.}/.venv_fir}/bin/activate"
+source "${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}/bin/activate"
 export JAX_PLATFORMS=cpu
 export OMP_NUM_THREADS=4
 

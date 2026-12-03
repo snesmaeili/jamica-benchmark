@@ -1,16 +1,17 @@
 #!/bin/bash
-# Resources, account, partition, and array are supplied explicitly at sbatch time.
+# Resources, partition, and array may be overridden explicitly at sbatch time.
 #SBATCH --job-name=heldout-mir
+#SBATCH --account=def-kjerbi_gpu
+#SBATCH --gres=gpu:h100:1
 #SBATCH --output=heldout_%A_%a.out
 #SBATCH --error=heldout_%A_%a.err
 
 set -euo pipefail
-module purge
-module load StdEnv/2023 python/3.11 scipy-stack cuda/12.9 cudnn
+module purge && module load StdEnv/2023 python/3.11 "${AMICA_CUDA_MODULE:-cuda/12.9}"
 
 : "${AMICA_BENCHMARK_ROOT:?set AMICA_BENCHMARK_ROOT}"
 : "${AMICA_PACKAGE_REPO:?set AMICA_PACKAGE_REPO}"
-: "${AMICA_ENV:?set AMICA_ENV to the paper virtual environment}"
+AMICA_ENV="${AMICA_ENV:-${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}}"
 : "${HELDOUT_DATASET:?set HELDOUT_DATASET}"
 : "${HELDOUT_N_COMPONENTS:?set HELDOUT_N_COMPONENTS}"
 : "${HELDOUT_OUTPUT_DIR:?set HELDOUT_OUTPUT_DIR}"

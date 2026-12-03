@@ -10,7 +10,7 @@
 # Explicit library paths for compiled amica17_narval
 export LD_LIBRARY_PATH=/cvmfs/soft.computecanada.ca/easybuild/software/2023/x86-64-v3/Compiler/gcc12/openmpi/4.1.5/lib:/cvmfs/soft.computecanada.ca/easybuild/software/2023/x86-64-v3/Compiler/gcccore/hwloc/2.9.1/lib:/cvmfs/soft.computecanada.ca/easybuild/software/2023/x86-64-v3/Core/flexiblascore/3.3.1/lib64:/cvmfs/soft.computecanada.ca/gentoo/2023/x86-64-v3/lib64:/cvmfs/soft.computecanada.ca/gentoo/2023/x86-64-v3/usr/lib64:${LD_LIBRARY_PATH}
 
-source "${AMICA_BENCH_VENV:-${AMICA_BENCH_REPO:-.}/.venv_fir}/bin/activate"
+source "${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}/bin/activate"
 export JAX_PLATFORMS=cpu
 export OMP_NUM_THREADS=4
 

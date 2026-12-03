@@ -25,13 +25,12 @@ set -euo pipefail
 # rsync local for inspection (never analyse on fir).
 
 REPO="${AMICA_REPO:-${AMICA_BENCH_SCRATCH:-/scratch/$USER}/amica-autoselect}"          # amica-python @ feat/auto-select
-VENV="${AMICA_BENCH_VENV:-${AMICA_VENV:-${AMICA_BENCH_REPO:-.}/.venv_fir}}"
+VENV="${AMICA_BENCH_VENV:-${AMICA_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}}"
 SCHL="${SCHL_DIR:-${AMICA_BENCH_REPO:-.}/benchmark/cc_benchmark/schl}"
 export BIDS_ROOT_DS4505="${BIDS_ROOT_DS4505:-/project/rrg-kjerbi/datasets/openneuro/ds004505/raw_bids}"
 OUT="${AMICA_BENCH_SCRATCH:-/scratch/$USER}/schl_pilot"; mkdir -p "$OUT"
 
-module purge
-module load StdEnv/2023 python/3.11 scipy-stack cuda/12.6 cudnn
+module purge && module load StdEnv/2023 python/3.11 "${AMICA_CUDA_MODULE:-cuda/12.9}"
 [ -n "${CUDA_HOME:-}" ] && export XLA_FLAGS="--xla_gpu_cuda_data_dir=$CUDA_HOME"
 export XDG_CACHE_HOME="/scratch/$USER/.cache"; mkdir -p "$XDG_CACHE_HOME"
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"

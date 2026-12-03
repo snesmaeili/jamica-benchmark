@@ -8,7 +8,7 @@
 # Source this, do not execute it:
 #     source pamica_env.sh
 #
-# Loading cuda/12.6 is NOT optional for GPU runs and the failure is misleading
+# Loading cuda/12.9 is NOT optional for GPU runs and the failure is misleading
 # without it: torch reports cuda.is_available() == True and nvidia-smi shows the
 # H100 with 80 GiB free, but CUDA context creation then fails and every
 # allocation -- including a 1 MiB one, and torch.cuda.mem_get_info() itself --
@@ -34,11 +34,7 @@ mkdir -p "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$PIP_CACHE_DIR"
 _PAMICA_ENV_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ -f "$_PAMICA_ENV_DIR/env.local" ] && source "$_PAMICA_ENV_DIR/env.local"
 
-module purge
-module load StdEnv/2023 || true
-module load python/3.12
-module load cuda/12.6
-module load cudnn
+module purge && module load StdEnv/2023 python/3.12 "${AMICA_CUDA_MODULE:-cuda/12.9}"
 
 # Dataset paths, shared with fir_env.sh so both read the same recordings.
 export BIDS_ROOT_DS4505="${BIDS_ROOT_DS4505:-/project/rrg-kjerbi/datasets/openneuro/ds004505/raw_bids}"

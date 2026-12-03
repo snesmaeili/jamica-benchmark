@@ -45,10 +45,9 @@ export XDG_CACHE_HOME="/scratch/$USER/.cache"
 export PIP_CACHE_DIR="/scratch/$USER/.cache/pip"
 mkdir -p "$XDG_CACHE_HOME" "$PIP_CACHE_DIR"
 
-module purge
-module load StdEnv/2023 python/3.11 scipy-stack
-if [ "${AMICA_REVAL_GPU:-0}" = "1" ]; then
-  module load cuda/12.6 cudnn
+module purge && module load StdEnv/2023 python/3.11 "${AMICA_CUDA_MODULE:-cuda/12.9}"
+if [ "${AMICA_LOAD_SCIPY_STACK:-0}" = "1" ]; then
+  module load scipy-stack/2026a || true
 fi
 
 AMICA_REVAL_BASE="${AMICA_REVAL_BASE:-/scratch/$USER/amica_reval}"

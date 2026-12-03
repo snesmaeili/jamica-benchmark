@@ -39,14 +39,23 @@ source fir_env.sh || exit 1
 # package is a different project (imported as `amica`), and a global path would
 # shadow whatever shares a module name with the checkout.
 REPO_ROOT="${REPO_ROOT:-$(cd "$SLURM_SUBMIT_DIR/../.." && pwd)}"
-export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-$REPO_ROOT/.venv_fir/bin/python}"
-
-# The competitor venvs were built by setup_competitors.sh / setup_pamica.sh under
-# the older clones on fir; override per site. Left unset, every competitor run
-# dies instantly with "venv python missing" and the task still exits 0, so the
-# array looks like it succeeded while producing nothing.
-export COMPETITORS_VENV="${COMPETITORS_VENV:-/scratch/$USER/jamica/.venv_competitors/bin/python}"
-export PAMICA_VENV="${PAMICA_VENV:-/scratch/$USER/jamica-benchmark/.venv_pamica/bin/python}"
+export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}/bin/python}"
+if [ -z "${COMPETITORS_VENV:-}" ]; then
+    if [ -x "$REPO_ROOT/.venv_competitors/bin/python" ]; then
+        COMPETITORS_VENV="$REPO_ROOT/.venv_competitors/bin/python"
+    else
+        COMPETITORS_VENV="/scratch/$USER/jamica/.venv_competitors/bin/python"
+    fi
+fi
+export COMPETITORS_VENV
+if [ -z "${PAMICA_VENV:-}" ]; then
+    if [ -x "$REPO_ROOT/.venv_pamica/bin/python" ]; then
+        PAMICA_VENV="$REPO_ROOT/.venv_pamica/bin/python"
+    else
+        PAMICA_VENV="/scratch/$USER/jamica-benchmark/.venv_pamica/bin/python"
+    fi
+fi
+export PAMICA_VENV
 for _v in "$AMICA_PYTHON_VENV" "$COMPETITORS_VENV" "$PAMICA_VENV"; do
     [ -x "$_v" ] || { echo "FATAL: no interpreter at $_v" >&2; exit 1; }
 done
@@ -72,6 +81,6 @@ mkdir -p "$AMICA_COMPARATOR_RESULTS"
 # 1.99 s full batch at 785k samples, scaling with sample count) the pair comes
 # to roughly 12 minutes plus preprocessing. 90 minutes is generous.
 echo "=== memory re-check: ds004505 sub-0${SUBJECT}, 64 components, 60 iterations ==="
-python ../comparator/implementation_perf.py     --dataset ds004505     --subject "$SUBJECT"     --input-level "${AMICA_INPUT_LEVEL:-bids}"     --n-components 64     --max-iter 60     --amica-device cpu --competitor-device cpu     --amica-chunk-size auto     --out-tag "mem_recheck/sub-0${SUBJECT}"     --skip amica_python_numpy pyamica_torch scott_huberty_torch pamica_torch
+python ../comparator/implementation_perf.py     --dataset ds004505     --subject "$SUBJECT"     --input-level "${AMICA_INPUT_LEVEL:-bids}"     --n-components 64     --max-iter 60     --amica-device cpu --competitor-device cpu     --amica-chunk-size auto     --out-tag "mem_recheck/sub-0${SUBJECT}"     --skip amica_python_numpy pyamica_torch scott_huberty_torch scott_huberty_torch_daarem pamica_torch
 
 echo "=== DONE sub-0${SUBJECT}. Results under $AMICA_COMPARATOR_RESULTS/ ==="

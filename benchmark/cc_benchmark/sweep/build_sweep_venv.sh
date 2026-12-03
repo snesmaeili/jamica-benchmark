@@ -18,7 +18,7 @@ set -eo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"      # benchmark/cc_benchmark/sweep
 CC="$(cd "$HERE/.." && pwd)"                              # benchmark/cc_benchmark
 REPO_ROOT="$(cd "$CC/../.." && pwd)"
-VENV="$REPO_ROOT/.venv_fir"
+VENV="${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}"
 
 [ -f "$CC/env.local" ] && source "$CC/env.local"
 export XDG_CACHE_HOME="/scratch/$USER/.cache"
@@ -27,12 +27,7 @@ mkdir -p "$PIP_CACHE_DIR"
 
 [ -f /cvmfs/soft.computecanada.ca/config/profile/bash.sh ] && \
   source /cvmfs/soft.computecanada.ca/config/profile/bash.sh
-module purge
-module load StdEnv/2023 python/3.11 scipy-stack/2026a
-if [ "${SWEEP_GPU:-0}" = "1" ]; then
-    module load "${AMICA_CUDA_MODULE:-cuda/12.6}"
-    module load "${AMICA_CUDNN_MODULE:-cudnn}" || echo "WARN: no cudnn module; jax ships its own cuDNN wheel" >&2
-fi
+module purge && module load StdEnv/2023 python/3.11 "${AMICA_CUDA_MODULE:-cuda/12.9}"
 set -u
 
 complete() {

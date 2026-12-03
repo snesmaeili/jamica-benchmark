@@ -11,16 +11,9 @@ export XDG_DATA_HOME="/scratch/$USER/.local/share"
 export PIP_CACHE_DIR="/scratch/$USER/.cache/pip"
 mkdir -p "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$PIP_CACHE_DIR"
 
-module purge
-module load StdEnv/2023 || true
-module load python/3.11
-module load scipy-stack/2026a   # same pin as cc_benchmark/fir_env.sh (numpy 2.4.2 / scipy 1.17.0)
+module purge && module load StdEnv/2023 python/3.11 "${AMICA_CUDA_MODULE:-cuda/12.9}"
 
-# CUDA only needed for jax_gpu jobs but loading is harmless on CPU
-module load cuda/12.6
-module load cudnn
-
-if [ -n "$CUDA_HOME" ]; then
+if [ -n "${CUDA_HOME:-}" ]; then
     export XLA_FLAGS="--xla_gpu_cuda_data_dir=$CUDA_HOME"
 fi
 
@@ -37,10 +30,11 @@ export OPENBLAS_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export AMICA_SYNTH_RESULTS_DIR="${AMICA_SYNTH_RESULTS_DIR:-/scratch/$USER/amica_python_synthetic_v1}"
 mkdir -p "$AMICA_SYNTH_RESULTS_DIR"
 
-# Reuse the real-data venv -- amica-python is the same package
+# Reuse the fir CUDA 12.9 venv (overridable via AMICA_BENCH_VENV / AMICA_VENV)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-VENV_PATH="$REPO_ROOT/.venv_fir"
+VENV_PATH="${AMICA_BENCH_VENV:-${AMICA_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}}"
+export AMICA_BENCH_VENV="$VENV_PATH"
 
 if [ ! -d "$VENV_PATH" ]; then
     echo "ERROR: expected venv at $VENV_PATH (set up by cc_benchmark/fir_env.sh on its first run)." >&2

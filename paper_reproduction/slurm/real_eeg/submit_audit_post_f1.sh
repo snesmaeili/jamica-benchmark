@@ -21,8 +21,8 @@
 # Time: pre-F1 took 72s for 2000 iters on A100. 1h is plenty.
 mkdir -p logs
 
-module load cuda/12.6
-source "${AMICA_BENCH_VENV:-${AMICA_BENCH_REPO:-.}/.venv_fir}/bin/activate"
+module purge && module load StdEnv/2023 python/3.11 cuda/12.9
+source "${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}/bin/activate"
 
 export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
 export DS_PATH="${DS_PATH:-${BIDS_ROOT_DS4505:-${AMICA_BENCH_DATA:-/scratch/$USER/datasets}/ds004505}}"

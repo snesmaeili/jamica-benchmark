@@ -7,7 +7,7 @@
 #SBATCH --output=logs/parity-test-%j.out
 #SBATCH --error=logs/parity-test-%j.err
 module load StdEnv/2023 gcc/12.3 openmpi/4.1.5 flexiblas/3.3.1 2>/dev/null || module load gcc openmpi flexiblas 2>/dev/null || true
-source "${AMICA_BENCH_VENV:-${AMICA_BENCH_REPO:-.}/.venv_fir}/bin/activate"
+source "${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}/bin/activate"
 export JAX_PLATFORMS=cpu
 export OMP_NUM_THREADS=4
 python -u scripts/parity/validate_parity.py

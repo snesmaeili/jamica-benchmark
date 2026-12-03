@@ -34,16 +34,19 @@ REQUIRED_PROVENANCE_KEYS = (
     "jamica_commit",
     "jamica_file",
     "jamica_tree_digest",
+    "harness_commit",
     "jax_version",
     "actual_backend",
     "device",
+    "gpu_slice",
+    "ptxas_version",
     "requested_chunk_size",
     "effective_chunk_size",
 )
 
 
 def _iter_runnable_files():
-    exts = {".py", ".sh", ".sbatch", ".env"}
+    exts = {".py", ".sh", ".sbatch", ".env", ".yaml", ".yml"}
     this_file = Path(__file__).resolve()
     for path in sorted(REPO.rglob("*")):
         if ".git" in path.parts or "__pycache__" in path.parts or not path.is_file():
@@ -295,3 +298,73 @@ def test_make_main_figures_imports_and_wires_s4():
     main_src = inspect.getsource(mod.main)
     assert "make_supplementary_figure4()" in main_src
     assert "DEMO_NPZ" in main_src
+
+
+def test_no_cuda_12_6_or_forbidden_accounts_in_runnable_code():
+    pattern = re.compile(r"cuda/12\.6|def-kjerbi_cpu|def-shahabkb")
+    hits = []
+    for path in _iter_runnable_files():
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for lineno, line in enumerate(text.splitlines(), 1):
+            if pattern.search(line):
+                hits.append(f"{path.relative_to(REPO).as_posix()}:{lineno}: {line.strip()}")
+    assert hits == [], "Found forbidden cuda/12.6 or Slurm account references:\n" + "\n".join(hits)
+
+
+def test_datasets_yaml_valid_and_matches_conf_paths(monkeypatch, tmp_path):
+    from conf.paths import dataset_root, load_datasets_config
+
+    for rel in ("conf/datasets.yaml", "paper_reproduction/conf/datasets.yaml"):
+        cfg = load_datasets_config(REPO / rel)
+        for name in ("ds004505", "ds004504", "ds004621", "mne_sample"):
+            assert name in cfg, f"{rel} missing {name}"
+        assert cfg["ds004505"]["env_var"] == "BIDS_ROOT_DS4505"
+        assert cfg["ds004505"]["path"] == "/project/rrg-kjerbi/datasets/openneuro/ds004505/raw_bids"
+        assert cfg["ds004504"]["env_var"] == "BIDS_ROOT_DS4504"
+        assert cfg["ds004621"]["env_var"] == "BIDS_ROOT_DS4621"
+        assert cfg["mne_sample"]["path"] is None
+
+    # Verify env overrides always take precedence in dataset_root().
+    custom = tmp_path / "custom_4505"
+    monkeypatch.setenv("BIDS_ROOT_DS4505", str(custom))
+    assert dataset_root("ds004505") == custom
+
+
+def test_fir_env_uses_cuda129_and_overridable_default_venv():
+    fir_env = (REPO / "benchmark" / "cc_benchmark" / "fir_env.sh").read_text(encoding="utf-8")
+    assert "module purge && module load StdEnv/2023 python/3.11" in fir_env
+    assert "cuda/12.9" in fir_env
+    assert "cuda/12.6" not in fir_env
+    assert "/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129" in fir_env
+    assert "AMICA_BENCH_VENV" in fir_env
+    assert "ptxas --version" in fir_env
+
+
+def test_comparator_pins_daarem_and_common_provenance():
+    import tomllib
+
+    pins = tomllib.loads((REPO / "benchmark" / "cc_benchmark" / "pins.toml").read_text(encoding="utf-8"))
+    by_pkg = {
+        pkg["name"]: pkg
+        for venv in pins["venv"]
+        for pkg in venv["packages"]
+    }
+    assert by_pkg["pamica"]["commit"].startswith("d2edec8")
+    assert by_pkg["amica-python"]["commit"].startswith("e15e158")
+    assert by_pkg["amica-python"]["version"] == "0.1.2"
+    assert by_pkg["pyamica"]["commit"].startswith("a8a4d7e")
+    assert by_pkg["jamica"]["commit"].startswith("fa1fe4b")
+    assert by_pkg["jamica"]["install"] == "git"
+
+    impl_perf = (REPO / "benchmark" / "comparator" / "implementation_perf.py").read_text(encoding="utf-8")
+    assert "scott_huberty_torch_daarem" in impl_perf
+    assert "AMICA_SCOTT_OPTIMIZER" in impl_perf
+
+    common_path = REPO / "benchmark" / "comparator" / "runners" / "_common.py"
+    spec = importlib.util.spec_from_file_location("test_comparator_common_mod", common_path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    prov = mod.stack_provenance()
+    for key in ("python", "executable", "harness_commit", "gpu_slice", "ptxas_version", "packages", "stack"):
+        assert key in prov, f"_common.stack_provenance missing {key}"

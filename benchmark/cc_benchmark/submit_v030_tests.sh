@@ -25,7 +25,7 @@ set -o pipefail
 cd "$SLURM_SUBMIT_DIR"          # benchmark/cc_benchmark/
 source fir_env.sh || exit 1
 REPO_ROOT="${REPO_ROOT:-$(cd "$SLURM_SUBMIT_DIR/../.." && pwd)}"
-export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-$REPO_ROOT/.venv_fir/bin/python}"
+export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}/bin/python}"
 source assert_jamica.sh || exit 1
 
 OUT="${V030_TESTS_DIR:-/scratch/$USER/jamica_v030/tests}/job_${SLURM_JOB_ID:-manual}"

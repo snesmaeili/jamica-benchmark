@@ -24,9 +24,9 @@
 set -o pipefail
 
 cd "$SLURM_SUBMIT_DIR"          # benchmark/cc_benchmark/sweep/
-source ../fir_env.sh || exit 1  # modules + .venv_fir + BIDS roots (env.local); OMP threads = 64
+source ../fir_env.sh || exit 1  # modules + venv + BIDS roots (env.local); OMP threads = 64
 REPO_ROOT="${REPO_ROOT:-$(cd "$SLURM_SUBMIT_DIR/../../.." && pwd)}"
-export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-$REPO_ROOT/.venv_fir/bin/python}"
+export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}/bin/python}"
 source ../assert_jamica.sh || exit 1
 echo "node: $(hostname)  cpus: ${SLURM_CPUS_PER_TASK}  mem: $(free -g | awk '/Mem:/{print $2}') GB"
 

@@ -24,8 +24,10 @@
 set -o pipefail
 
 cd "$SLURM_SUBMIT_DIR"          # benchmark/cc_benchmark/
-source fir_env.sh || exit 1              # modules + .venv_fir + env.local (BIDS_ROOT, AMICA_RESULTS_DIR, ...)
+source fir_env.sh || exit 1              # modules (cuda/12.9) + venv + env.local (BIDS_ROOT, AMICA_RESULTS_DIR, ...)
 REPO_ROOT="$(cd "$SLURM_SUBMIT_DIR/../.." && pwd)"
+export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}/bin/python}"
+source "$SLURM_SUBMIT_DIR/assert_jamica.sh" || exit 1
 
 # installed == intended: assert the pinned competitor + pamica commits before the
 # orchestrator's first fit (these venvs are what implementation_perf.py launches).

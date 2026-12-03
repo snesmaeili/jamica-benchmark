@@ -27,30 +27,38 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=40G
-#SBATCH --array=0-5
+#SBATCH --array=0-6
 #SBATCH --output=%x-%A_%a.out
 #SBATCH --error=%x-%A_%a.err
 set -o pipefail
 
 cd "$SLURM_SUBMIT_DIR"          # benchmark/cc_benchmark/
-source fir_env.sh || exit 1               # modules + .venv_fir + env.local (BIDS_ROOT, AMICA_RESULTS_DIR, ...)
+source fir_env.sh || exit 1               # modules (cuda/12.9) + venv + env.local (BIDS_ROOT, AMICA_RESULTS_DIR, ...)
 
 # --- which jamica is measured -------------------------------------------------
-# Default: the `jamica` release installed in this checkout's .venv_fir by
-# fir_env.sh (pinned in pins.toml, [[venv]] fir). Set AMICA_SRC to a source
-# checkout to measure that instead: implementation_perf.py puts it on PYTHONPATH
-# for OUR runner only. It must not go on PYTHONPATH globally -- scott-huberty's
-# package is a different project (imported as `amica`), and a global path would
-# shadow whatever shares a module name with the checkout.
+# Default: the `jamica` installed in AMICA_BENCH_VENV (/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129)
+# pinned in pins.toml ([[venv]] fir). Set AMICA_SRC to a source checkout to measure
+# that instead: implementation_perf.py puts it on PYTHONPATH for OUR runner only.
 REPO_ROOT="${REPO_ROOT:-$(cd "$SLURM_SUBMIT_DIR/../.." && pwd)}"
-export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-$REPO_ROOT/.venv_fir/bin/python}"
+export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}/bin/python}"
 
-# The competitor venvs were built by setup_competitors.sh / setup_pamica.sh under
-# the older clones on fir; override per site. Left unset, every competitor run
-# dies instantly with "venv python missing" and the task still exits 0, so the
-# array looks like it succeeded while producing nothing.
-export COMPETITORS_VENV="${COMPETITORS_VENV:-/scratch/$USER/jamica/.venv_competitors/bin/python}"
-export PAMICA_VENV="${PAMICA_VENV:-/scratch/$USER/jamica-benchmark/.venv_pamica/bin/python}"
+# Resolve competitor venvs: explicit env var -> repo-local -> legacy scratch location.
+if [ -z "${COMPETITORS_VENV:-}" ]; then
+    if [ -x "$REPO_ROOT/.venv_competitors/bin/python" ]; then
+        COMPETITORS_VENV="$REPO_ROOT/.venv_competitors/bin/python"
+    else
+        COMPETITORS_VENV="/scratch/$USER/jamica/.venv_competitors/bin/python"
+    fi
+fi
+export COMPETITORS_VENV
+if [ -z "${PAMICA_VENV:-}" ]; then
+    if [ -x "$REPO_ROOT/.venv_pamica/bin/python" ]; then
+        PAMICA_VENV="$REPO_ROOT/.venv_pamica/bin/python"
+    else
+        PAMICA_VENV="/scratch/$USER/jamica-benchmark/.venv_pamica/bin/python"
+    fi
+fi
+export PAMICA_VENV
 for _v in "$AMICA_PYTHON_VENV" "$COMPETITORS_VENV" "$PAMICA_VENV"; do
     [ -x "$_v" ] || { echo "FATAL: no interpreter at $_v" >&2; exit 1; }
 done
@@ -76,7 +84,7 @@ source "$SLURM_SUBMIT_DIR/assert_jamica.sh" || exit 1
 #   fortran_amica17           5.96 s/iter -> ~3.6 h
 #   pyamica_torch             7.47 s/iter -> ~4.6 h   <- sets the 6 h request
 ALL_IMPLS=(amica_python_jax amica_python_jax_chunked pamica_torch \
-           scott_huberty_torch pyamica_torch fortran_amica17)
+           scott_huberty_torch scott_huberty_torch_daarem pyamica_torch fortran_amica17)
 KEEP="${ALL_IMPLS[$SLURM_ARRAY_TASK_ID]}"
 
 # The orchestrator runs every implementation per invocation, so isolating one
