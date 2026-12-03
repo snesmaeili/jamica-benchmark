@@ -53,6 +53,25 @@ def main() -> None:
     # large-negative tol makes neither stop fire -> runs the full max_iter. See the earlystop panel.
     _disable_es = os.environ.get("AMICA_DISABLE_EARLYSTOP", "0") == "1"
     _es_kw = dict(tol=-1e30) if _disable_es else {}
+    optimizer = (
+        os.environ.get("AMICA_SCOTT_OPTIMIZER")
+        or str(cfg.get("optimizer", "em"))
+    ).strip().lower()
+    if optimizer not in ("em", "daarem"):
+        raise ValueError(f"Unsupported amica-python optimizer {optimizer!r}; expected 'em' or 'daarem'")
+
+    import inspect
+    _init_params = inspect.signature(AMICA.__init__).parameters
+    _opt_kw: dict = {}
+    if "optimizer" in _init_params:
+        _opt_kw["optimizer"] = optimizer
+    elif optimizer != "em":
+        raise RuntimeError(
+            f"Requested amica-python optimizer={optimizer!r}, but installed amica.AMICA "
+            "does not expose an `optimizer` parameter (upgrade to amica-python>=0.1.2 @ e15e158)."
+        )
+
+    impl_name = "scott_huberty_torch_daarem" if optimizer == "daarem" else "scott_huberty_torch"
     model = AMICA(
         n_components=n_comp,
         n_mixtures=cfg.get("n_mix", 3),
@@ -70,6 +89,7 @@ def main() -> None:
         # default full batch). See results/xperf_chunksize/.
         **({"batch_size": int(os.environ["AMICA_SCOTT_BATCH"])}
            if os.environ.get("AMICA_SCOTT_BATCH") else {}),
+        **_opt_kw,
         **_es_kw,
     )
 
@@ -101,7 +121,7 @@ def main() -> None:
 
     peak = peak_rss_gb()
     out = {
-        "implementation": "scott_huberty_torch",
+        "implementation": impl_name,
         "n_components": int(n_comp),
         "n_samples": int(n_samples),
         "max_iter": cfg["max_iter"],
@@ -129,6 +149,7 @@ def main() -> None:
             "n_mixtures": cfg.get("n_mix", 3), "max_iter": cfg["max_iter"],
             "lrate": cfg.get("lrate", 0.1), "do_newton": cfg.get("do_newton", True),
             "newt_start": 50, "mean_center": False, "whiten": None,
+            "optimizer": optimizer,
             "random_state": cfg.get("seed", 0),
         },
     }

@@ -1,10 +1,10 @@
 {
   "venv": "fir",
   "reference": true,
-  "source": "Reference lock for the jamica v0.3.0 re-run campaign (campaign/v030-rerun). A fresh fir_env.sh build reproduces this from pins.toml: the scientific stack from the Alliance wheelhouse / scipy-stack/2026a (base versions; the +computecanada local segment is site-resolved) and jamica from PyPI at the pinned release. Replace the stack block with the as-built locks/fir.lock.json after the campaign's first job if any version differs.",
+  "source": "Reference lock for the jamica benchmark on Compute Canada fir (StdEnv/2023 python/3.11 cuda/12.9, default venv /scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129). Pinned to snesmaeili/jamica:main commit fa1fe4b (single-place pin in pins.toml).",
   "python": "3.11",
   "packages": {
-    "jamica": {"version": "0.3.0", "commit": "7caeed39bd69538533fb45ecc9015535da0adf0d", "source": "git"}
+    "jamica": {"version": "0.3.0", "commit": "fa1fe4b46f2b223207204e2db7855163606c76b2", "source": "git"}
   },
   "stack": {
     "jax": "0.10.2",

@@ -1,11 +1,11 @@
 {
   "venv": "competitors",
   "reference": true,
-  "source": "Our reproducible reference (not a historical capture). The competitor CODE is pinned to the published PyPI releases; the transitive stack is pinned in pins.toml to versions the Alliance wheelhouse still carries, so a fresh setup_competitors.sh build reproduces this exactly. check_env verify --strict enforces it. Base versions (the +computecanada local segment is site-resolved and ignored in the comparison).",
+  "source": "Latest-main comparator reference (pyamica v0.3.0 @ a8a4d7e + scott-huberty/amica-python v0.1.2 @ e15e158 with EM + DAAREM). Transitive stack pinned in pins.toml; setup_competitors.sh reproduces this.",
   "python": "3.11",
   "packages": {
     "pyamica": {"version": "0.3.0", "commit": "a8a4d7e0ad14a88cf2cabeff5094cd0c8a262536"},
-    "amica-python": {"version": "0.1.1", "commit": "e15e15888a5f6d366c6b16b1884bd373c319c085"}
+    "amica-python": {"version": "0.1.2", "commit": "e15e15888a5f6d366c6b16b1884bd373c319c085"}
   },
   "stack": {
     "torch": "2.12.0",

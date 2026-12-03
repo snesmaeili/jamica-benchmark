@@ -111,12 +111,46 @@ def _installed_vcs_commit(name: str) -> str | None:
         return None
 
 
+def _editable_git_commit(name: str) -> tuple[str | None, str | None]:
+    """Return ``(commit, local_path)`` if *name* is an editable git checkout, else ``(None, None)``."""
+    try:
+        info = _direct_url(im.distribution(name))
+    except Exception:
+        return None, None
+    url = info.get("url") or ""
+    if not url.startswith("file://"):
+        return None, None
+    local_dir = url[7:]
+    if not local_dir:
+        return None, None
+    try:
+        import subprocess
+        out = subprocess.run(
+            ["git", "-C", local_dir, "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        sha = out.stdout.strip()
+        if out.returncode == 0 and sha:
+            return sha, local_dir
+    except Exception:
+        pass
+    return None, local_dir
+
+
+def _use_git_pin(pkg: dict) -> bool:
+    """True when *pkg* is pinned/installed by git commit rather than PyPI wheel version."""
+    return pkg.get("install") == "git" or not pkg.get("version")
+
+
 def cmd_specs(venv: dict) -> int:
     for pkg in venv.get("packages", []):
-        if pkg.get("version"):  # PyPI version pin
-            print(f"{pkg['name']}=={pkg['version']}")
-        else:                   # git commit pin
+        if _use_git_pin(pkg):   # git commit pin
             print(f"git+{pkg['url']}@{pkg['commit']}")
+        else:                   # PyPI version pin
+            print(f"{pkg['name']}=={pkg['version']}")
     return 0
 
 
@@ -167,7 +201,7 @@ def cmd_verify(venv: dict, strict: bool = False) -> int:
     for pkg in venv.get("packages", []):
         # Version-pinned (PyPI wheel): the installed release version IS the
         # identity — these have no direct_url commit to match on.
-        if pkg.get("version"):
+        if not _use_git_pin(pkg):
             try:
                 got_v = im.version(pkg["name"])
             except Exception:
@@ -181,9 +215,9 @@ def cmd_verify(venv: dict, strict: bool = False) -> int:
             else:
                 # A version pin means the PUBLISHED wheel. If instead the dist was
                 # installed from git, its metadata version can lie (an unreleased
-                # commit past the tag still declares the release version — the exact
-                # e15e1588-declares-0.1.1 trap). Require the git commit to equal the
-                # release commit we recorded; a bare wheel (no direct_url) is fine.
+                # commit past the tag still declares the release version). Require
+                # the git commit to equal the release commit we recorded; a bare
+                # wheel (no direct_url) is fine.
                 inst_commit = _installed_vcs_commit(pkg["name"])
                 want_commit = pkg.get("commit")
                 if inst_commit and want_commit and inst_commit != want_commit:
@@ -193,11 +227,25 @@ def cmd_verify(venv: dict, strict: bool = False) -> int:
                 else:
                     print(f"OK       {pkg['name']}: =={pkg['version']} ({got_v})")
             continue
-        # Commit-pinned (git): match by direct_url source URL + commit.
+        # Commit-pinned (git): match by direct_url source URL + commit, or by
+        # editable checkout git HEAD (for `pip install -e /path/to/repo`).
         want_url = canon_url(pkg["url"])
         want_commit = pkg["commit"]
         got = installed.get(want_url)
         if got is None:
+            ed_commit, ed_dir = _editable_git_commit(pkg["name"])
+            if ed_commit is not None:
+                try:
+                    got_v = im.version(pkg["name"])
+                except Exception:
+                    got_v = "?"
+                if ed_commit != want_commit:
+                    ok = False
+                    print(f"MISMATCH {pkg['name']}: editable {ed_dir} at {ed_commit} "
+                          f"!= pinned {want_commit}")
+                else:
+                    print(f"OK       {pkg['name']}: {want_commit} ({got_v}, editable {ed_dir})")
+                continue
             ok = False
             print(f"MISSING  {pkg['name']}: no install from {pkg['url']} "
                   f"(is it uninstalled or clobbered by a name collision?)")
@@ -256,7 +304,7 @@ def cmd_lock(venv: dict) -> int:
     installed = installed_by_url()
     packages = {}
     for pkg in venv.get("packages", []):
-        if pkg.get("version"):  # PyPI: record the installed release version
+        if not _use_git_pin(pkg):  # PyPI: record the installed release version
             try:
                 packages[pkg["name"]] = {"version": im.version(pkg["name"]),
                                          "commit": pkg.get("commit"), "url": pkg.get("url")}
@@ -267,6 +315,15 @@ def cmd_lock(venv: dict) -> int:
         if got is not None:
             packages[pkg["name"]] = {"version": got["version"], "commit": got["commit"],
                                      "url": pkg["url"]}
+        else:
+            ed_commit, ed_dir = _editable_git_commit(pkg["name"])
+            if ed_commit is not None:
+                try:
+                    ver = im.version(pkg["name"])
+                except Exception:
+                    ver = "unknown"
+                packages[pkg["name"]] = {"version": ver, "commit": ed_commit,
+                                         "url": pkg["url"], "editable_path": ed_dir}
     lock = {
         "venv": venv["name"],
         "python": platform.python_version(),

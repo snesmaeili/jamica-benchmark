@@ -66,28 +66,37 @@ def _orchestrator_run_block() -> dict:
 
     Per-implementation provenance rides on each runner's own result (see
     _common.stack_provenance); this block identifies the summary: when it ran,
-    on which host, and against which harness commit — so two campaign summaries
-    from different months are no longer distinguishable only by file mtime.
+    on which host, against which harness commit, and on what GPU/ptxas toolchain.
     """
+    from amica_python.benchmark.provenance import detect_gpu_slice, detect_ptxas_version
+
     return {
         "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "hostname": platform.node(),
         "harness_commit": _harness_commit(),
         "python_version": platform.python_version(),
         "executable": sys.executable,
+        "gpu_slice": detect_gpu_slice(),
+        "ptxas_version": detect_ptxas_version(),
     }
 
 
 # Venv pythons. Override either via env vars for portability between machines:
-#   AMICA_PYTHON_VENV   — path to amica-python's venv python
-#   COMPETITORS_VENV    — path to competitors venv python (pyamica + scott)
-#   NEUROMECHANIST_VENV — path to the isolated pyAMICA-snapshot venv (see below)
-# Defaults reach into amica-python's own tree so the script is self-contained
-# on both Linux (cluster) and Windows (local dev).
+#   AMICA_PYTHON_VENV   — path to jamica's venv python
+#   AMICA_BENCH_VENV    — path to jamica's venv dir (default fir CUDA 12.9 venv)
+#   COMPETITORS_VENV    — path to competitors venv python (pyamica + scott EM/DAAREM)
+#   PAMICA_VENV         — path to pAMICA py3.12 venv python
+#   NEUROMECHANIST_VENV — path to the isolated pyAMICA-snapshot venv
 _is_win = sys.platform == "win32"
+_bench_venv_dir = Path(
+    os.environ.get(
+        "AMICA_BENCH_VENV",
+        "/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129",
+    )
+)
 _amica_default = (
     ROOT / ".venv311" / "Scripts" / "python.exe" if _is_win
-    else ROOT / ".venv_fir" / "bin" / "python"
+    else _bench_venv_dir / "bin" / "python"
 )
 _competitors_default = (
     ROOT / ".venv_competitors" / "Scripts" / "python.exe" if _is_win
@@ -455,15 +464,17 @@ def main() -> None:
     _amica_numpy_env = dict(_amica_env)
     _amica_numpy_env["JAMICA_NO_JAX"] = "1"
     _amica_numpy_env["JAX_PLATFORMS"] = "cpu"
+    _torch_daarem_env = dict(_torch_env or {}, AMICA_SCOTT_OPTIMIZER="daarem")
     _torch_env = _torch_env or None
 
     runs = [
-        ("amica_python_jax",         VENV_AMICA,        RUNNERS_DIR / "run_amica_python.py",   _amica_fb_env),
-        ("amica_python_jax_chunked", VENV_AMICA,        RUNNERS_DIR / "run_amica_python.py",   _amica_chunked_env),
-        ("amica_python_numpy",       VENV_AMICA,        RUNNERS_DIR / "run_amica_python.py",   _amica_numpy_env),
-        ("pyamica_torch",            VENV_COMPETITORS,  RUNNERS_DIR / "run_pyamica.py",        _torch_env),
-        ("scott_huberty_torch",      VENV_COMPETITORS,  RUNNERS_DIR / "run_scott_huberty.py",  _torch_env),
-        ("pamica_torch",             VENV_PAMICA,       RUNNERS_DIR / "run_pamica.py",         _torch_env),
+        ("amica_python_jax",           VENV_AMICA,        RUNNERS_DIR / "run_amica_python.py",   _amica_fb_env),
+        ("amica_python_jax_chunked",   VENV_AMICA,        RUNNERS_DIR / "run_amica_python.py",   _amica_chunked_env),
+        ("amica_python_numpy",         VENV_AMICA,        RUNNERS_DIR / "run_amica_python.py",   _amica_numpy_env),
+        ("pyamica_torch",              VENV_COMPETITORS,  RUNNERS_DIR / "run_pyamica.py",        _torch_env),
+        ("scott_huberty_torch",        VENV_COMPETITORS,  RUNNERS_DIR / "run_scott_huberty.py",  _torch_env),
+        ("scott_huberty_torch_daarem", VENV_COMPETITORS,  RUNNERS_DIR / "run_scott_huberty.py",  _torch_daarem_env),
+        ("pamica_torch",               VENV_PAMICA,       RUNNERS_DIR / "run_pamica.py",         _torch_env),
     ]
     # neuromechanist_numpy is deliberately absent: that repository was renamed and
     # transferred to sccn/pAMICA, so the pure-NumPy snapshot benchmarked under that

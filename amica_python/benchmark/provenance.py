@@ -132,6 +132,75 @@ def _gpu_model_name() -> str | None:
     return lines[0] if lines else None
 
 
+def detect_gpu_slice() -> str | None:
+    """Return GPU model / MIG slice string from ``nvidia-smi`` + Slurm env, or ``None``."""
+    parts: list[str] = []
+    try:
+        cp = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if cp.returncode == 0:
+            lines = [ln.strip() for ln in cp.stdout.splitlines() if ln.strip()]
+            if lines:
+                parts.append(lines[0])
+    except Exception:
+        pass
+    try:
+        cp_l = subprocess.run(
+            ["nvidia-smi", "-L"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if cp_l.returncode == 0:
+            mig_lines = [ln.strip() for ln in cp_l.stdout.splitlines() if "MIG" in ln]
+            if mig_lines:
+                parts.append(mig_lines[0])
+    except Exception:
+        pass
+    if not parts:
+        slurm_gpu = (
+            os.environ.get("SLURM_JOB_GPUS")
+            or os.environ.get("SLURM_GPUS_ON_NODE")
+            or os.environ.get("CUDA_VISIBLE_DEVICES")
+        )
+        if slurm_gpu:
+            parts.append(f"env:{slurm_gpu}")
+    return " | ".join(parts) if parts else None
+
+
+def detect_ptxas_version() -> str | None:
+    """Return single-line ``ptxas --version`` summary, or ``None`` if unavailable."""
+    try:
+        cp = subprocess.run(
+            ["ptxas", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except Exception:
+        return None
+    if cp.returncode != 0:
+        return None
+    lines = [ln.strip() for ln in (cp.stdout or cp.stderr or "").splitlines() if ln.strip()]
+    for ln in lines:
+        if "release" in ln.lower() or "v" in ln.lower():
+            return ln
+    return lines[-1] if lines else None
+
+
+def detect_harness_commit() -> str | None:
+    """Return the full git commit SHA of the ``jamica-benchmark`` checkout."""
+    repo_root = Path(__file__).resolve().parents[2]
+    return _git_head(repo_root)
+
+
 def _normalize_expected_backend(
     requested_backend: str | None = None,
     requested_device: str | None = None,
@@ -401,9 +470,12 @@ def collect_jamica_provenance(
         "jamica_commit_source": commit_source,
         "jamica_file": jamica_file,
         "jamica_tree_digest": digest,
+        "harness_commit": detect_harness_commit(),
         "jax_version": jax_version,
         "actual_backend": actual_backend,
         "device": device,
+        "gpu_slice": detect_gpu_slice(),
+        "ptxas_version": detect_ptxas_version(),
         "requested_chunk_size": req_cs,
         "effective_chunk_size": eff_cs,
     }
