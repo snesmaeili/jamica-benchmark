@@ -136,15 +136,15 @@ def _patch_distribution(monkeypatch, ce, mapping):
 
 def test_version_pin_rejects_wrong_commit_git_install(monkeypatch, capsys):
     """A version matches, but the dist was installed from git at the WRONG commit
-    (the exact e15e1588-declares-0.1.1 trap) — must be rejected, not blessed."""
+    — must be rejected, not blessed."""
     ce = load_check_env()
     venv = ce.load_venv(PINS, "competitors")
     _patch_versions(monkeypatch, ce, {"pyamica": "0.3.0", "amica-python": "0.1.1"})
     _patch_distribution(monkeypatch, ce, {
-        # amica-python 0.1.1 but installed from git at a commit PAST the release
+        # amica-python 0.1.1 installed from git at a different commit than pinned
         "amica-python": _FakeDist("amica-python", "0.1.1",
                                   "git+https://github.com/scott-huberty/amica-python.git",
-                                  "e15e15888a5f6d366c6b16b1884bd373c319c085"),
+                                  "cad98a6cc98782ffb6f1bff22c99b31431ee5832"),
         # pyamica: plain PyPI wheel (no direct_url) -> fine
     })
     assert ce.cmd_verify(venv) == 1
@@ -156,10 +156,10 @@ def test_version_pin_accepts_matching_release_commit(monkeypatch):
     venv = ce.load_venv(PINS, "competitors")
     _patch_versions(monkeypatch, ce, {"pyamica": "0.3.0", "amica-python": "0.1.1"})
     _patch_distribution(monkeypatch, ce, {
-        # installed from git at exactly the recorded release commit -> OK
+        # installed from git at exactly the recorded commit -> OK
         "amica-python": _FakeDist("amica-python", "0.1.1",
                                   "git+https://github.com/scott-huberty/amica-python.git",
-                                  "cad98a6cc98782ffb6f1bff22c99b31431ee5832"),
+                                  "e15e15888a5f6d366c6b16b1884bd373c319c085"),
     })
     assert ce.cmd_verify(venv) == 0
 
@@ -211,9 +211,13 @@ def test_strict_requires_a_committed_published_lock(monkeypatch, tmp_path, capsy
     ce = load_check_env()
     monkeypatch.setattr(ce, "PUBLISHED_LOCKS_DIR", tmp_path)  # empty dir -> no lock
     venv = ce.load_venv(PINS, "fir")
-    _patch_installed(monkeypatch, ce, [_FakeDist(
-        "amica", "0.3.0", "git+https://github.com/snesmaeili/amica.git",
-        "92003b459a376622ddb7c4a69351de6b40ac8759")])
+    _patch_versions(monkeypatch, ce, {"jamica": "0.3.0"})
+    _patch_distribution(monkeypatch, ce, {
+        "jamica": _FakeDist(
+            "jamica", "0.3.0", "git+https://github.com/snesmaeili/jamica.git",
+            "7caeed39bd69538533fb45ecc9015535da0adf0d",
+        ),
+    })
     assert ce.cmd_verify(venv, strict=True) == 1
     assert "no committed published lock" in capsys.readouterr().err
 
@@ -221,8 +225,8 @@ def test_strict_requires_a_committed_published_lock(monkeypatch, tmp_path, capsy
 def test_pin_prints_single_field(capsys):
     ce = load_check_env()
     fir = ce.load_venv(PINS, "fir")
-    assert ce.cmd_pin(fir, "amica", "commit") == 0
-    assert capsys.readouterr().out.strip() == "92003b459a376622ddb7c4a69351de6b40ac8759"
+    assert ce.cmd_pin(fir, "jamica", "commit") == 0
+    assert capsys.readouterr().out.strip() == "7caeed39bd69538533fb45ecc9015535da0adf0d"
     comp = ce.load_venv(PINS, "competitors")
     assert ce.cmd_pin(comp, "pyamica", "version") == 0
     assert capsys.readouterr().out.strip() == "0.3.0"

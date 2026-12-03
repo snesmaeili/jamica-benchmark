@@ -14,6 +14,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import stat
 import sys
 from pathlib import Path
@@ -23,6 +24,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 RUNNERS = REPO / "benchmark" / "comparator" / "runners"
+TRUE_BIN = shutil.which("true") or "/bin/true"
 
 
 def load_run_fortran():
@@ -55,8 +57,8 @@ def _run(monkeypatch, tmp_path, returncode):
     out = tmp_path / "result.json"
     gnu = _fake_gnu_time(tmp_path, returncode)
     monkeypatch.setenv("GNU_TIME_BIN", str(gnu))
-    monkeypatch.setenv("MPIRUN_BIN", "true")     # /bin/true — ignores its args, exit 0
-    monkeypatch.setenv("AMICA17_BIN", "/bin/true")  # resolvable, hashable
+    monkeypatch.setenv("MPIRUN_BIN", "true")     # ignores its args, exit 0
+    monkeypatch.setenv("AMICA17_BIN", TRUE_BIN)  # resolvable, hashable
     monkeypatch.setattr(sys, "argv", [
         "run_fortran.py", "--input", str(npz), "--output", str(out),
         "--config", json.dumps({"max_iter": 3, "n_mix": 3, "seed": 5}),
@@ -83,7 +85,7 @@ def test_wrong_binary_sha_is_rejected_before_any_fit(monkeypatch, tmp_path):
     npz = tmp_path / "in.npz"
     np.savez(npz, X=X)
     out = tmp_path / "result.json"
-    monkeypatch.setenv("AMICA17_BIN", "/bin/true")     # resolvable, hashable
+    monkeypatch.setenv("AMICA17_BIN", TRUE_BIN)     # resolvable, hashable
     monkeypatch.setenv("AMICA17_SHA_EXPECTED", "deadbeefdeadbeef")  # will not match
     monkeypatch.setattr(sys, "argv", [
         "run_fortran.py", "--input", str(npz), "--output", str(out),
@@ -93,7 +95,7 @@ def test_wrong_binary_sha_is_rejected_before_any_fit(monkeypatch, tmp_path):
     doc = json.loads(out.read_text())
     assert "error" in doc and "binary_sha_mismatch" in doc["error"]
     assert "ll_final" not in doc
-    assert doc["fortran_bin"] == "/bin/true"
+    assert doc["fortran_bin"] == TRUE_BIN
 
 
 def test_short_expected_sha_is_rejected(monkeypatch, tmp_path):
@@ -103,7 +105,7 @@ def test_short_expected_sha_is_rejected(monkeypatch, tmp_path):
     npz = tmp_path / "in.npz"
     np.savez(npz, X=X)
     out = tmp_path / "result.json"
-    monkeypatch.setenv("AMICA17_BIN", "/bin/true")
+    monkeypatch.setenv("AMICA17_BIN", TRUE_BIN)
     monkeypatch.setenv("AMICA17_SHA_EXPECTED", "c02f22c3")  # 8 hex — too short
     monkeypatch.setattr(sys, "argv", [
         "run_fortran.py", "--input", str(npz), "--output", str(out),
@@ -124,7 +126,7 @@ def test_clean_exit_with_nonfinite_W_is_error(monkeypatch, tmp_path):
     gnu = _fake_gnu_time(tmp_path, 0)  # exit 0, maxrss printed
     monkeypatch.setenv("GNU_TIME_BIN", str(gnu))
     monkeypatch.setenv("MPIRUN_BIN", "true")
-    monkeypatch.setenv("AMICA17_BIN", "/bin/true")
+    monkeypatch.setenv("AMICA17_BIN", TRUE_BIN)
     # Fortran "succeeded" but the recovered W is all-NaN (one finite LL).
     monkeypatch.setattr(rf.fio, "read_fortran_results",
                         lambda *a, **k: {"W": np.full((3, 3), np.nan), "LL_clean": [-1.0]})
@@ -141,7 +143,7 @@ def test_clean_exit_with_nonfinite_W_is_error(monkeypatch, tmp_path):
 def test_error_row_still_records_binary_identity_and_seed_honesty(monkeypatch, tmp_path):
     doc = _run(monkeypatch, tmp_path, returncode=2)
     # binary identity is recorded on BOTH paths
-    assert doc["fortran_bin"] == "/bin/true"
+    assert doc["fortran_bin"] == TRUE_BIN
     assert doc["fortran_sha256"] and len(doc["fortran_sha256"]) == 64
     # seed honesty: fortran forces fix_init and ignores the requested seed
     assert doc["seed_respected"] is False
