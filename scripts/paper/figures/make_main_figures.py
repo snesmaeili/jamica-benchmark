@@ -3,13 +3,15 @@
 
 The script is intentionally local and analysis-only. It reads completed benchmark
 artifacts from the validation workspace, performs no model fitting, and writes the
-five main and two supplementary vector PDFs used by ``zenodo.tex`` plus PNG
-previews.
+main and supplementary vector PDFs (including Supplementary Figure S4) used by
+``zenodo.tex`` plus PNG previews.
 """
 from __future__ import annotations
 
 import ast
 import hashlib
+import importlib.metadata
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -65,19 +67,50 @@ BENCH_621 = V030 / "agg/ds004621/benchmark_results.csv"
 ITER_TRACE = BENCH_505.with_name("iteration_trace.csv.gz")
 CONVERGENCE_AUDIT_CSV = WORKSPACE / "results/audit/fig5_convergence_subject_audit.csv"
 CONVERGENCE_AUDIT_JSON = WORKSPACE / "results/audit/fig5_convergence_integrity.json"
-# Released package source at tag v0.3.0 (git archive of the tag commit; see
-# figdata/v030/jamica-src/EXPORTED_FROM_TAG.txt). Hashed into main_figure_stats.json.
-JAMICA_SRC = WORKSPACE / "figdata/v030/jamica-src/jamica"
-JAMICA_RELEASE = {
-    "package": "jamica",
-    "version": "0.3.0",
-    "tag": "v0.3.0",
-    "commit": "1d1b227a41eb536ca0fed126f44d903b43d1c83c",
-    "zenodo": "10.5281/zenodo.22150363",
-}
-AMICA_CONFIG_SOURCE = JAMICA_SRC / "config.py"
-AMICA_SOLVER_SOURCE = JAMICA_SRC / "solver.py"
-AMICA_LIKELIHOOD_SOURCE = JAMICA_SRC / "likelihood.py"
+def _resolve_jamica_src() -> Path | None:
+    """Locate the installed ``jamica`` package directory without importing JAX."""
+    spec = importlib.util.find_spec("jamica")
+    if spec is not None and spec.origin:
+        return Path(spec.origin).resolve().parent
+    return None
+
+
+def _rel_path(path: Path) -> str:
+    """Return a POSIX path relative to WORKSPACE or REPO_ROOT when possible."""
+    resolved = path.resolve()
+    for base in (WORKSPACE.resolve(), REPO_ROOT.resolve()):
+        try:
+            return resolved.relative_to(base).as_posix()
+        except ValueError:
+            continue
+    return resolved.as_posix()
+
+
+def _installed_jamica_provenance() -> dict:
+    """Describe the installed ``jamica`` package without importing JAX."""
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from amica_python.benchmark.provenance import detect_jamica_commit, tree_digest
+
+    src = _resolve_jamica_src()
+    try:
+        version = importlib.metadata.version("jamica")
+    except Exception:
+        version = "unknown"
+    commit, commit_source = detect_jamica_commit(src / "__init__.py" if src else None)
+    return {
+        "package": "jamica",
+        "version": version,
+        "commit": commit,
+        "commit_source": commit_source,
+        "source_dir": str(src) if src is not None else None,
+        "tree_digest": tree_digest(src) if src is not None and src.exists() else None,
+    }
+
+
+JAMICA_SRC = _resolve_jamica_src()
+JAMICA_RELEASE = _installed_jamica_provenance()
+AMICA_CONFIG_SOURCE = (JAMICA_SRC / "config.py") if JAMICA_SRC is not None else None
 AMICA_GPU_SUBMISSION = REPO_ROOT / "benchmark/cc_benchmark/submit_jax_gpu_v3.sh"
 # Cross-implementation memory at the fixed 100-iteration workload, rebuilt from the
 # campaign's iteration-curve cells by scripts/v030_build_mem_compare.py (workspace).
@@ -97,7 +130,6 @@ RUNTIME_GPU_ROOTS = {
 FIG4_RUNTIME_AUDIT = HERE / "fig4_fixed_workload_runtime_audit.csv"
 SCALING_ROOT = V030 / "fir/scaling/cpu"
 RUNTIME_RUNNER = REPO_ROOT / "amica_python/benchmark/runner.py"
-MNE_INTEGRATION = JAMICA_SRC / "mne_integration.py"
 MEMORY_MEASUREMENT = REPO_ROOT / "benchmark/comparator/runners/_common.py"
 MEMORY_AMICA_RUNNER = REPO_ROOT / "benchmark/comparator/runners/run_amica_python.py"
 MEMORY_SCOTT_RUNNER = REPO_ROOT / "benchmark/comparator/runners/run_scott_huberty.py"
@@ -695,7 +727,7 @@ def _figure3_integrity_stats(df: pd.DataFrame, contrasts: list[dict]) -> dict:
     return {
         "input_files": {
             ds: {
-                "path": path.relative_to(WORKSPACE).as_posix(),
+                "path": _rel_path(path),
                 "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
             }
             for ds, path in input_paths.items()
@@ -1094,7 +1126,7 @@ def _load_single_model_synthetic() -> pd.DataFrame:
                     "r_topo_median": float(truth["r_topo_median"]),
                     "r_source_median": float(truth["r_source_median"]),
                     "amari_index": float(truth["amari_index"]),
-                    "source_file": str(path.relative_to(WORKSPACE)).replace("\\", "/"),
+                    "source_file": _rel_path(path),
                     "source_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                 }
             )
@@ -1891,7 +1923,7 @@ def _figure4_integrity_stats(
 
     def file_record(path: Path) -> dict:
         return {
-            "path": path.relative_to(WORKSPACE).as_posix(),
+            "path": _rel_path(path),
             "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         }
 
@@ -1944,7 +1976,7 @@ def _figure4_integrity_stats(
         },
         "producer_files": {
             "runtime_measurement": file_record(RUNTIME_RUNNER),
-            "mne_fit_integration": file_record(MNE_INTEGRATION),
+            "jamica_package": JAMICA_RELEASE,
             "rss_measurement": file_record(MEMORY_MEASUREMENT),
             "jax_vram_measurement": file_record(MEMORY_AMICA_RUNNER),
             "scott_vram_measurement": file_record(MEMORY_SCOTT_RUNNER),
@@ -2367,13 +2399,13 @@ CONVERGENCE_TERMINAL_END = 3000
 
 def _file_record(path: Path) -> dict:
     return {
-        "path": str(path.relative_to(WORKSPACE)).replace("\\", "/"),
+        "path": _rel_path(path),
         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
     }
 
 
 def _amica_config_defaults() -> dict:
-    """Read relevant AmicaConfig defaults without importing JAX."""
+    """Read relevant AmicaConfig defaults from installed jamica without importing JAX."""
     wanted = {
         "lrate",
         "minlrate",
@@ -2389,6 +2421,10 @@ def _amica_config_defaults() -> dict:
         "max_decs",
         "max_incs",
     }
+    if AMICA_CONFIG_SOURCE is None or not AMICA_CONFIG_SOURCE.exists():
+        raise FileNotFoundError(
+            "Could not locate installed jamica/config.py; install jamica or add it to PYTHONPATH."
+        )
     tree = ast.parse(AMICA_CONFIG_SOURCE.read_text(encoding="utf-8"))
     defaults: dict[str, object] = {}
     for node in tree.body:
@@ -2567,10 +2603,7 @@ def _load_convergence_audit(*, write_outputs: bool) -> dict:
             "benchmark_summary": _file_record(BENCH_505),
         },
         "producer_files": {
-            "configuration": _file_record(AMICA_CONFIG_SOURCE),
-            "solver_and_stopping_rule": _file_record(AMICA_SOLVER_SOURCE),
-            "likelihood_normalisation": _file_record(AMICA_LIKELIHOOD_SOURCE),
-            "mne_fit_integration": _file_record(MNE_INTEGRATION),
+            "jamica_package": JAMICA_RELEASE,
             "gpu_submission": _file_record(AMICA_GPU_SUBMISSION),
         },
         "configuration": {
@@ -2605,11 +2638,10 @@ def _load_convergence_audit(*, write_outputs: bool) -> dict:
             "nonpositive_display": "retained without clipping or absolute value on symmetric-log axes",
         },
         "cohort": cohort,
-        "audit_csv": str(CONVERGENCE_AUDIT_CSV.relative_to(WORKSPACE)).replace("\\", "/"),
+        "audit_csv": _rel_path(CONVERGENCE_AUDIT_CSV),
         "archive_limitations": [
             "The iteration archive contains likelihood and timing only; step size, gradient norm, Newton-use flags, learning rates, and the live convergence counter are not retained.",
             "The benchmark summary does not contain an explicit stopping_reason field; max_iter status is derived from n_iter_actual, max_iter, and converged_before_cap.",
-            "The source capsule .git file points to an unavailable cluster worktree, so its exact Git commit cannot be resolved locally; SHA-256 hashes are recorded for all source and result files.",
         ],
     }
 
@@ -4062,7 +4094,7 @@ def make_supplementary_figure2() -> dict:
                 "n_samples": int(record["_data"]["n_samples"]),
                 "steady_iter_s": float(record["amica"]["steady_iter_s"]),
                 "peak_vram_gib": float(record["amica"]["peak_vram_gb"]),
-                "source": str(path.relative_to(WORKSPACE)).replace("\\", "/"),
+                "source": _rel_path(path),
             }
         )
     gpu_scaling = pd.DataFrame(gpu_rows).sort_values("n_samples")
@@ -4125,16 +4157,12 @@ def main() -> None:
         BENCH_504,
         BENCH_621,
         ITER_TRACE,
-        AMICA_CONFIG_SOURCE,
-        AMICA_SOLVER_SOURCE,
-        AMICA_LIKELIHOOD_SOURCE,
         AMICA_GPU_SUBMISSION,
         MEMORY_CSV,
         MEMORY_JSON_ROOT,
         MEMORY_MULTISUBJECT_ROOT,
         *RUNTIME_GPU_ROOTS.values(),
         RUNTIME_RUNNER,
-        MNE_INTEGRATION,
         MEMORY_MEASUREMENT,
         MEMORY_AMICA_RUNNER,
         MEMORY_SCOTT_RUNNER,
@@ -4142,6 +4170,7 @@ def main() -> None:
         SCALING_SUBMISSION,
         SCALING_RUNNER,
         SYNTHETIC_JSON,
+        DEMO_NPZ,
         MULTIMODEL_RUNNER,
         MULTIMODEL_SUBMISSION,
         MULTIMODEL_SYNTHETIC_RUNNER,
@@ -4168,6 +4197,7 @@ def main() -> None:
         stem="figS3_convergence",
         write_audit=True,
     )
+    stats["supplementary_figure4"] = make_supplementary_figure4()
     # Emit beside the figures, NOT over HERE/main_figure_stats.json. That file
     # is the frozen artifact the manuscript was written from, and three table
     # producers read it as input -- make_tab_correctness names it as such. A

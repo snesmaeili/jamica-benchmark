@@ -20,10 +20,9 @@ import pandas as pd
 from scipy.special import gammaln
 
 
-from _paths import DATA_ROOT as WORKSPACE
+from _paths import DATA_ROOT as WORKSPACE, REPO_ROOT
 
 HERE = Path(__file__).resolve().parent
-CAPSULE = WORKSPACE / "figdata/synth/amica-capsule"
 RESULT_DIR = WORKSPACE / "ablation_results/m1_reject0"
 JSON_PATH = RESULT_DIR / "benchmark_sub-01_hp1.0hz_jax_gpu.json"
 ICA_PATH = RESULT_DIR / "benchmark_sub-01_hp1.0hz_jax_gpu_ica.fif"
@@ -65,9 +64,11 @@ def main() -> None:
         if not path.exists():
             raise FileNotFoundError(path)
 
-    sys.path.insert(0, str(CAPSULE))
-    os.environ["BIDS_ROOT_DS4505"] = str(
-        WORKSPACE / "datasets/ds004505/raw_bids"
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    os.environ.setdefault(
+        "BIDS_ROOT_DS4505",
+        str(WORKSPACE / "datasets/ds004505/raw_bids"),
     )
     from amica_python.benchmark.runner import load_data, preprocess
 
