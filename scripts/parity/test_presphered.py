@@ -17,7 +17,7 @@ from pathlib import Path
 import jax
 print(f"JAX devices: {jax.devices()}")
 
-from amica_python import Amica, AmicaConfig
+from jamica import Amica, AmicaConfig
 
 FDIR = Path("results/post_f1_audit/fortran_output")
 

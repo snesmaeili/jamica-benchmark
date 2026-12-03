@@ -23,7 +23,7 @@ from typing import Iterable
 
 
 TRACKED_ENV = (
-    "AMICA_NO_JAX",
+    "JAMICA_NO_JAX",
     "CUDA_VISIBLE_DEVICES",
     "JAX_ENABLE_X64",
     "JAX_PLATFORM_NAME",

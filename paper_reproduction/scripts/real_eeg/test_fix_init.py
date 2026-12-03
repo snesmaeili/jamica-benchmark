@@ -1,6 +1,6 @@
 """Quick test: fix_init=True vs random init on sub-01 (10 iters each)."""
 import numpy as np, time, pickle
-from amica_python import Amica, AmicaConfig
+from jamica import Amica, AmicaConfig
 
 z = np.load('results/post_f1_audit/sub01_preproc.npz', allow_pickle=True)
 data = z['data']; n_comp = int(z['n_components'])

@@ -14,8 +14,8 @@ from pathlib import Path
 import jax
 print(f"JAX devices: {jax.devices()}")
 
-from amica_python import Amica, AmicaConfig
-from amica_python.preprocessing import preprocess_data
+from jamica import Amica, AmicaConfig
+from jamica.preprocessing import preprocess_data
 
 FDIR = Path("results/post_f1_audit/fortran_output")
 PREPROC = Path("results/post_f1_audit/sub01_preproc.npz")
@@ -95,7 +95,7 @@ share_comps 0
 import os
 os.environ["OMP_NUM_THREADS"] = "4"
 result = subprocess.run(
-    ["/home/sesma/refs/sccn-amica/amica17_narval", str(param_file)],
+    [os.environ.get("AMICA17_BIN") or os.environ.get("AMICA_FORTRAN_BIN") or "amica17", str(param_file)],
     capture_output=True, text=True, timeout=600
 )
 if result.returncode != 0:

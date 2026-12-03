@@ -4,7 +4,7 @@
   "source": "Reference lock for the jamica v0.3.0 re-run campaign (campaign/v030-rerun). A fresh fir_env.sh build reproduces this from pins.toml: the scientific stack from the Alliance wheelhouse / scipy-stack/2026a (base versions; the +computecanada local segment is site-resolved) and jamica from PyPI at the pinned release. Replace the stack block with the as-built locks/fir.lock.json after the campaign's first job if any version differs.",
   "python": "3.11",
   "packages": {
-    "jamica": {"version": "0.3.0", "commit": "1d1b227a41eb536ca0fed126f44d903b43d1c83c", "tag": "v0.3.0", "source": "pypi"}
+    "jamica": {"version": "0.3.0", "commit": "7caeed39bd69538533fb45ecc9015535da0adf0d", "source": "git"}
   },
   "stack": {
     "jax": "0.10.2",

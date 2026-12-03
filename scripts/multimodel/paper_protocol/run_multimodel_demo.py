@@ -96,14 +96,18 @@ def main() -> None:
     n_comp, n_samples = X.shape
     print(f"[mm-demo] X={X.shape}, sfreq={sfreq}")
 
-    # Report the device JAX actually used (honest labelling).
-    try:
-        import jax
-        device = "gpu" if any(
-            getattr(d, "platform", "") in ("gpu", "cuda", "rocm") for d in jax.devices()
-        ) else "cpu"
-    except Exception:
-        device = "cpu"
+    import json
+    from amica_python.benchmark.provenance import (
+        collect_jamica_provenance,
+        configure_and_verify_backend,
+    )
+
+    no_jax = os.environ.get("JAMICA_NO_JAX", "0") == "1"
+    plat = os.environ.get("JAX_PLATFORMS", "cpu").strip().lower()
+    req_backend = "numpy" if no_jax else "jax"
+    req_device = "gpu" if (not no_jax and plat in ("cuda", "gpu", "rocm")) else "cpu"
+    actual_backend, runtime_device = configure_and_verify_backend(req_backend, req_device)
+    device = "gpu" if actual_backend == "gpu" else "cpu"
 
     import jamica
     from jamica import Amica, AmicaConfig
@@ -118,7 +122,13 @@ def main() -> None:
         do_mean=True,
     )
     print(f"[mm-demo] fitting AMICA num_models={args.num_models} on {device} (chunk_size={cfg.chunk_size!r}) ...")
-    result = Amica(cfg, random_state=args.seed).fit(X)
+    solver = Amica(cfg, random_state=args.seed)
+    result = solver.fit(X)
+    jamica_prov = collect_jamica_provenance(
+        solver=solver,
+        expected_backend=req_backend,
+        expected_device=req_device,
+    )
 
     ll_history = np.asarray(result.log_likelihood, dtype=np.float64)
     gm = np.atleast_1d(np.asarray(result.gm_, dtype=np.float64))
@@ -144,15 +154,26 @@ def main() -> None:
         event_durations=du,
         event_types=ty,
         subject=args.subject,
-        # provenance of this fit (the manuscript reports one release only)
-        jamica_version=str(jamica.__version__),
-        jamica_file=str(jamica.__file__),
+        # provenance of this fit
+        jamica_version=str(jamica_prov["jamica_version"]),
+        jamica_commit=str(jamica_prov["jamica_commit"]),
+        jamica_file=str(jamica_prov["jamica_file"]),
+        provenance_json=json.dumps(jamica_prov),
+        actual_backend=str(actual_backend),
+        runtime_device=str(runtime_device),
         harness_commit=str(_harness_commit()),
         chunk_size=str(cfg.chunk_size),
+        effective_chunk_size=(
+            -1 if jamica_prov["effective_chunk_size"] is None
+            else int(jamica_prov["effective_chunk_size"])
+        ),
         seed=args.seed,
         duration_sec=float(args.duration_sec),
         resample_hz=float(args.resample),
         num_mix=args.num_mix,
+    )
+    out_path.with_suffix(".provenance.json").write_text(
+        json.dumps(jamica_prov, indent=2) + "\n", encoding="utf-8"
     )
     print(f"[mm-demo] saved {out_path}  (ll_final={float(ll_history[-1]):.4f}, gm={np.round(gm, 3)})")
 

@@ -67,7 +67,7 @@ def generate_eeg_like_data(n_channels=16, n_samples=20000, seed=42):
 
 def run_amica_config(data, numrej, rejsig, max_iter=200, seed=42):
     """Run AMICA with specific rejection settings."""
-    from amica_python import Amica, AmicaConfig
+    from jamica import Amica, AmicaConfig
 
     do_reject = numrej > 0
     config = AmicaConfig(

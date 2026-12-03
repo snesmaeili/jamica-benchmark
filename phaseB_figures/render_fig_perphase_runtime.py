@@ -7,18 +7,24 @@ each fit's convergence.iteration_times gives the one-time JIT/compile overhead
 
 Outputs: fig_perphase_runtime.{pdf,png} + perphase_runtime.csv
 """
+import os
 import json
 import glob
 import csv
+import sys
 from pathlib import Path
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+from conf.paths import DATA_ROOT, RESULTS_DIR
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-RES = Path(r"D:\amica-validation-workspace\repos\amica-python\scripts\cc_benchmark\results\v3_paper_stage1_cluster")
-OUT = Path(r"D:\amica-validation-workspace\phaseB_figures")
-OUT.mkdir(exist_ok=True)
+RES = Path(os.environ.get("AMICA_PHASEB_V3_RES", str(DATA_ROOT / "benchmark" / "cc_benchmark" / "results" / "v3_paper_stage1_cluster")))
+OUT = Path(os.environ.get("AMICA_PHASEB_OUT", str(RESULTS_DIR / "phaseB_figures")))
+OUT.mkdir(parents=True, exist_ok=True)
 NEWTON_ONSET = 50  # natural-gradient -> Newton handover (Frank et al. 2023; AMICA default)
 
 BACKENDS = [

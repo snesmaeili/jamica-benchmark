@@ -93,7 +93,10 @@ def main() -> int:
     ap.add_argument("--input-level", default="bids", choices=["bids", "merged"])
     ap.add_argument("--resample-sfreq", type=float, default=250.0)
     ap.add_argument("--out-root", type=Path,
-                    default=Path(os.environ.get("SWEEP_RESULTS_DIR", f"/scratch/{os.environ.get('USER', 'user')}/jamica_v030/sweep")))
+                    default=Path(os.environ.get(
+                        "SWEEP_RESULTS_DIR",
+                        str(Path(os.environ.get("AMICA_BENCH_SCRATCH", os.environ.get("SCRATCH", str(REPO_ROOT / "scratch")))) / "jamica_sweep"),
+                    )))
     ap.add_argument("--cell-timeout", type=float, default=None,
                     help="seconds per cell (default 4 h on GPU, 6 h on CPU)")
     ap.add_argument("--skip-existing", action="store_true", help="skip cells whose result JSON exists without error")

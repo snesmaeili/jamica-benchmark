@@ -41,7 +41,8 @@ python = "3.11"
 stack = { torch = "2.12.0", numpy = "2.4.2", scipy = "1.17.0" }
 packages = [
   { name = "pyamica",      module = "pyamica", version = "0.3.0", url = "https://github.com/DerAndereJohannes/pyamica.git",   commit = "a8a4d7e0ad14a88cf2cabeff5094cd0c8a262536" },
-  { name = "amica-python", module = "amica",   version = "0.1.1", url = "https://github.com/scott-huberty/amica-python.git", commit = "cad98a6cc98782ffb6f1bff22c99b31431ee5832" },
+  # Pinned to commit e15e158 matching the manuscript (v030 previously listed cad98a6cc98782ffb6f1bff22c99b31431ee5832).
+  { name = "amica-python", module = "amica",   version = "0.1.1", url = "https://github.com/scott-huberty/amica-python.git", commit = "e15e15888a5f6d366c6b16b1884bd373c319c085" },
 ]
 
 # .venv_neuromechanist (Python 3.11) — the neuromechanist/pyAMICA March-2025
@@ -87,13 +88,12 @@ packages = [
   { name = "pamica", module = "pamica", url = "https://github.com/sccn/pAMICA.git", commit = "0e6b7f517271bc9a583ced35b3435cc689c7999c" },
 ]
 
-# .venv_fir (Python 3.11) — `jamica`, the package under test, pinned to the
-# PyPI release the manuscript reports (v0.3.0 = tag 1d1b227a41, Zenodo
-# 10.5281/zenodo.22150363). fir_env.sh installs it into the venv and probes
-# `import jamica`; check_env.py verify asserts the installed version on every
-# job. At run time AMICA_SRC (a source checkout on PYTHONPATH) can still
-# override it for OUR runner only, and the provenance block records the build
-# actually measured.
+# .venv_fir (Python 3.11) — `jamica`, the package under test, pinned to commit
+# 7caeed3 (scan-batched EM + Pallas GPU GGD E-step on top of v0.3.0). fir_env.sh
+# installs it into the venv and probes `import jamica`; check_env.py verify
+# asserts the installed version/commit on every job. At run time AMICA_SRC (a
+# source checkout on PYTHONPATH) can override it for OUR runner only, and the
+# provenance block records the exact commit and source tree digest measured.
 [[venv]]
 name = "fir"
 python = "3.11"
@@ -105,5 +105,5 @@ python = "3.11"
 modules = { scipy-stack = "2026a" }
 stack = { jax = "0.10.2", jaxlib = "0.10.2", numpy = "2.4.2", scipy = "1.17.0", mne = "1.12.1", mne-bids = "0.19.0" }
 packages = [
-  { name = "jamica", module = "jamica", version = "0.3.0", url = "https://github.com/snesmaeili/jamica.git", commit = "1d1b227a41eb536ca0fed126f44d903b43d1c83c", tag = "v0.3.0" },
+  { name = "jamica", module = "jamica", version = "0.3.0", url = "https://github.com/snesmaeili/jamica.git", commit = "7caeed39bd69538533fb45ecc9015535da0adf0d" },
 ]

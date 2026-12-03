@@ -142,7 +142,15 @@ def _matched_source_r(Sa, Sb):
 
 def cmd_compare(args):
     import os
-    os.environ.setdefault("JAX_PLATFORM_NAME", "cpu")
+    from amica_python.benchmark.provenance import (
+        collect_jamica_provenance,
+        configure_and_verify_backend,
+    )
+
+    no_jax = os.environ.get("JAMICA_NO_JAX", "0") == "1"
+    req_backend = "numpy" if no_jax else "jax"
+    req_device = "gpu" if (not no_jax and os.environ.get("JAX_PLATFORMS", "cpu").strip().lower() in ("cuda", "gpu", "rocm")) else "cpu"
+    configure_and_verify_backend(req_backend, req_device)
     wd = Path(args.workdir)
     meta = json.loads((wd / "meta.json").read_text())
     nc, m = meta["n_channels"], meta["m"]
@@ -153,15 +161,13 @@ def cmd_compare(args):
 
     fr = fio.read_fortran_results(wd / "out", n_components=nc, n_mixtures=m, n_features=nc)
 
-    # amica-python's fix_init reproduces AMICA 1.7's deterministic init exactly
+    # jamica's fix_init reproduces AMICA 1.7's deterministic init exactly
     # (A=identity -> W0=I; mu_j=(j-1)-(m-1)/2; beta=1; rho=rho0=1.5; alpha uniform; c=0).
     # We additionally reuse Fortran's *computed sphere* + mean so the whitened data is
     # identical -> both implementations start from the identical state, isolating pure
     # algorithmic agreement.
-    # Installed jamica package, not the vendored algorithm copy - see runner.py.
     import jamica
-    from jamica.config import AmicaConfig
-    from jamica.solver import Amica
+    from jamica import Amica, AmicaConfig
     hp = hyperparams(m, meta["max_iter"], meta["do_newton"])
     # Thread the FULL shared hyperparameter set so nothing relies on an
     # AmicaConfig default that could silently differ from the Fortran .param
@@ -174,7 +180,13 @@ def cmd_compare(args):
                       rho0=hp["rho0"], minrho=hp["minrho"], maxrho=hp["maxrho"],
                       minlrate=1e-8, fix_init=True,
                       use_min_dll=False)   # run full max_iter (match Fortran, no early stop)
-    res = Amica(cfg, random_state=0).fit(X, init_mean=fr["mean"], init_sphere=fr["S"])
+    solver = Amica(cfg, random_state=0)
+    res = solver.fit(X, init_mean=fr["mean"], init_sphere=fr["S"])
+    prov = collect_jamica_provenance(
+        solver=solver,
+        expected_backend=req_backend,
+        expected_device=req_device,
+    )
     W_py = np.asarray(res.unmixing_matrix_white_)
     ll_py = np.asarray(res.log_likelihood)
     ll_py = ll_py[np.isfinite(ll_py)]
@@ -255,9 +267,10 @@ def cmd_compare(args):
         W_fortran=np.asarray(fr["W"], dtype=float).tolist(),
         W_python_aligned=np.asarray(W_aligned, dtype=float).tolist(),
         W_row_abs_r=[float(x) for x in per_r],
-        jamica_version=str(getattr(jamica, "__version__", None)),
-        jamica_file=str(getattr(jamica, "__file__", None)),
+        jamica_version=prov["jamica_version"],
+        jamica_file=prov["jamica_file"],
         chunk_size=str(cfg.chunk_size),
+        provenance=prov,
     )
     (wd / "parity.json").write_text(json.dumps(out, indent=2), newline="\n")
     print(json.dumps(out, indent=2))

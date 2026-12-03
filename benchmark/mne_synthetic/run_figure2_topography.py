@@ -34,9 +34,12 @@ import scipy.linalg
 
 
 THIS_DIR = Path(__file__).resolve().parent
-if str(THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(THIS_DIR))
+REPO_ROOT = THIS_DIR.parents[1]
+for _p in (str(THIS_DIR), str(REPO_ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
+from amica_python.benchmark.provenance import collect_jamica_provenance  # noqa: E402
 from figure2_topography_analysis import analyse_archive  # noqa: E402
 from generate_synthetic_raw import generate, load_config  # noqa: E402
 
@@ -226,6 +229,7 @@ def _run_amica(
     )
     likelihood = np.asarray(result.log_likelihood, dtype=np.float64)
     final_increment = float(likelihood[-1] - likelihood[-2]) if likelihood.size >= 2 else np.nan
+    jamica_prov = collect_jamica_provenance(solver=solver)
     outcome = {
         "actual_n_iter": int(result.n_iter),
         "runtime_seconds": float(runtime),
@@ -236,6 +240,7 @@ def _run_amica(
         "final_likelihood_increment": final_increment,
         "final_learning_rate": "not retained by AmicaResult",
         "sensor_reconstruction_relative_residual": reconstruction,
+        "provenance": jamica_prov,
     }
     configuration = {
         "random_seed": FIT_SEED,
@@ -585,7 +590,7 @@ def run(config_path: Path, output_dir: Path, *, force_regenerate: bool = False) 
             "git_commit": _git_commit(repo_root),
             "slurm_job_id": os.environ.get("SLURM_JOB_ID", "local"),
             "software_versions": {
-                "amica-python": _version("amica-python"),
+                "jamica": _version("jamica"),
                 "mne": _version("mne"),
                 "numpy": _version("numpy"),
                 "scipy": _version("scipy"),
@@ -666,8 +671,10 @@ def run(config_path: Path, output_dir: Path, *, force_regenerate: bool = False) 
         arrays[f"A_est_{method}"] = a_est
         arrays[f"W_est_{method}"] = w_est
         if method.startswith("amica"):
-            package = "amica-python"
-            version = manifest["provenance"]["software_versions"]["amica-python"]
+            package = "jamica"
+            jamica_prov = outcome.get("provenance") or {}
+            version = jamica_prov.get("jamica_version") or manifest["provenance"]["software_versions"]["jamica"]
+            manifest["provenance"]["jamica"] = jamica_prov
             notes = (
                 "Separate matched-initialisation fit; the 3,000 and 10,000 "
                 "configurations are not checkpoints from one trajectory."

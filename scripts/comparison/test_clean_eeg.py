@@ -31,7 +31,7 @@ print(f"Using {n_comp} components")
 
 # --- Run AMICA via fit_ica ---
 print("\n=== AMICA via fit_ica ===")
-from amica_python import fit_ica
+from jamica import fit_ica
 
 t0 = time.time()
 ica = fit_ica(raw, n_components=n_comp, max_iter=500, num_mix=3,

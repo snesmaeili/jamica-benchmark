@@ -232,12 +232,18 @@ def main():
         print(f"[mmbench] skipped (H>{H_max}); wrote stub {out_path}")
         return
 
-    try:
-        import jax
-        device = "gpu" if any(getattr(d, "platform", "") in ("gpu", "cuda", "rocm")
-                              for d in jax.devices()) else "cpu"
-    except Exception:
-        device = "cpu"
+    import json
+    from amica_python.benchmark.provenance import (
+        collect_jamica_provenance,
+        configure_and_verify_backend,
+    )
+
+    no_jax = os.environ.get("JAMICA_NO_JAX", "0") == "1"
+    plat = os.environ.get("JAX_PLATFORMS", "cpu").strip().lower()
+    req_backend = "numpy" if no_jax else "jax"
+    req_device = "gpu" if (not no_jax and plat in ("cuda", "gpu", "rocm")) else "cpu"
+    actual_backend, runtime_device = configure_and_verify_backend(req_backend, req_device)
+    device = "gpu" if actual_backend == "gpu" else "cpu"
 
     import jamica
     from jamica import Amica, AmicaConfig
@@ -245,7 +251,13 @@ def main():
     cfg = AmicaConfig(num_models=H, max_iter=args.max_iter, num_mix_comps=args.num_mix,
                       do_newton=True, do_sphere=True, do_mean=True)
     print(f"[mmbench] fitting AMICA num_models={H} on {device} (chunk_size={cfg.chunk_size!r}) ...")
-    result = Amica(cfg, random_state=args.seed).fit(X)
+    solver = Amica(cfg, random_state=args.seed)
+    result = solver.fit(X)
+    jamica_prov = collect_jamica_provenance(
+        solver=solver,
+        expected_backend=req_backend,
+        expected_device=req_device,
+    )
 
     ll_history = np.asarray(result.log_likelihood, dtype=np.float64)
     gm = np.atleast_1d(np.asarray(result.gm_, dtype=np.float64))
@@ -284,10 +296,23 @@ def main():
         ch_names=np.array(ch_names, dtype=object),
         pca_components=pca_components, pca_stds=pca_stds,
         event_onsets=on, event_durations=du, event_types=ty,
-        # provenance of this fit (the manuscript reports one release only)
-        jamica_version=str(jamica.__version__), jamica_file=str(jamica.__file__),
+        # provenance of this fit
+        jamica_version=str(jamica_prov["jamica_version"]),
+        jamica_commit=str(jamica_prov["jamica_commit"]),
+        jamica_file=str(jamica_prov["jamica_file"]),
+        provenance_json=json.dumps(jamica_prov),
         harness_commit=str(_harness_commit()), random_state=int(args.seed),
-        chunk_size=str(cfg.chunk_size), num_mix_comps=int(args.num_mix),
+        chunk_size=str(cfg.chunk_size),
+        effective_chunk_size=(
+            -1 if jamica_prov["effective_chunk_size"] is None
+            else int(jamica_prov["effective_chunk_size"])
+        ),
+        actual_backend=str(actual_backend),
+        runtime_device=str(runtime_device),
+        num_mix_comps=int(args.num_mix),
+    )
+    out_path.with_suffix(".provenance.json").write_text(
+        json.dumps(jamica_prov, indent=2) + "\n", encoding="utf-8"
     )
     print(f"[mmbench] saved {out_path}  (ll_final={float(ll_history[-1]):.4f}, "
           f"gm={np.round(gm, 3)}, N_eff~{np.exp(-(gm*np.log(np.clip(gm,1e-12,None))).sum()):.2f})")

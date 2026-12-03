@@ -15,7 +15,7 @@ class AmicaPythonAdapter(AmicaAdapter):
 
     def run(self, data, params, n_iters, shared_sphere=None,
             shared_mean=None, log_det_sphere=None):
-        from amica_python import Amica, AmicaConfig
+        from jamica import Amica, AmicaConfig
 
         cfg = AmicaConfig(
             num_models=1,

@@ -2,7 +2,7 @@
 
 Runs five configurations side-by-side on a shared PCA-projected input:
   - amica-python (Sina, JAX)
-  - amica-python (Sina, NumPy fallback via AMICA_NO_JAX=1)
+  - amica-python (Sina, NumPy fallback via JAMICA_NO_JAX=1)
   - pyamica (DerAndereJohannes, PyTorch)
   - amica-python (Scott Huberty, PyTorch sklearn-style)
   - pyAMICA (neuromechanist, pure NumPy)
@@ -277,7 +277,7 @@ def main() -> None:
     # 2. Define the 5 runs (name, venv, runner script, env_extra)
     runs = [
         ("amica_python_jax",     VENV_AMICA,        RUNNERS_DIR / "run_amica_python.py",   None),
-        ("amica_python_numpy",   VENV_AMICA,        RUNNERS_DIR / "run_amica_python.py",   {"AMICA_NO_JAX": "1"}),
+        ("amica_python_numpy",   VENV_AMICA,        RUNNERS_DIR / "run_amica_python.py",   {"JAMICA_NO_JAX": "1"}),
         ("pyamica_torch",        VENV_COMPETITORS,  RUNNERS_DIR / "run_pyamica.py",        None),
         ("scott_huberty_torch",  VENV_COMPETITORS,  RUNNERS_DIR / "run_scott_huberty.py",  None),
         ("neuromechanist_numpy", VENV_COMPETITORS,  RUNNERS_DIR / "run_neuromechanist.py", None),

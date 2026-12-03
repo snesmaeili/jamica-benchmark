@@ -19,10 +19,10 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 logging.getLogger("mne").setLevel(logging.WARNING)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-os.environ.setdefault("DS_PATH", "/home/sesma/scratch/ds004505")
+os.environ.setdefault("DS_PATH", os.environ.get("BIDS_ROOT_DS4505") or str(Path(os.environ.get("AMICA_BENCH_DATA", ".")) / "datasets" / "ds004505"))
 
 from scripts.comparison.run_highdens_validation import load_and_preprocess, determine_n_components
-from amica_python import Amica, AmicaConfig
+from jamica import Amica, AmicaConfig
 
 OUT_DIR = Path("results/post_f1_audit")
 OUT_DIR.mkdir(parents=True, exist_ok=True)

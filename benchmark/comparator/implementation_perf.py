@@ -1,8 +1,8 @@
 """Implementation perf comparison across Python AMICA backends.
 
 Runs five configurations side-by-side on a shared PCA-projected input:
-  - amica-python (Sina, JAX)
-  - amica-python (Sina, NumPy fallback via AMICA_NO_JAX=1)
+  - jamica (JAX)
+  - jamica (NumPy fallback via JAMICA_NO_JAX=1)
   - pyamica (DerAndereJohannes, PyTorch)
   - amica-python (Scott Huberty, PyTorch sklearn-style)
   - pyAMICA (neuromechanist, pure NumPy)
@@ -452,12 +452,15 @@ def main() -> None:
     _amica_fb_env = dict(_amica_env) or None
     _amica_chunked_env = dict(_amica_env)
     _amica_chunked_env["AMICA_CHUNK_SIZE"] = str(args.amica_chunk_size)
+    _amica_numpy_env = dict(_amica_env)
+    _amica_numpy_env["JAMICA_NO_JAX"] = "1"
+    _amica_numpy_env["JAX_PLATFORMS"] = "cpu"
     _torch_env = _torch_env or None
 
     runs = [
         ("amica_python_jax",         VENV_AMICA,        RUNNERS_DIR / "run_amica_python.py",   _amica_fb_env),
         ("amica_python_jax_chunked", VENV_AMICA,        RUNNERS_DIR / "run_amica_python.py",   _amica_chunked_env),
-        ("amica_python_numpy",       VENV_AMICA,        RUNNERS_DIR / "run_amica_python.py",   {"AMICA_NO_JAX": "1"}),
+        ("amica_python_numpy",       VENV_AMICA,        RUNNERS_DIR / "run_amica_python.py",   _amica_numpy_env),
         ("pyamica_torch",            VENV_COMPETITORS,  RUNNERS_DIR / "run_pyamica.py",        _torch_env),
         ("scott_huberty_torch",      VENV_COMPETITORS,  RUNNERS_DIR / "run_scott_huberty.py",  _torch_env),
         ("pamica_torch",             VENV_PAMICA,       RUNNERS_DIR / "run_pamica.py",         _torch_env),

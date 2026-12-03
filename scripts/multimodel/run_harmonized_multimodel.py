@@ -186,8 +186,8 @@ def _nvidia_smi() -> str | None:
 def _import_amica(expected_commit: str):
     import jamica as amica_module
     from jamica import Amica, AmicaConfig
-    from jamica.benchmark import runner
-    from jamica.benchmark.metrics import complete_mir
+    from amica_python.benchmark import runner
+    from amica_python.benchmark.metrics import complete_mir
 
     module_path = Path(amica_module.__file__).resolve()
     package_root = module_path.parent.parent

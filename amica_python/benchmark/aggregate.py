@@ -216,6 +216,11 @@ def _impl_identity(run: RunPayload):
             for entry in (prov.get("packages") or {}).values():
                 if isinstance(entry, dict) and entry.get("version"):
                     return entry.get("version"), entry.get("commit"), entry.get("commit_source")
+            if prov.get("jamica_version"):
+                commit = prov.get("jamica_commit")
+                if commit == "unknown":
+                    commit = None
+                return prov.get("jamica_version"), commit, prov.get("jamica_commit_source")
     return None, None, None
 
 

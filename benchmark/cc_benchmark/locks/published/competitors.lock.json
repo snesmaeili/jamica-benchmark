@@ -5,7 +5,7 @@
   "python": "3.11",
   "packages": {
     "pyamica": {"version": "0.3.0", "commit": "a8a4d7e0ad14a88cf2cabeff5094cd0c8a262536"},
-    "amica-python": {"version": "0.1.1", "commit": "cad98a6cc98782ffb6f1bff22c99b31431ee5832"}
+    "amica-python": {"version": "0.1.1", "commit": "e15e15888a5f6d366c6b16b1884bd373c319c085"}
   },
   "stack": {
     "torch": "2.12.0",

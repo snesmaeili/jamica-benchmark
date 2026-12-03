@@ -13,7 +13,14 @@ from __future__ import annotations
 
 import glob
 import json
+import os
+import sys
 from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+from conf.paths import DATA_ROOT
 
 import matplotlib
 matplotlib.use("Agg")
@@ -22,7 +29,7 @@ import numpy as np
 
 import style
 
-FIGDATA = Path("D:/amica-validation-workspace/figdata")
+FIGDATA = Path(os.environ.get("AMICA_FIGDATA", str(DATA_ROOT / "figdata")))
 # (real_dir, surr_dir|None, label, colour)
 COHORTS = [
     ("mmbench_ds004505",      "mmbench_ds004505_surr", "ds004505 task 64ch", "#0072B2"),

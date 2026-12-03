@@ -22,6 +22,11 @@ def main() -> int:
     tag = sys.argv[1] if len(sys.argv) > 1 else "canary"
     out = sys.argv[2] if len(sys.argv) > 2 else None
 
+    from pathlib import Path
+    _repo = Path(__file__).resolve().parents[2]
+    if str(_repo) not in sys.path:
+        sys.path.insert(0, str(_repo))
+    from amica_python.benchmark.provenance import collect_jamica_provenance
     from jamica import Amica, AmicaConfig
 
     rng = np.random.default_rng(12345)
@@ -31,11 +36,17 @@ def main() -> int:
                       fix_init=True)
     Amica(cfg).fit(X[:, :2000])          # absorb compilation, not measured
 
+    solver = Amica(cfg)
     t0 = time.perf_counter()
-    Amica(cfg).fit(X)
+    solver.fit(X)
     elapsed = time.perf_counter() - t0
 
-    rec = {"tag": tag, "canary_s": elapsed, "wall": time.time()}
+    rec = {
+        "tag": tag,
+        "canary_s": elapsed,
+        "wall": time.time(),
+        "provenance": collect_jamica_provenance(solver=solver),
+    }
     print(f"[canary] {tag}: {elapsed:.2f} s")
     if out:
         with open(out, "a", encoding="utf-8") as f:

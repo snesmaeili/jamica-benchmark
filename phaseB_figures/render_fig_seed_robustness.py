@@ -7,25 +7,30 @@ ranking is stable across random initialisations. Optionally adds a
 cross-seed decomposition-stability panel (Hungarian-matched |r| between
 each seed's unmixing and seed 0) from the saved _ica.fif files.
 
-Run AFTER rsync of /scratch/sesma/amica_seed_robustness/seed* into ROOT.
+Run AFTER rsync of seed-robustness JSONs into ROOT (override via AMICA_SEED_ROBUSTNESS_DIR).
 
 Outputs: fig_seed_robustness.{pdf,png} + seed_robustness.csv
 """
 import os
-os.environ["AMICA_NO_JAX"] = "1"            # _ica.fif read needs only mne; avoid jax/GPU init
+os.environ["JAMICA_NO_JAX"] = "1"            # _ica.fif read needs only mne; avoid jax/GPU init
 os.environ.setdefault("JAX_PLATFORMS", "cpu")
 import json
 import glob
 import re
 import csv
+import sys
 from pathlib import Path
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+from conf.paths import DATA_ROOT, RESULTS_DIR
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-ROOT = Path(r"D:\amica-validation-workspace\repos\amica-mm\results\seed_robustness")
-OUT = Path(r"D:\amica-validation-workspace\phaseB_figures")
+ROOT = Path(os.environ.get("AMICA_SEED_ROBUSTNESS_DIR", str(DATA_ROOT / "results" / "seed_robustness")))
+OUT = Path(os.environ.get("AMICA_PHASEB_OUT", str(RESULTS_DIR / "phaseB_figures")))
 SEEDS = [0, 1, 2, 3, 4]
 COMPARATOR_GAP = 0.5  # approx AMICA-vs-comparator MIR gap (kbits/s) from the paper, for context
 

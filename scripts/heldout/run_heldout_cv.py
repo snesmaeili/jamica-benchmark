@@ -37,49 +37,45 @@ EXPECTED_SUBJECTS = {
 
 
 def _benchmark_runner():
-    """Resolve the archived dataset loader used by the main benchmark."""
+    """Resolve the benchmark dataset loader from the harness package."""
+    from amica_python.benchmark import runner
 
-    errors = []
-    for package in ("amica_python", "jamica"):
-        try:
-            module = __import__(f"{package}.benchmark.runner", fromlist=["runner"])
-            return module, package
-        except (ImportError, ModuleNotFoundError) as exc:
-            errors.append(f"{package}: {exc}")
-    raise ImportError(
-        "The paper benchmark runner is unavailable. Activate the archived paper "
-        "environment containing amica_python.benchmark.runner. " + "; ".join(errors)
-    )
+    return runner, "amica_python.benchmark"
 
 
 def _amica_fit(train_raw, args):
-    try:
-        from jamica import fit_ica
+    from amica_python.benchmark.provenance import (
+        capture_effective_chunk_size,
+        collect_jamica_provenance,
+    )
+    from jamica import fit_ica
 
-        package = "jamica"
-    except ImportError:
-        from amica_python import fit_ica
-
-        package = "amica_python"
     fit_params = {
         "dtype": "float64",
         "do_reject": False,
         "do_newton": True,
         "chunk_size": int(args.chunk_size),
     }
-    started = time.perf_counter()
-    ica = fit_ica(
-        train_raw,
-        n_components=args.n_components,
-        max_iter=args.amica_max_iter,
-        num_mix=3,
-        random_state=args.random_state,
-        fit_params=fit_params,
-        verbose="WARNING",
+    with capture_effective_chunk_size() as cs:
+        started = time.perf_counter()
+        ica = fit_ica(
+            train_raw,
+            n_components=args.n_components,
+            max_iter=args.amica_max_iter,
+            num_mix=3,
+            random_state=args.random_state,
+            fit_params=fit_params,
+            verbose="WARNING",
+        )
+        # Materialising a result array enforces completion of asynchronous JAX work.
+        np.asarray(ica.amica_result_.unmixing_matrix_white_)
+        elapsed = time.perf_counter() - started
+    jamica_prov = collect_jamica_provenance(
+        requested_chunk_size=cs["requested_chunk_size"],
+        effective_chunk_size=cs["effective_chunk_size"],
     )
-    # Materialising a result array enforces completion of asynchronous JAX work.
-    np.asarray(ica.amica_result_.unmixing_matrix_white_)
-    return ica, time.perf_counter() - started, package, fit_params
+    fit_params["effective_chunk_size"] = jamica_prov["effective_chunk_size"]
+    return ica, elapsed, "jamica", fit_params, jamica_prov
 
 
 def _comparator_fit(train_raw, method, args):
@@ -126,10 +122,14 @@ def run(args):
     if args.subject not in EXPECTED_SUBJECTS[args.dataset]:
         raise ValueError(f"subject {args.subject} is not in {args.dataset}")
 
-    # Select the JAX platform before importing the solver.
-    os.environ.setdefault("AMICA_NO_JAX", "0")
+    # Select and verify the backend BEFORE importing jamica.
+    from amica_python.benchmark.provenance import configure_and_verify_backend
+
+    no_jax = os.environ.get("JAMICA_NO_JAX", "0") == "1"
+    req_backend = "numpy" if no_jax else "jax"
+    req_device = "cpu" if no_jax else args.device
     os.environ.setdefault("JAX_ENABLE_X64", "1")
-    os.environ["JAX_PLATFORM_NAME"] = args.device
+    configure_and_verify_backend(req_backend, req_device)
 
     import mne
 
@@ -210,7 +210,8 @@ def run(args):
         }
         for method in ("amica",) + COMPARATORS:
             if method == "amica":
-                ica, elapsed, package, fit_params = _amica_fit(train_raw, args)
+                ica, elapsed, package, fit_params, jamica_prov = _amica_fit(train_raw, args)
+                payload["jamica_provenance"] = jamica_prov
                 max_iter = args.amica_max_iter
             else:
                 ica, elapsed, package, fit_params = _comparator_fit(

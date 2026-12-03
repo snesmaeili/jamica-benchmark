@@ -32,6 +32,7 @@ for _p in (str(_REPO_ROOT), str(_REPO_ROOT / "benchmark" / "mne_synthetic")):
         sys.path.insert(0, _p)
 import score_ground_truth as sgt  # noqa: E402  (benchmark/mne_synthetic/score_ground_truth.py)
 from amica_python.benchmark import stationarity as st  # noqa: E402  (harness metrics)
+from amica_python.benchmark.provenance import collect_jamica_provenance  # noqa: E402
 
 import jamica  # noqa: E402
 from jamica import Amica, AmicaConfig  # noqa: E402
@@ -129,16 +130,21 @@ def _score_fit(result, X, regimes, sfreq):
 def run_dataset(name, X, regimes, max_h, max_iter, seed, sfreq):
     print(f"\n=== {name}: X={X.shape}, regimes={len(regimes)} ===")
     rows = []
+    last_solver = None
     for H in range(1, max_h + 1):
         cfg = AmicaConfig(num_models=H, max_iter=max_iter, num_mix_comps=3,
                           do_newton=True, do_sphere=True, do_mean=True)
-        res = Amica(cfg, random_state=seed).fit(X)
+        solver = Amica(cfg, random_state=seed)
+        res = solver.fit(X)
+        last_solver = solver
         row = _score_fit(res, X, regimes, sfreq)
+        row["requested_chunk_size"] = cfg.chunk_size
+        row["effective_chunk_size"] = getattr(solver, "effective_chunk_size_", None)
         rows.append(row)
         print(f"  H={H}: LL={row['ll']:.4f}  err={row['model_error']:.3f}  "
               f"SIR={row['sir_db']:.1f}dB  KL={row['symmetric_kl']:.3f}  "
               f"N_eff={row['n_eff']:.2f}  switch={row['switching_rate_hz']:.3f}Hz  n_iter={row['n_iter']}")
-    return rows
+    return rows, last_solver
 
 
 def _plot(stat_rows, ns_rows, out_dir, n_regimes):
@@ -199,18 +205,20 @@ def main():
     X_stat, reg_stat = gen_stationary(n, T_total, args.seed)
     X_ns, reg_ns = gen_nonstationary(n, args.tseg, K, args.seed)
 
-    stat_rows = run_dataset("STATIONARY (single mixture)", X_stat, reg_stat,
-                            args.max_h, args.max_iter, args.seed, args.sfreq)
-    ns_rows = run_dataset(f"NON-STATIONARY ({K} regimes)", X_ns, reg_ns,
-                          args.max_h, args.max_iter, args.seed, args.sfreq)
+    stat_rows, _ = run_dataset("STATIONARY (single mixture)", X_stat, reg_stat,
+                               args.max_h, args.max_iter, args.seed, args.sfreq)
+    ns_rows, last_solver = run_dataset(f"NON-STATIONARY ({K} regimes)", X_ns, reg_ns,
+                                       args.max_h, args.max_iter, args.seed, args.sfreq)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
+    jamica_prov = collect_jamica_provenance(solver=last_solver)
     summary = {
         "config": vars(args) | {"out_dir": str(args.out_dir)},
         "provenance": {
-            "jamica_version": jamica.__version__, "jamica_file": jamica.__file__,
+            **jamica_prov,
             "harness_commit": _harness_commit(),
-            "chunk_size": str(AmicaConfig().chunk_size), "num_mix_comps": 3,
+            "chunk_size": str(AmicaConfig().chunk_size),
+            "num_mix_comps": 3,
         },
         "stationary": stat_rows,
         "non_stationary": ns_rows,

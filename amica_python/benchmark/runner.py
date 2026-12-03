@@ -368,7 +368,12 @@ def _run_ident(seed, n_iter, n_components, chunk_size, dtype) -> str:
         else:
             parts.append(f"chunk{'auto' if _cs == 'auto' else chunk_size}")
     if dtype:
-        parts.append("f32" if dtype == "float32" else "f64")
+        if dtype == "float32":
+            parts.append("f32")
+        elif dtype == "mixed":
+            parts.append("mixed")
+        else:
+            parts.append("f64")
     return "_".join(parts)
 
 
@@ -423,95 +428,22 @@ def _json_safe_array(value):
     return arr.tolist()
 
 
-def _amica_provenance() -> dict:
-    """Build/env identity of the measured `jamica` package, for the `_run` block.
+def _amica_provenance(
+    *,
+    requested_chunk_size=None,
+    effective_chunk_size=None,
+    expected_backend: str | None = None,
+    expected_device: str | None = None,
+) -> dict:
+    """Build/env identity of the measured ``jamica`` package, for the ``_run`` block."""
+    from .provenance import full_run_provenance
 
-    The native runner imports the *installed* `amica` (not the vendored
-    `amica_python/` copy), and `AMICA_SRC` can redirect it to an arbitrary source
-    checkout via PYTHONPATH — so record which build actually produced the row:
-      * `amica` version + commit — from `AMICA_SRC`'s `git rev-parse HEAD` when
-        that env var is set (that is what PYTHONPATH resolves to), else the
-        installed distribution's PEP 610 `direct_url.json` commit.
-      * jax/jaxlib/numpy/mne versions (importlib.metadata, no import needed).
-    Mirrors benchmark/comparator/runners/_common.py:stack_provenance().
-    """
-    from importlib import metadata as _im
-
-    stack: dict = {}
-    for name in ("jax", "jaxlib", "numpy", "scipy", "mne"):
-        try:
-            stack[name] = _im.version(name)
-        except Exception:
-            pass
-    amica: dict = {}
-    # The package under test is `jamica` (PyPI, v0.2.0 onwards); `amica` is the
-    # pre-rename distribution name still present in the legacy cluster venvs.
-    dist_name = None
-    for _cand in ("jamica", "amica"):
-        try:
-            amica["version"] = _im.version(_cand)
-            dist_name = _cand
-            break
-        except Exception:
-            continue
-    if dist_name:
-        amica["name"] = dist_name
-        try:
-            import importlib as _il
-            amica["file"] = getattr(_il.import_module(dist_name), "__file__", None)
-        except Exception:
-            pass
-    # commit_source makes it explicit which build the commit describes: when
-    # AMICA_SRC is set the measured code is that checkout (on PYTHONPATH), so its
-    # git HEAD wins — but only if `git rev-parse` actually succeeds; a silent
-    # fallback to the installed dist's commit while running source is exactly the
-    # mislabel we are trying to avoid. NB: `version` is still the installed dist's
-    # (AMICA_SRC has no reliable version), so version and commit can describe
-    # different builds — commit_source flags that.
-    commit = None
-    commit_source = None
-    src = os.environ.get("AMICA_SRC")
-    if src:
-        amica["src"] = src  # record that AMICA_SRC was in effect, even if git fails
-        try:
-            import subprocess
-            out = subprocess.run(
-                ["git", "-C", src, "rev-parse", "HEAD"],
-                capture_output=True, text=True,
-            )
-            if out.returncode == 0 and out.stdout.strip():
-                commit, commit_source = out.stdout.strip(), "amica_src"
-            else:
-                amica["src_git_error"] = (
-                    (out.stderr or "").strip()[:200] or f"rev-parse rc={out.returncode}")
-        except Exception as exc:
-            amica["src_git_error"] = str(exc)[:200]
-    try:
-        raw = _im.distribution(dist_name or "jamica").read_text("direct_url.json")
-        if raw:
-            info = json.loads(raw)
-            url = info.get("url")
-            if url:
-                amica["url"] = url[4:] if url.startswith("git+") else url
-            # Only adopt the installed dist's commit when AMICA_SRC is NOT in
-            # effect. Under AMICA_SRC the measured code is the checkout; if its
-            # git lookup failed, leave commit null (src_git_error explains why)
-            # rather than stamping the installed wheel's commit as if measured.
-            if not commit and not src:
-                c = (info.get("vcs_info") or {}).get("commit_id")
-                if c:
-                    commit, commit_source = c, "direct_url"
-    except Exception:
-        pass
-    if commit:
-        amica["commit"] = commit
-        amica["commit_source"] = commit_source
-    return {
-        "python": platform.python_version(),
-        "executable": sys.executable,
-        "packages": {(dist_name or "jamica"): amica} if amica else {},
-        "stack": stack,
-    }
+    return full_run_provenance(
+        requested_chunk_size=requested_chunk_size,
+        effective_chunk_size=effective_chunk_size,
+        expected_backend=expected_backend,
+        expected_device=expected_device,
+    )
 
 
 def _harness_commit() -> str | None:
@@ -612,7 +544,14 @@ def build_v3_document(
     # rows with the amica package's version/commit. Their own library_versions
     # (mne/sklearn/picard) already ride in the method payload.
     if method_metrics.get("method") == "amica":
-        run_block["provenance"] = _amica_provenance()
+        run_block["provenance"] = (
+            dict(method_metrics["provenance"])
+            if isinstance(method_metrics.get("provenance"), dict)
+            else _amica_provenance(
+                requested_chunk_size=method_metrics.get("requested_chunk_size"),
+                effective_chunk_size=method_metrics.get("effective_chunk_size"),
+            )
+        )
 
     return {
         "_schema_version": "3.0",
@@ -658,8 +597,8 @@ def load_data(dataset_name, subject_id, task=None, input_level="auto", return_me
 
     elif dataset_name == "ds004505":
         # Use BIDS processed EEGLAB .set files as frozen benchmark inputs
-        default_root = "/project/rrg-kjerbi/datasets/openneuro/ds004505/raw_bids"
-        bids_root = Path(os.environ.get("BIDS_ROOT_DS4505", default_root))
+        from conf.paths import dataset_root
+        bids_root = dataset_root("ds004505")
 
         if not bids_root.exists():
             raise FileNotFoundError(f"ds004505 not found at {bids_root}.")
@@ -683,8 +622,8 @@ def load_data(dataset_name, subject_id, task=None, input_level="auto", return_me
         # 19-channel eyes-closed resting EEG (Miltiadous et al. 2023, MDPI Data 8:95;
         # AD/FTD/HC cohort — we use the healthy-control subjects sub-037..sub-065, 3-digit
         # BIDS ids). One continuous EEGLAB .set per subject, no events; 500 Hz, 10-20.
-        default_root = "/scratch/sesma/datasets/ds004504"
-        bids_root = Path(os.environ.get("BIDS_ROOT_DS4504", default_root))
+        from conf.paths import dataset_root
+        bids_root = dataset_root("ds004504")
         if not bids_root.exists():
             raise FileNotFoundError(f"ds004504 not found at {bids_root}.")
         sub = f"sub-{subject_id:03d}"
@@ -712,8 +651,8 @@ def load_data(dataset_name, subject_id, task=None, input_level="auto", return_me
         # GigaScience 11:giac015; healthy young adults sub-01..sub-42). One task-rest
         # recording per subject; 127 stored channels (FCz online ref) on a 10-5 layout,
         # 1000 Hz (resampled to 250). PCA-reduced downstream via --n-components.
-        default_root = "/scratch/sesma/datasets/ds004621"
-        bids_root = Path(os.environ.get("BIDS_ROOT_DS4621", default_root))
+        from conf.paths import dataset_root
+        bids_root = dataset_root("ds004621")
         if not bids_root.exists():
             raise FileNotFoundError(f"ds004621 not found at {bids_root}.")
         sub = f"sub-{subject_id:02d}"
@@ -1243,27 +1182,25 @@ def run_benchmark(raw, backend="jax", device="cpu", n_iter=500, *,
     `ica.fif` sidecar next to the JSON for downstream notebook/figure use.
 
     Note: per-iteration MIR / PMI trace (Frank 2023-style convergence curves)
-    requires an upstream callback hook in ``amica_python.solver.Amica.fit``
+    requires an upstream callback hook in ``jamica.solver.Amica.fit``
     that is not yet implemented. ``iteration_trace.csv`` currently records
     per-iter log-likelihood only; MIR / PMI columns are filled with NaN by
-    the aggregator. See plan Step 5.
+    the aggregator.
     """
     if n_components is None:
         n_components = min(64, len(raw.ch_names))
     else:
         n_components = int(min(n_components, len(raw.ch_names)))
 
-    # Set environment variables for backend and device
-    os.environ["AMICA_NO_JAX"] = "1" if backend == "numpy" else "0"
-    os.environ["JAX_PLATFORM_NAME"] = "gpu" if device == "gpu" else "cpu"
+    # Configure JAMICA_NO_JAX / JAX_PLATFORMS before importing jamica and
+    # fail loudly if the active backend disagrees with the requested arm.
+    from .provenance import (
+        capture_effective_chunk_size,
+        configure_and_verify_backend,
+        full_run_provenance,
+    )
 
-    # Force reload of jamica.backend to apply env vars.
-    # Import the *installed* jamica package, not the algorithm copy vendored
-    # alongside this harness: the benchmark must exercise the released code.
-    import importlib
-    import jamica.backend
-    importlib.reload(jamica.backend)
-
+    actual_backend, runtime_device = configure_and_verify_backend(backend, device)
     from jamica import fit_ica
 
     fit_params = {}
@@ -1275,13 +1212,29 @@ def run_benchmark(raw, backend="jax", device="cpu", n_iter=500, *,
     if dtype and dtype != "float64":
         fit_params["dtype"] = dtype
 
-    mem = _measure_peak_memory(backend, device, fit_ica,
-                               raw, n_components=n_components,
-                               max_iter=n_iter, random_state=random_state,
-                               fit_params=fit_params or None)
+    with capture_effective_chunk_size() as chunk_capture:
+        mem = _measure_peak_memory(
+            backend,
+            device,
+            fit_ica,
+            raw,
+            n_components=n_components,
+            max_iter=n_iter,
+            random_state=random_state,
+            fit_params=fit_params or None,
+        )
     ica = mem["result"]
     duration = mem["duration_s"]
     peak_memory_gb = mem["peak_memory_gb"]
+
+    requested_chunk_size = chunk_capture["requested_chunk_size"]
+    effective_chunk_size = chunk_capture["effective_chunk_size"]
+    provenance_block = full_run_provenance(
+        requested_chunk_size=requested_chunk_size,
+        effective_chunk_size=effective_chunk_size,
+        expected_backend=backend,
+        expected_device=device,
+    )
 
     n_iter_actual = int(ica.n_iter_)
     amica_result_obj = getattr(ica, "amica_result_", None)
@@ -1289,7 +1242,9 @@ def run_benchmark(raw, backend="jax", device="cpu", n_iter=500, *,
     metrics = {
         "method": "amica",
         "backend": backend,
+        "actual_backend": actual_backend,
         "device": device,
+        "runtime_device": runtime_device,
         "dtype": dtype,
         "runtime_s": float(duration),
         "time": float(duration),
@@ -1301,12 +1256,17 @@ def run_benchmark(raw, backend="jax", device="cpu", n_iter=500, *,
         # otherwise-identical config; the aggregator's content run_id reads it, so
         # it MUST be in the payload or full-batch and chunked collide on one run_id.
         "chunk_size": _chunk_record,
+        "requested_chunk_size": requested_chunk_size,
+        "effective_chunk_size": effective_chunk_size,
         "fit_params": {
             "backend": backend,
             "device": device,
             "chunk_size": _chunk_record,
+            "requested_chunk_size": requested_chunk_size,
+            "effective_chunk_size": effective_chunk_size,
             "dtype": dtype,
         },
+        "provenance": provenance_block,
         # AMICA stops when the iteration budget runs out, not on a tolerance.
         # `converged_before_cap` is True only if the underlying AmicaResult
         # also flagged converged (LL-plateau check from the algorithm itself).
@@ -1383,10 +1343,10 @@ def main():
                              "'none' for full batch. Omit to use the package default. "
                              "'auto' sizes the block against VRAM on gpu / system RAM "
                              "on cpu; 'none' processes every sample in one pass.")
-    parser.add_argument("--dtype", choices=["float64", "float32"], default="float64",
+    parser.add_argument("--dtype", choices=["float64", "float32", "mixed"], default="float64",
                         help="Compute precision. float64 (default) is the reference/"
-                             "parity mode; float32 is a faster, lower-memory mode for "
-                             "consumer GPUs (validate against float64, not a reference).")
+                             "parity mode; mixed evaluates the E-step in float32 with "
+                             "float64 accumulation/M-step; float32 is a fast lower-memory mode.")
     parser.add_argument("--duration-sec", type=float, default=None,
                         help="Crop to the first N seconds before filtering/fitting")
     parser.add_argument("--resample", type=float, default=None,

@@ -22,10 +22,7 @@ import os
 # behaviour of this script is unchanged. The S6 re-validation opts in to the
 # released package explicitly, because "the release did not move the numbers"
 # can only be tested by running the release.
-if os.environ.get("AMICA_USE_RELEASE") == "1":
-    from jamica import fit_ica
-else:
-    from amica_python import fit_ica
+from jamica import fit_ica
 
 # results/mne_chunking holds the PUBLISHED summary.json, whose sha256 is
 # recorded in figures/src/main_figure_stats.json. A release run must never

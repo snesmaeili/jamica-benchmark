@@ -13,9 +13,14 @@ GGD log-density (amica_python/pdf.py convention):
 Outputs: fig_fitted_pdf.{pdf,png}
 """
 import os
-os.environ.setdefault("BIDS_ROOT_DS4505", r"D:\amica-validation-workspace\datasets\ds004505\raw_bids")
 import json
 from pathlib import Path
+import sys
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+from conf.paths import DATA_ROOT, RESULTS_DIR, dataset_root
+os.environ.setdefault("BIDS_ROOT_DS4505", str(dataset_root("ds004505")))
 import numpy as np
 from scipy.special import gammaln
 import matplotlib
@@ -25,12 +30,9 @@ import mne
 mne.set_log_level("ERROR")
 from amica_python.benchmark.runner import load_data, preprocess
 
-# sub-01 fits from the published v3 run. Pulled from fir
-# /scratch/sesma/amica_python_validation_v3, identified as the source of
-# v3_paper_stage1_cluster/benchmark_results.csv by exact fit_runtime_s match on all
-# six methods. The old repos/amica-python/scripts/... path is stale (scripts/ -> benchmark/).
-RES = Path(r"D:\amica-validation-workspace\figdata\v3_paper_stage1_sub01")
-OUT = Path(r"D:\amica-validation-workspace\phaseB_figures")
+# sub-01 fits from the published v3 run.
+RES = Path(os.environ.get("AMICA_PHASEB_RES", str(DATA_ROOT / "figdata" / "v3_paper_stage1_sub01")))
+OUT = Path(os.environ.get("AMICA_PHASEB_OUT", str(RESULTS_DIR / "phaseB_figures")))
 SUBJ = 1
 
 

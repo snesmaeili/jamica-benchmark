@@ -21,9 +21,15 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+import sys
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+from conf.paths import DATA_ROOT
+
 import style
 
-SYNTH = Path("D:/amica-validation-workspace/figdata/synth")
+SYNTH = Path(os.environ.get("AMICA_SYNTH_DATA", str(DATA_ROOT / "figdata" / "synth")))
 DIRS = {  # dir -> (regime, amica_label)
     "amica_python_synthetic_v1": ("Laplacian", "AMICA@3k"),
     "amica_python_synthetic_v1_mixed": ("Mixture", "AMICA@3k"),
