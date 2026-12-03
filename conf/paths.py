@@ -2,13 +2,14 @@
 
 All site-specific locations (datasets, scratch space, results, virtual
 environments, manuscript output, Fortran reference binary) are resolved from
-environment variables with portable repository-relative or user-scoped
-defaults so no script embeds personal home/drive paths.
+environment variables with portable repository-relative or cluster-configured
+defaults so no script embeds stale personal paths.
 """
 from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(
     os.environ.get("AMICA_BENCH_REPO") or Path(__file__).resolve().parents[1]
@@ -16,6 +17,9 @@ REPO_ROOT = Path(
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 CONF_DIR = REPO_ROOT / "conf"
 SLURM_DIR = REPO_ROOT / "slurm"
+DATASETS_YAML = CONF_DIR / "datasets.yaml"
+
+DEFAULT_FIR_CUDA129_VENV = "/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129"
 
 DATA_ROOT = Path(os.environ.get("AMICA_BENCH_DATA") or REPO_ROOT).resolve()
 RESULTS_DIR = Path(
@@ -35,29 +39,67 @@ SCRATCH_ROOT = Path(
 ).resolve()
 
 VENV_DIR = Path(
-    os.environ.get("AMICA_BENCH_VENV") or (REPO_ROOT / ".venv_fir")
-).resolve()
+    os.environ.get("AMICA_BENCH_VENV")
+    or os.environ.get("AMICA_VENV")
+    or DEFAULT_FIR_CUDA129_VENV
+)
+
+
+def load_datasets_config(path: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Load ``conf/datasets.yaml`` (empty dict if PyYAML is unavailable)."""
+    cfg_path = path or DATASETS_YAML
+    if not cfg_path.exists():
+        return {}
+    try:
+        import yaml
+
+        loaded = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+        return loaded if isinstance(loaded, dict) else {}
+    except Exception:
+        return {}
 
 
 def dataset_root(dataset_name: str) -> Path:
-    """Resolve the BIDS root for a named dataset from env vars or ``DATA_ROOT``."""
+    """Resolve the BIDS root for a named dataset from env vars, ``datasets.yaml``, or ``DATA_ROOT``.
+
+    Resolution priority:
+    1. Dataset-specific environment variable(s) (``BIDS_ROOT_DS4505`` / ``DS_PATH``,
+       ``BIDS_ROOT_DS4504``, ``BIDS_ROOT_DS4621``).
+    2. ``AMICA_BENCH_DATA`` when explicitly set in the environment.
+    3. Configured ``path`` from ``conf/datasets.yaml`` if present on disk.
+    4. Repository-relative ``DATA_ROOT / "datasets" / ...`` fallback.
+    """
     name = dataset_name.strip().lower()
-    if name == "ds004505":
-        env_val = os.environ.get("BIDS_ROOT_DS4505") or os.environ.get("DS_PATH")
+    env_map: dict[str, tuple[str, ...]] = {
+        "ds004505": ("BIDS_ROOT_DS4505", "DS_PATH"),
+        "ds004504": ("BIDS_ROOT_DS4504",),
+        "ds004621": ("BIDS_ROOT_DS4621",),
+    }
+    rel_map: dict[str, tuple[str, ...]] = {
+        "ds004505": ("datasets", "ds004505", "raw_bids"),
+        "ds004504": ("datasets", "ds004504"),
+        "ds004621": ("datasets", "ds004621"),
+    }
+    if name not in env_map:
+        raise ValueError(f"Unknown dataset name: {dataset_name!r}")
+
+    for var in env_map[name]:
+        env_val = os.environ.get(var)
         if env_val:
             return Path(env_val)
-        return DATA_ROOT / "datasets" / "ds004505" / "raw_bids"
-    if name == "ds004504":
-        env_val = os.environ.get("BIDS_ROOT_DS4504")
-        if env_val:
-            return Path(env_val)
-        return DATA_ROOT / "datasets" / "ds004504"
-    if name == "ds004621":
-        env_val = os.environ.get("BIDS_ROOT_DS4621")
-        if env_val:
-            return Path(env_val)
-        return DATA_ROOT / "datasets" / "ds004621"
-    raise ValueError(f"Unknown dataset name: {dataset_name!r}")
+
+    explicit_data_root = os.environ.get("AMICA_BENCH_DATA")
+    if explicit_data_root:
+        return Path(explicit_data_root).joinpath(*rel_map[name])
+
+    cfg = load_datasets_config().get(name) or {}
+    yaml_path = cfg.get("path")
+    if yaml_path:
+        candidate = Path(str(yaml_path))
+        if candidate.exists():
+            return candidate
+
+    return DATA_ROOT.joinpath(*rel_map[name])
 
 
 def fortran_binary() -> Path:
