@@ -14,7 +14,7 @@
 #
 # The #SBATCH lines are fir defaults; override per-site via submit_all.sh or `sbatch --account ...`.
 #SBATCH --job-name=amica_mem_compare
-#SBATCH --account=def-kjerbi_cpu
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --time=02:00:00
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=8

@@ -6,8 +6,8 @@
 #SBATCH --mem=32G
 #SBATCH --cpus-per-task=4
 #SBATCH --gres=gpu:h100:1
-#SBATCH --output=/home/sesma/scratch/synth_validate_%j.out
-#SBATCH --error=/home/sesma/scratch/synth_validate_%j.err
+#SBATCH --output=logs/synth_validate_%j.out
+#SBATCH --error=logs/synth_validate_%j.err
 
 # End-to-end validation: ONE jax_gpu task on (clean, 101) with --max-iter 200.
 # Tests every layer (env script, all imports, JAX GPU detect, generate Raw,

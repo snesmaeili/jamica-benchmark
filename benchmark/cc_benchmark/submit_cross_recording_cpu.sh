@@ -13,7 +13,7 @@
 # Includes the Fortran AMICA 1.7 reference arm (needs fortran/amica17; CROSSREC_FORTRAN=0 disables).
 #
 #SBATCH --job-name=jamica_crossrec_cpu
-#SBATCH --account=def-kjerbi_cpu
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --time=04:00:00
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=8

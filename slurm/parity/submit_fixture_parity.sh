@@ -1,14 +1,13 @@
 #!/bin/bash
 #SBATCH --job-name=fixture-parity
-#SBATCH --account=def-kjerbi_gpu
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --time=00:30:00
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=8G
 #SBATCH --output=logs/fixture-parity-%j.out
 #SBATCH --error=logs/fixture-parity-%j.err
-#SBATCH --chdir=/home/sesma/jamica-benchmark
 module load StdEnv/2023 gcc/12.3 openmpi/4.1.5 flexiblas/3.3.1 2>/dev/null || module load gcc openmpi flexiblas 2>/dev/null || true
-source /home/sesma/envs/amica/bin/activate
+source "${AMICA_BENCH_VENV:-${AMICA_BENCH_REPO:-.}/.venv_fir}/bin/activate"
 export JAX_PLATFORMS=cpu
 export OMP_NUM_THREADS=1
 
@@ -16,7 +15,7 @@ echo "=== 1. Fortran on non-degenerate fixture ==="
 rm -rf tests/fixtures/fortran_nondegenerate/*
 mkdir -p tests/fixtures/fortran_nondegenerate
 echo "! empty" > mkl_vml.f90 2>/dev/null || true
-/home/sesma/refs/sccn-amica/amica17_narval tests/fixtures/synthetic_nondegenerate.param 2>&1 | grep -E '^ iter|done|Exit|error'
+"${AMICA17_BIN:-amica17}" tests/fixtures/synthetic_nondegenerate.param 2>&1 | grep -E '^ iter|done|Exit|error'
 echo
 
 echo "=== 2. Python on same fixture ==="

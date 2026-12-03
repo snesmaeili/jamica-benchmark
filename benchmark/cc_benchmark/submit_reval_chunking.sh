@@ -24,12 +24,12 @@
 # Submit from the repository root on fir:
 #   sbatch benchmark/cc_benchmark/submit_reval_chunking.sh
 #SBATCH --job-name=amica_reval_chunk
-#SBATCH --account=def-kjerbi
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --time=01:00:00
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16G
-#SBATCH --output=/home/sesma/scratch/amica_reval_chunk_%j.out
-#SBATCH --error=/home/sesma/scratch/amica_reval_chunk_%j.err
+#SBATCH --output=logs/amica_reval_chunk_%j.out
+#SBATCH --error=logs/amica_reval_chunk_%j.err
 
 set -eo pipefail
 

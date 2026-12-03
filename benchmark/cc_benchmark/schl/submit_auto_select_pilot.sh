@@ -9,8 +9,8 @@
 # NOTE: no explicit --partition. fir auto-routes GPU jobs to the right time bucket by
 # --gres + --time (b1<=3h, b2<=12h, ...); a too-long --time on a fixed bucket is rejected.
 # n_surr=5 fits 3h (b1). For n_surr=10/20, override on submit: sbatch --time=06:00:00 ...
-#SBATCH --output=/scratch/sesma/schl_pilot/%x_%A_%a.out
-#SBATCH --error=/scratch/sesma/schl_pilot/%x_%A_%a.err
+#SBATCH --output=logs/%x_%A_%a.out
+#SBATCH --error=logs/%x_%A_%a.err
 set -euo pipefail
 
 # SCHL Stage-1 PILOT (GATED): run auto_select_amica on 3 ds004505 subjects on an H100.
@@ -24,11 +24,11 @@ set -euo pipefail
 # n_surr / iter budget BEFORE the full Stage-2 grid. SelectionReport JSON per subject ->
 # rsync local for inspection (never analyse on fir).
 
-REPO="${AMICA_REPO:-/scratch/sesma/amica-autoselect}"          # amica-python @ feat/auto-select
-VENV="${AMICA_VENV:-/scratch/sesma/jamica/.venv_fir}"
-SCHL="${SCHL_DIR:-/scratch/sesma/amica-capsule/benchmark/cc_benchmark/schl}"
+REPO="${AMICA_REPO:-${AMICA_BENCH_SCRATCH:-/scratch/$USER}/amica-autoselect}"          # amica-python @ feat/auto-select
+VENV="${AMICA_BENCH_VENV:-${AMICA_VENV:-${AMICA_BENCH_REPO:-.}/.venv_fir}}"
+SCHL="${SCHL_DIR:-${AMICA_BENCH_REPO:-.}/benchmark/cc_benchmark/schl}"
 export BIDS_ROOT_DS4505="${BIDS_ROOT_DS4505:-/project/rrg-kjerbi/datasets/openneuro/ds004505/raw_bids}"
-OUT="/scratch/sesma/schl_pilot"; mkdir -p "$OUT"
+OUT="${AMICA_BENCH_SCRATCH:-/scratch/$USER}/schl_pilot"; mkdir -p "$OUT"
 
 module purge
 module load StdEnv/2023 python/3.11 scipy-stack cuda/12.6 cudnn
@@ -42,7 +42,7 @@ source "$VENV/bin/activate"
 export PYTHONPATH="$REPO:${PYTHONPATH:-}"
 
 echo "==== SCHL pilot subject ${SLURM_ARRAY_TASK_ID} (H100, n_surr=${N_SURR:-10}) ===="
-python -c "import jax, amica_python; from amica_python.selector import auto_select_amica; print('selector ok:', amica_python.__file__, '| jax devices:', jax.devices())"
+python -c "import jax, jamica; print('jamica ok:', jamica.__file__, '| jax devices:', jax.devices())"
 python "$SCHL/run_auto_select.py" \
     --dataset ds004505 --subject "$SLURM_ARRAY_TASK_ID" \
     --n-components-grid 32 64 --h-max 6 --rejsig-grid 3.0 2.5 \

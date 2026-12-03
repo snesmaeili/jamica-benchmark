@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=amica17_mklfix
-#SBATCH --account=def-kjerbi_cpu
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --time=0:30:00
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4

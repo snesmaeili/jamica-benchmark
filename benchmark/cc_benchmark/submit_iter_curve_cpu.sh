@@ -22,7 +22,7 @@
 # and the short implementations do not wait behind the long ones.
 #
 #SBATCH --job-name=amica_iter_curve_cpu
-#SBATCH --account=def-kjerbi_cpu
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --time=06:00:00
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=8

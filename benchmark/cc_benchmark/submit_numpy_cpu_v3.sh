@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=amica_v3_numpy_cpu
-#SBATCH --account=def-kjerbi_cpu
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --partition=cpubase_bycore_b2
 #SBATCH --array=1-25
 #SBATCH --time=12:00:00
@@ -15,6 +15,8 @@ cd "$SLURM_SUBMIT_DIR"
 
 source fir_env.sh
 
+export JAMICA_NO_JAX=1
+export JAX_PLATFORMS=cpu
 export AMICA_N_ITER="${AMICA_N_ITER:-3000}"
 export AMICA_COMPUTE_DIPOLES="${AMICA_COMPUTE_DIPOLES:-1}"
 export AMICA_RESULTS_DIR="${V3_RESULTS_DIR:-$AMICA_RESULTS_DIR}"

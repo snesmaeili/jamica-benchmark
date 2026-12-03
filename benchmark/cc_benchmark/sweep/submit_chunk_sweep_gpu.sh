@@ -15,7 +15,7 @@
 #   sbatch --account=rrg-kjerbi submit_chunk_sweep_gpu.sh
 #
 #SBATCH --job-name=jamica_sweep_gpu
-#SBATCH --account=def-kjerbi
+#SBATCH --account=def-kjerbi_gpu
 #SBATCH --gpus-per-node=1
 #SBATCH --cpus-per-task=24
 #SBATCH --time=02:30:00

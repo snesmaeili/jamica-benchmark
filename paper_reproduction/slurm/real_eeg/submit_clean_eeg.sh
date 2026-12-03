@@ -7,7 +7,6 @@
 #SBATCH --mem=16G
 #SBATCH --output=logs/clean-eeg-test-%j.out
 #SBATCH --error=logs/clean-eeg-test-%j.err
-#SBATCH --chdir=/home/sesma/jamica-benchmark
 module load cuda/12.6
-source /home/sesma/envs/amica/bin/activate
+source "${AMICA_BENCH_VENV:-${AMICA_BENCH_REPO:-.}/.venv_fir}/bin/activate"
 python -u scripts/comparison/test_clean_eeg.py

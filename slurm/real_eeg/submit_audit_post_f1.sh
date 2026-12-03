@@ -7,7 +7,6 @@
 #SBATCH --mem=16G
 #SBATCH --output=logs/audit-post-f1-%j.out
 #SBATCH --error=logs/audit-post-f1-%j.err
-#SBATCH --chdir=/home/sesma/jamica-benchmark
 
 # Validate F1 (lrate state machine) + F2 (invsigmin=1e-8) on the
 # production failure mode: sub-01, 2000 iters, num_mix=3.
@@ -23,10 +22,10 @@
 mkdir -p logs
 
 module load cuda/12.6
-source /home/sesma/envs/amica/bin/activate
+source "${AMICA_BENCH_VENV:-${AMICA_BENCH_REPO:-.}/.venv_fir}/bin/activate"
 
 export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
-export DS_PATH="/home/sesma/scratch/ds004505"
+export DS_PATH="${DS_PATH:-${BIDS_ROOT_DS4505:-${AMICA_BENCH_DATA:-/scratch/$USER/datasets}/ds004505}}"
 
 echo "=== F1+F2 direct-fit audit on sub-01 ==="
 echo "  git HEAD:  $(git log --oneline -1)"

@@ -3,7 +3,7 @@
 # ~O(T)) and vs chunk_size at full T (expected bounded ~O(B), confirming the O(B*M*C*K) claim).
 # AMICA-JAX on CPU, ds004505 sub-01, 60 iter (past the newt_start=50 Newton allocation).
 #SBATCH --job-name=amica_scaling_cpu
-#SBATCH --account=def-kjerbi_cpu
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --time=02:00:00
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=8

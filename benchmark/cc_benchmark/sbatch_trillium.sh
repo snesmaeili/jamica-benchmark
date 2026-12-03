@@ -19,4 +19,4 @@ mkdir -p .trillium_submit
 copy=".trillium_submit/$(basename "$script")"
 grep -vE '^#SBATCH --(mem|partition|gres|account|cpus-per-task)=' "$script" > "$copy"
 chmod +x "$copy"
-sbatch --account="${TRILLIUM_ACCOUNT:-def-kjerbi}" --gpus-per-node=1 --cpus-per-task="${TRILLIUM_CPUS:-24}" "$@" "$copy"
+sbatch --account="${TRILLIUM_ACCOUNT:-def-kjerbi_gpu}" --gpus-per-node=1 --cpus-per-task="${TRILLIUM_CPUS:-24}" "$@" "$copy"

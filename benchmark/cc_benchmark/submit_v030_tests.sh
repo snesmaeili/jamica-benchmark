@@ -14,7 +14,7 @@
 #       /scratch/$USER/jamica_v030/jamica-src
 #
 #SBATCH --job-name=jamica_v030_tests
-#SBATCH --account=def-kjerbi_cpu
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --time=01:30:00
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16G

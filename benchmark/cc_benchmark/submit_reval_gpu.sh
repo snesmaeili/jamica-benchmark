@@ -19,8 +19,8 @@
 #SBATCH --time=01:00:00
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
-#SBATCH --output=/home/sesma/scratch/amica_reval_gpu_%j.out
-#SBATCH --error=/home/sesma/scratch/amica_reval_gpu_%j.err
+#SBATCH --output=logs/amica_reval_gpu_%j.out
+#SBATCH --error=logs/amica_reval_gpu_%j.err
 
 set -euo pipefail
 

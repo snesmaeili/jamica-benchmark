@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=amica-full-v3
-#SBATCH --account=def-kjerbi_cpu
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --time=08:00:00
 #SBATCH --mem=48G
 #SBATCH --cpus-per-task=8
@@ -8,9 +8,9 @@
 #SBATCH --error=%x-%j.err
 
 module load python/3.11
-source /home/sesma/envs/amica/bin/activate
+source "${AMICA_BENCH_VENV:-${AMICA_BENCH_REPO:-.}/.venv_fir}/bin/activate"
 export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
-export DS_PATH="/home/sesma/scratch/ds004505"
+export DS_PATH="${DS_PATH:-${BIDS_ROOT_DS4505:-${AMICA_BENCH_DATA:-/scratch/$USER/datasets}/ds004505}}"
 
-cd /home/sesma/jamica-benchmark
+cd "${AMICA_BENCH_REPO:-${SLURM_SUBMIT_DIR:-.}}"
 python -u scripts/comparison/run_highdens_validation.py

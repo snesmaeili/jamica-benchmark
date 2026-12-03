@@ -7,10 +7,9 @@
 #SBATCH --mem=32G
 #SBATCH --output=logs/mne-endtoend-%j.out
 #SBATCH --error=logs/mne-endtoend-%j.err
-#SBATCH --chdir=/home/sesma/jamica-benchmark
 
 module load cuda/12.6
-source /home/sesma/envs/amica/bin/activate
+source "${AMICA_BENCH_VENV:-${AMICA_BENCH_REPO:-.}/.venv_fir}/bin/activate"
 export OMP_NUM_THREADS=4
 
 python -u scripts/real_eeg/test_mne_endtoend.py

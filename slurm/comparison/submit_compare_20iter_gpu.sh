@@ -7,8 +7,7 @@
 #SBATCH --mem=16G
 #SBATCH --output=logs/compare-20iter-gpu-%j.out
 #SBATCH --error=logs/compare-20iter-gpu-%j.err
-#SBATCH --chdir=/home/sesma/jamica-benchmark
 
 module load cuda/12.6
-source /home/sesma/envs/amica/bin/activate
+source "${AMICA_BENCH_VENV:-${AMICA_BENCH_REPO:-.}/.venv_fir}/bin/activate"
 python -u scripts/comparison/compare_20iter.py

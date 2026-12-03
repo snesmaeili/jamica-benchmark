@@ -7,9 +7,8 @@
 #SBATCH --mem=32G
 #SBATCH --output=logs/bench-gpu-%j.out
 #SBATCH --error=logs/bench-gpu-%j.err
-#SBATCH --chdir=/home/sesma/jamica-benchmark
 
-source /home/sesma/envs/amica/bin/activate
+source "${AMICA_BENCH_VENV:-${AMICA_BENCH_REPO:-.}/.venv_fir}/bin/activate"
 module load cuda/12.6 2>/dev/null || true
 export JAX_PLATFORMS=gpu
 

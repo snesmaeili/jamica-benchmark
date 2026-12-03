@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=amica17_ds4505_parity
-#SBATCH --account=def-kjerbi_cpu
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --time=01:30:00
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=8
@@ -12,7 +12,7 @@ set -euo pipefail
 # Submit FROM amica_python/benchmark/parity/ (three levels below the repo root).
 SUBMIT_DIR="${SLURM_SUBMIT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 REPO="$(cd "$SUBMIT_DIR/../../.." && pwd)"
-BIN="${AMICA17_BIN:-/project/rrg-kjerbi/sesma/amica_fortran_reference/amica17}"     # archived, validated
+BIN="${AMICA17_BIN:-amica17}"     # archived, validated
 WORK="${AMICA_PARITY_WORK:-/scratch/$USER/jamica_v030/fortran_parity/ds004505_sub01}"
 ENVSH="$REPO/benchmark/cc_benchmark/fir_env.sh"
 

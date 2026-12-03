@@ -1,14 +1,13 @@
 #!/bin/bash
 #SBATCH --job-name=bench-chunking
-#SBATCH --account=def-kjerbi_gpu
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --time=02:00:00
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=64G
 #SBATCH --output=logs/bench-chunking-%j.out
 #SBATCH --error=logs/bench-chunking-%j.err
-#SBATCH --chdir=/home/sesma/jamica-benchmark
 
-source /home/sesma/envs/amica/bin/activate
+source "${AMICA_BENCH_VENV:-${AMICA_BENCH_REPO:-.}/.venv_fir}/bin/activate"
 export JAX_PLATFORMS=cpu
 export OMP_NUM_THREADS=4
 

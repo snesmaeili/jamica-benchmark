@@ -8,7 +8,6 @@
 #SBATCH --array=1-25
 #SBATCH --output=logs/full-gpu-%A_%a.out
 #SBATCH --error=logs/full-gpu-%A_%a.err
-#SBATCH --chdir=/home/sesma/jamica-benchmark
 
 # Job array runs one subject per task in parallel.
 # Default: 1 subject × 1 HP filter × 3 methods (no FastICA), MAX_ITER=2000.
@@ -19,10 +18,10 @@
 mkdir -p logs
 
 module load cuda/12.6
-source /home/sesma/envs/amica/bin/activate
+source "${AMICA_BENCH_VENV:-${AMICA_BENCH_REPO:-.}/.venv_fir}/bin/activate"
 
 export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
-export DS_PATH="${DS_PATH:-/home/sesma/scratch/ds004505}"
+export DS_PATH="${DS_PATH:-${BIDS_ROOT_DS4505:-${AMICA_BENCH_DATA:-/scratch/$USER/datasets}/ds004505}}"
 export MAX_ITER="${MAX_ITER:-2000}"
 export HP_FILTERS="${HP_FILTERS:-1.0}"
 export METHODS="${METHODS:-amica,picard,infomax}"

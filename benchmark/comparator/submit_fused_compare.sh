@@ -15,21 +15,21 @@
 #
 # Three series, distinct --out-tag dirs so the amica CPU and GPU series (both
 # write amica_python_jax_*.json) do not collide:
-#   fused_amica_cpu    def-kjerbi_cpu  (auto part.)        JAX cpu    only amica_python_jax
+#   fused_amica_cpu    rrg-kjerbi_cpu  (auto part.)        JAX cpu    only amica_python_jax
 #   fused_amica_gpu    def-kjerbi_gpu  gpubase_bygpu_b1    JAX cuda   only amica_python_jax
-#   fused_pyamica_cpu  def-kjerbi_cpu  (auto part.)        torch cpu  only pyamica_torch
+#   fused_pyamica_cpu  rrg-kjerbi_cpu  (auto part.)        torch cpu  only pyamica_torch
 #
 # Run ON fir (login-safe; only calls sbatch):
-#   ssh fir 'cd /scratch/sesma/amica-python && bash scripts/comparator/submit_fused_compare.sh'
+#   ssh fir 'cd ${AMICA_BENCH_REPO:-$PWD} && bash scripts/comparator/submit_fused_compare.sh'
 set -euo pipefail
 
-REPO=/scratch/sesma/amica-python
+REPO="${AMICA_BENCH_REPO:-${SLURM_SUBMIT_DIR:-$(pwd)}}"
 cd "$REPO"
 mkdir -p logs
 
 VF="$REPO/.venv_fir/bin/python"
 VC="$REPO/.venv_competitors/bin/python"
-BIDS=/project/rrg-kjerbi/datasets/openneuro/ds004505/raw_bids
+BIDS="${BIDS_ROOT_DS4505:-/project/rrg-kjerbi/datasets/openneuro/ds004505/raw_bids}"
 ARRAY=1,2,4
 COMMON="--dataset ds004505 --n-components 64 --seeds 0 --resample-sfreq 250 --max-iter 500 --duration-sec 600"
 
@@ -37,7 +37,7 @@ COMMON="--dataset ds004505 --n-components 64 --seeds 0 --resample-sfreq 250 --ma
 sbatch <<EOF
 #!/bin/bash
 #SBATCH --job-name=fused_amica_cpu
-#SBATCH --account=def-kjerbi_cpu
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=48G
 #SBATCH --time=01:30:00
@@ -83,7 +83,7 @@ EOF
 sbatch <<EOF
 #!/bin/bash
 #SBATCH --job-name=fused_pyamica_cpu
-#SBATCH --account=def-kjerbi_cpu
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=48G
 #SBATCH --time=02:00:00

@@ -18,7 +18,7 @@
 # other implementations.
 #
 #SBATCH --job-name=amica_mem_recheck
-#SBATCH --account=def-kjerbi_cpu
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --time=01:30:00
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=8

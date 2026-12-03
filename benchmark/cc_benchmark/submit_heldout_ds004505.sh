@@ -7,8 +7,8 @@
 #SBATCH --mem=32G
 #SBATCH --cpus-per-task=6
 #SBATCH --gres=gpu:h100:1
-#SBATCH --output=/home/sesma/scratch/heldout_ds004505_%a_%j.out
-#SBATCH --error=/home/sesma/scratch/heldout_ds004505_%a_%j.err
+#SBATCH --output=logs/heldout_ds004505_%a_%j.out
+#SBATCH --error=logs/heldout_ds004505_%a_%j.err
 #
 # Held-out / cross-validated MIR (reviewer Major 4.1): 5 contiguous time-fold CV.
 # Fit each method on 4/5 of the recording, score MIR on the held-out 1/5 via the

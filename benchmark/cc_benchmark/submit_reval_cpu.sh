@@ -10,12 +10,12 @@
 # Submit from the repository root on fir:
 #   sbatch benchmark/cc_benchmark/submit_reval_cpu.sh
 #SBATCH --job-name=amica_reval_cpu
-#SBATCH --account=def-kjerbi
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --time=00:30:00
 #SBATCH --cpus-per-task=2
 #SBATCH --mem=8G
-#SBATCH --output=/home/sesma/scratch/amica_reval_cpu_%j.out
-#SBATCH --error=/home/sesma/scratch/amica_reval_cpu_%j.err
+#SBATCH --output=logs/amica_reval_cpu_%j.out
+#SBATCH --error=logs/amica_reval_cpu_%j.err
 
 set -euo pipefail
 

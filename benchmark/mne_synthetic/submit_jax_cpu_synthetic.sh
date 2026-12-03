@@ -1,12 +1,12 @@
 #!/bin/bash
 #SBATCH --job-name=synth_amica_jax_cpu
-#SBATCH --account=def-kjerbi
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --array=1-50%20
 #SBATCH --time=04:00:00
 #SBATCH --mem=32G
 #SBATCH --cpus-per-task=8
-#SBATCH --output=/home/sesma/scratch/synth_jax_cpu_%a_%j.out
-#SBATCH --error=/home/sesma/scratch/synth_jax_cpu_%a_%j.err
+#SBATCH --output=logs/synth_jax_cpu_%a_%j.out
+#SBATCH --error=logs/synth_jax_cpu_%a_%j.err
 
 set -euo pipefail
 

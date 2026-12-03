@@ -11,7 +11,7 @@
 # after staging ds004505 raw_bids (BIDS_ROOT_DS4505 in ../env.local).
 #
 #SBATCH --job-name=jamica_sweep_cpu
-#SBATCH --account=def-kjerbi_cpu
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=64

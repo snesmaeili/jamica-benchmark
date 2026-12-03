@@ -6,8 +6,8 @@
 #SBATCH --mem=32G
 #SBATCH --cpus-per-task=4
 #SBATCH --gres=gpu:h100:1
-#SBATCH --output=/home/sesma/scratch/amica_fig2_topography_%j.out
-#SBATCH --error=/home/sesma/scratch/amica_fig2_topography_%j.err
+#SBATCH --output=logs/amica_fig2_topography_%j.out
+#SBATCH --error=logs/amica_fig2_topography_%j.err
 
 set -euo pipefail
 
