@@ -26,7 +26,6 @@ import subprocess
 import sys
 import time
 import warnings
-from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -149,12 +148,33 @@ def common_initial_weights(n_components: int, seed: int) -> np.ndarray:
     return q @ np.diag(signs)
 
 
+def _current_threads() -> int:
+    for var in ("OMP_NUM_THREADS", "SLURM_CPUS_PER_TASK", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+        val = os.environ.get(var)
+        if val and val.isdigit():
+            return int(val)
+    return 1
+
+
+def _block_jax_result(result) -> None:
+    """Synchronize pending asynchronous JAX device work before stopping timers."""
+    try:
+        import jax
+    except ImportError:
+        return
+    for attr in ("unmixing_matrix_white_", "log_likelihood", "W_", "c_"):
+        val = getattr(result, attr, None)
+        if val is not None and hasattr(val, "block_until_ready"):
+            jax.block_until_ready(val)
+
+
 def _sensor_matrices(
     w_white: np.ndarray, whitener: np.ndarray, dewhitener: np.ndarray, x_white: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, float]:
     w_white = np.asarray(w_white, dtype=np.float64)
-    if w_white.shape != (N_COMPONENTS, N_COMPONENTS):
-        raise ValueError(f"unexpected whitened unmixing shape {w_white.shape}")
+    n_comp = int(x_white.shape[0])
+    if w_white.shape != (n_comp, n_comp):
+        raise ValueError(f"unexpected whitened unmixing shape {w_white.shape} (expected {(n_comp, n_comp)})")
     a_white = np.linalg.pinv(w_white)
     a_sensor = dewhitener @ a_white
     w_sensor = w_white @ whitener
@@ -210,7 +230,8 @@ def _run_amica(
     solver = Amica(config, random_state=FIT_SEED)
     with _collect_logger("jamica.solver") as log_messages:
         started = time.perf_counter()
-        result = solver.fit(x_white, init_weights=w0)
+        result = solver.fit(x_white, init_weights=w0.copy())
+        _block_jax_result(result)
         runtime = time.perf_counter() - started
 
     convergence_messages = [message for message in log_messages if "Converged at iteration" in message]
@@ -233,6 +254,8 @@ def _run_amica(
     outcome = {
         "actual_n_iter": int(result.n_iter),
         "runtime_seconds": float(runtime),
+        "device": str(jamica_prov.get("device") or jamica_prov.get("actual_backend") or "unknown"),
+        "threads": _current_threads(),
         "stopping_reason": stopping_reason,
         "hit_iteration_cap": bool(int(result.n_iter) >= max_iter and not result.converged),
         "converged_flag": bool(result.converged),
@@ -279,13 +302,14 @@ def _run_picard(
 ) -> tuple[np.ndarray, np.ndarray, dict, dict]:
     from picard import picard
 
+    n_comp = int(x_white.shape[0])
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         started = time.perf_counter()
         _, w_white, _, n_iter_zero_based = picard(
             x_white,
             fun="tanh",
-            n_components=N_COMPONENTS,
+            n_components=n_comp,
             ortho=False,
             extended=True,
             whiten=False,
@@ -297,7 +321,7 @@ def _run_picard(
             ls_tries=10,
             lambda_min=0.01,
             check_fun=True,
-            w_init=w0,
+            w_init=w0.copy(),
             fastica_it=None,
             random_state=FIT_SEED,
             verbose=False,
@@ -331,6 +355,8 @@ def _run_picard(
     outcome = {
         "actual_n_iter": actual_n_iter,
         "runtime_seconds": float(runtime),
+        "device": "cpu",
+        "threads": _current_threads(),
         "stopping_reason": stopping_reason,
         "hit_iteration_cap": bool(did_not_converge),
         "converged_flag": not did_not_converge,
@@ -347,7 +373,7 @@ _INFOMAX_STEP = re.compile(
 
 
 def _infomax_stop_from_log(
-    messages: list[str], *, max_iter: int, w_change: float, anneal_deg: float, n_small_angle: int
+    messages: list[str], *, max_iter: int, w_change: float, anneal_deg: float, n_small_angle: int | None
 ) -> tuple[int, str, float | None, float | None]:
     records = []
     for message in messages:
@@ -371,9 +397,11 @@ def _infomax_stop_from_log(
             trailing_small += 1
         else:
             break
-    if actual > 2 and final_change < w_change:
+    # MNE logs wchange with "%8.8f" (half-ULP = 5e-9), so a true change just
+    # below w_change (e.g. 9.7e-8 < 1e-7) can print as 0.00000010 == w_change.
+    if actual > 2 and (final_change < w_change or (actual < max_iter and final_change <= w_change + 5e-9)):
         reason = "extended Infomax weight-change criterion"
-    elif trailing_small > n_small_angle:
+    elif n_small_angle is not None and trailing_small > n_small_angle:
         reason = "extended Infomax consecutive small-angle criterion"
     elif actual >= max_iter:
         reason = "iteration cap"
@@ -394,15 +422,18 @@ def _run_infomax(
 ) -> tuple[np.ndarray, np.ndarray, dict, dict]:
     from mne.preprocessing import infomax
 
-    l_rate = 0.01 / math.log(N_COMPONENTS**2.0)
+    n_comp = int(x_white.shape[0])
+    l_rate = 0.01 / math.log(n_comp**2.0)
     block = int(math.floor(math.sqrt(x_white.shape[1] / 3.0)))
     anneal_deg = 60.0
     anneal_step = 0.9
+    # Defensive copy: mne.preprocessing.infomax mutates its `weights` argument in place.
+    w0_copy = np.array(w0, dtype=np.float64, copy=True)
     with _collect_logger("mne") as log_messages:
         started = time.perf_counter()
         w_white, returned_n_iter = infomax(
             x_white.T,
-            weights=w0,
+            weights=w0_copy,
             l_rate=l_rate,
             block=block,
             w_change=w_change,
@@ -457,6 +488,8 @@ def _run_infomax(
         "actual_n_iter": int(actual_n_iter),
         "library_returned_n_iter": int(returned_n_iter),
         "runtime_seconds": float(runtime),
+        "device": "cpu",
+        "threads": _current_threads(),
         "stopping_reason": stopping_reason,
         "hit_iteration_cap": hit_cap,
         "converged_flag": not hit_cap and "unresolved" not in stopping_reason,
@@ -479,15 +512,16 @@ def _run_fastica(
     from sklearn.decomposition import FastICA
     from sklearn.exceptions import ConvergenceWarning
 
+    n_comp = int(x_white.shape[0])
     estimator = FastICA(
-        n_components=N_COMPONENTS,
+        n_components=n_comp,
         algorithm="parallel",
         whiten=False,
         fun="logcosh",
         fun_args=None,
         max_iter=max_iter,
         tol=tol,
-        w_init=w0,
+        w_init=w0.copy(),
         whiten_solver="svd",
         random_state=FIT_SEED,
     )
@@ -521,6 +555,8 @@ def _run_fastica(
     outcome = {
         "actual_n_iter": actual_n_iter,
         "runtime_seconds": float(runtime),
+        "device": "cpu",
+        "threads": _current_threads(),
         "stopping_reason": stopping_reason,
         "hit_iteration_cap": hit_cap,
         "converged_flag": not hit_cap,
@@ -541,10 +577,20 @@ def _sensor_positions(raw) -> np.ndarray:
     return positions
 
 
-def run(config_path: Path, output_dir: Path, *, force_regenerate: bool = False) -> dict:
+def run(
+    config_path: Path,
+    output_dir: Path,
+    *,
+    force_regenerate: bool = False,
+    warmup_jit: bool = True,
+) -> dict:
     output_dir.mkdir(parents=True, exist_ok=True)
     cache_dir = output_dir / "cache"
     config = load_config(config_path)
+    n_components = int(config["sources"]["n_true"])
+    expected_samples = int(
+        round(float(config["recording"]["duration_s"]) * float(config["recording"]["sfreq_final_hz"]))
+    )
     bundle = generate(
         config,
         condition_id="clean",
@@ -556,17 +602,38 @@ def run(config_path: Path, output_dir: Path, *, force_regenerate: bool = False) 
     raw = bundle["raw"]
     x_sensor = np.asarray(raw.get_data(), dtype=np.float64)
     a_true = np.asarray(bundle["A_true"], dtype=np.float64)
-    if x_sensor.shape != (59, 300000):
-        raise AssertionError(f"unexpected controlled sensor matrix shape {x_sensor.shape}")
-    if a_true.shape != (59, N_COMPONENTS):
-        raise AssertionError(f"unexpected planted mixing shape {a_true.shape}")
+    n_channels = len(bundle["ch_names"])
+    if x_sensor.shape != (n_channels, expected_samples):
+        raise AssertionError(
+            f"unexpected controlled sensor matrix shape {x_sensor.shape} "
+            f"(expected {(n_channels, expected_samples)})"
+        )
+    if a_true.shape != (n_channels, n_components):
+        raise AssertionError(
+            f"unexpected planted mixing shape {a_true.shape} "
+            f"(expected {(n_channels, n_components)})"
+        )
     if list(raw.ch_names) != list(bundle["ch_names"]):
         raise AssertionError("ground-truth and Raw channel orders differ")
 
     mean, whitener, dewhitener, x_white, eigenvalues = common_whitening(
-        x_sensor, N_COMPONENTS
+        x_sensor, n_components
     )
-    w0 = common_initial_weights(N_COMPONENTS, FIT_SEED)
+    w0 = common_initial_weights(n_components, FIT_SEED)
+    w0_ref = w0.copy()
+    ortho_err = float(np.max(np.abs(w0 @ w0.T - np.eye(n_components))))
+    if not np.isfinite(ortho_err) or ortho_err > 1e-10:
+        raise AssertionError(f"initial_weights is not orthogonal (max err={ortho_err:.3e})")
+
+    # Warm up XLA JIT before timing amica_3000 so cold compile overhead does not
+    # confound amica_3000 vs amica_10000 steady-state execution time.
+    jit_warmup_seconds: float | None = None
+    if warmup_jit:
+        t_w = time.perf_counter()
+        _run_amica(x_white, w0.copy(), whitener, dewhitener, max_iter=2)
+        jit_warmup_seconds = float(time.perf_counter() - t_w)
+        assert np.array_equal(w0, w0_ref), "JIT warmup mutated shared w0"
+
     archive_path = output_dir / "figure2_topography_fit_outputs.npz"
     manifest_path = output_dir / "figure2_topography_manifest.json"
     arrays: dict[str, np.ndarray] = {
@@ -578,17 +645,19 @@ def run(config_path: Path, output_dir: Path, *, force_regenerate: bool = False) 
         "whitener": whitener,
         "dewhitener": dewhitener,
         "whitening_eigenvalues": eigenvalues,
-        "initial_weights": w0,
+        "initial_weights": w0_ref.copy(),
     }
 
     repo_root = THIS_DIR.parent.parent
     manifest = {
-        "schema_version": "figure2-topography-v1",
+        "schema_version": "figure2-topography-v2",
         "provenance": {
             "hostname": platform.node(),
             "python_version": platform.python_version(),
             "git_commit": _git_commit(repo_root),
             "slurm_job_id": os.environ.get("SLURM_JOB_ID", "local"),
+            "jit_warmup_seconds": jit_warmup_seconds,
+            "threads": _current_threads(),
             "software_versions": {
                 "jamica": _version("jamica"),
                 "mne": _version("mne"),
@@ -601,13 +670,14 @@ def run(config_path: Path, output_dir: Path, *, force_regenerate: bool = False) 
             },
         },
         "simulation": {
+            "schema_version": config.get("schema_version", "v1"),
             "dataset": "mne.datasets.sample",
             "forward_solution": config["forward"]["filename"],
             "forward_orientation": config["forward"]["orientation"],
             "condition": "clean",
             "source_waveform": config["sources"]["waveform"],
             "data_seed": DATA_SEED,
-            "n_true_sources": N_COMPONENTS,
+            "n_true_sources": n_components,
             "n_channels": len(raw.ch_names),
             "channel_names": list(raw.ch_names),
             "sampling_rate_hz": float(raw.info["sfreq"]),
@@ -619,15 +689,22 @@ def run(config_path: Path, output_dir: Path, *, force_regenerate: bool = False) 
             "vertex_records": bundle["vertex_records"],
         },
         "shared_input": {
-            "n_components": N_COMPONENTS,
+            "n_components": n_components,
             "whitening_strategy": "one external covariance-eigendecomposition PCA whitener shared by every fit",
             "initialization_id": "orthogonal_qr_seed_42",
+            "initial_weights_orthogonality_error": ortho_err,
+            "protocol_note": (
+                "Figure 2 uses a shared external PCA whitener and orthogonal QR w0 "
+                "(do_sphere=False) across all algorithms, whereas run_one_synthetic.py "
+                "uses jamica.fit_ica / mne.preprocessing.ICA.fit native MNE whitening "
+                "and initialization."
+            ),
             "input_data_hash": _sha256_array(x_sensor),
             "whitened_data_hash": _sha256_array(x_white),
             "whitener_hash": _sha256_array(whitener),
-            "initial_weights_hash": _sha256_array(w0),
+            "initial_weights_hash": _sha256_array(w0_ref),
             "whitened_covariance_frobenius_error": float(
-                np.linalg.norm(x_white @ x_white.T / x_white.shape[1] - np.eye(N_COMPONENTS))
+                np.linalg.norm(x_white @ x_white.T / x_white.shape[1] - np.eye(n_components))
             ),
         },
         "fits": {},
@@ -656,17 +733,11 @@ def run(config_path: Path, output_dir: Path, *, force_regenerate: bool = False) 
 
     for method, display_name, runner, kwargs in run_specs:
         print(f"[figure2-topography] fitting {display_name}", flush=True)
-        # Every fit gets its own copy. ``mne.preprocessing.infomax`` updates its
-        # ``weights`` argument in place, so passing the shared ``w0`` meant the
-        # four fits scheduled after extended Infomax started from an Infomax
-        # solution rather than the orthogonal QR initialisation this audit
-        # claims they all share. Only ``fastica`` of those four reaches the
-        # manuscript, and re-running it from the correct initialisation moves
-        # its median matched correlation by 3.2e-06, so no published comparison
-        # changes -- but the archived ``initial_weights`` array was the mutated
-        # matrix, not the initialisation, and the claim was untrue as written.
         a_est, w_est, fit_configuration, outcome = runner(
             x_white, w0.copy(), whitener, dewhitener, **kwargs
+        )
+        assert np.array_equal(w0, w0_ref), (
+            f"Runner {method!r} mutated shared initial weights w0 in place!"
         )
         arrays[f"A_est_{method}"] = a_est
         arrays[f"W_est_{method}"] = w_est
@@ -706,6 +777,9 @@ def run(config_path: Path, output_dir: Path, *, force_regenerate: bool = False) 
             flush=True,
         )
 
+    # Verify archived initial_weights remained bit-identical and orthogonal
+    assert np.array_equal(arrays["initial_weights"], w0_ref)
+    assert float(np.max(np.abs(arrays["initial_weights"] @ arrays["initial_weights"].T - np.eye(n_components)))) < 1e-10
     np.savez_compressed(archive_path, **arrays)
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     audit = analyse_archive(archive_path, manifest_path, output_dir)
@@ -717,7 +791,7 @@ def main() -> None:
     parser.add_argument(
         "--config",
         type=Path,
-        default=THIS_DIR / "configs" / "benchmark_v1.json",
+        default=THIS_DIR / "configs" / "benchmark_v2.json",
     )
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--force-regenerate", action="store_true")

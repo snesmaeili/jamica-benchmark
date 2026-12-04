@@ -55,6 +55,7 @@ from run_figure2_topography import (  # noqa: E402
     DATA_SEED,
     FIT_SEED,
     N_COMPONENTS,
+    _block_jax_result,
     _sensor_matrices,
     _sha256_array,
     common_initial_weights,
@@ -130,6 +131,10 @@ def build_fixture(config_path: Path, cache_dir: Path, *, force: bool,
     archive = np.load(archive_path)
 
     config = load_config(config_path)
+    n_components = int(config["sources"]["n_true"])
+    expected_samples = int(
+        round(float(config["recording"]["duration_s"]) * float(config["recording"]["sfreq_final_hz"]))
+    )
     bundle = generate(
         config,
         condition_id="clean",
@@ -141,10 +146,17 @@ def build_fixture(config_path: Path, cache_dir: Path, *, force: bool,
     raw = bundle["raw"]
     x_sensor = np.asarray(raw.get_data(), dtype=np.float64)
     a_true_rebuilt = np.asarray(bundle["A_true"], dtype=np.float64)
-    if x_sensor.shape != (59, 300000):
-        raise AssertionError(f"unexpected sensor matrix shape {x_sensor.shape}")
-    if a_true_rebuilt.shape != (59, N_COMPONENTS):
-        raise AssertionError(f"unexpected planted mixing shape {a_true_rebuilt.shape}")
+    n_channels = len(bundle["ch_names"])
+    if x_sensor.shape != (n_channels, expected_samples):
+        raise AssertionError(
+            f"unexpected sensor matrix shape {x_sensor.shape} "
+            f"(expected {(n_channels, expected_samples)})"
+        )
+    if a_true_rebuilt.shape != (n_channels, n_components):
+        raise AssertionError(
+            f"unexpected planted mixing shape {a_true_rebuilt.shape} "
+            f"(expected {(n_channels, n_components)})"
+        )
 
     a_true = np.asarray(archive["A_true"], dtype=np.float64)
     whitener = np.asarray(archive["whitener"], dtype=np.float64)
@@ -166,19 +178,19 @@ def build_fixture(config_path: Path, cache_dir: Path, *, force: bool,
     x_white = whitener @ (x_sensor - mean[:, None])
     whitened_covariance_error = float(
         np.linalg.norm(
-            x_white @ x_white.T / x_white.shape[1] - np.eye(N_COMPONENTS), ord="fro"
+            x_white @ x_white.T / x_white.shape[1] - np.eye(n_components), ord="fro"
         )
     )
-    if whitened_covariance_error > 1e-8 * N_COMPONENTS:
+    if whitened_covariance_error > 1e-8 * n_components:
         raise SystemExit(
             "The archived whitener does not whiten the regenerated recording "
             f"(Frobenius error {whitened_covariance_error:.3e}); the fixture "
             "and the archive are not the same experiment."
         )
 
-    w0 = common_initial_weights(N_COMPONENTS, FIT_SEED)
+    w0 = common_initial_weights(n_components, FIT_SEED)
     orthogonality_error = float(
-        np.abs(w0 @ w0.T - np.eye(N_COMPONENTS)).max()
+        np.abs(w0 @ w0.T - np.eye(n_components)).max()
     )
     if orthogonality_error > 1e-10:
         raise SystemExit(
@@ -214,6 +226,7 @@ def build_fixture(config_path: Path, cache_dir: Path, *, force: bool,
         "dewhitener": dewhitener,
         "mean": mean,
         "w0": w0,
+        "n_components": n_components,
         "hash_report": hash_report,
         "a_true_max_abs_delta": a_true_delta,
         "whitened_covariance_frobenius_error": whitened_covariance_error,
@@ -224,7 +237,7 @@ def build_fixture(config_path: Path, cache_dir: Path, *, force: bool,
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config", type=Path,
-                   default=THIS_DIR / "configs" / "benchmark_v1.json")
+                   default=THIS_DIR / "configs" / "benchmark_v2.json")
     p.add_argument("--max-iter", type=int, default=10000)
     p.add_argument("--writestep", type=int, default=250,
                    help="snapshot interval, in solver iterations")
@@ -260,6 +273,7 @@ def main() -> int:
     x_white = fixture["x_white"]
     whitener = fixture["whitener"]
     dewhitener = fixture["dewhitener"]
+    n_components = int(fixture["n_components"])
 
     # Identical to _run_amica in run_figure2_topography.py, plus the checkpoint
     # fields. do_sphere=False and pcakeep=None matter: the whitener is external,
@@ -282,7 +296,8 @@ def main() -> int:
 
     solver = Amica(config, random_state=FIT_SEED)
     started = time.perf_counter()
-    result = solver.fit(x_white, init_weights=fixture["w0"])
+    result = solver.fit(x_white, init_weights=fixture["w0"].copy())
+    _block_jax_result(result)
     fit_seconds = time.perf_counter() - started
     jamica_prov = collect_jamica_provenance(solver=solver)
     print(f"[trajectory] fit done in {fit_seconds:.1f}s over "
@@ -299,7 +314,7 @@ def main() -> int:
     rows = []
     snaps = sorted({d for d in written if d.exists()}, key=lambda d: d.name)
     for d in snaps:
-        snap = read_snapshot(d, N_COMPONENTS, a_true.shape[0])
+        snap = read_snapshot(d, n_components, a_true.shape[0])
         w_white = np.asarray(snap["W_white"], dtype=np.float64)
         a_sensor, _, residual = _sensor_matrices(
             w_white, whitener, dewhitener, x_white
@@ -388,7 +403,7 @@ def main() -> int:
             "fixture": "mne.datasets.sample forward, condition=clean",
             "data_seed": DATA_SEED,
             "fit_seed": FIT_SEED,
-            "n_components": N_COMPONENTS,
+            "n_components": n_components,
             "max_iter": args.max_iter,
             "writestep": args.writestep,
             "actual_n_iter": int(result.n_iter),

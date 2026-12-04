@@ -1,27 +1,28 @@
 """Ground-truth scoring for the MNE-native synthetic source-recovery benchmark.
 
-Given the true mixing matrix `A_true` (channels x n_true_sources, in
+Given the true mixing matrix ``A_true`` (channels x n_true_sources, in
 sensor space after the same preprocessing the ICA saw), the true source
-waveforms `S_true` (n_true_sources x n_samples, after the same
+waveforms ``S_true`` (n_true_sources x n_samples, after the same
 resampling/filtering as the Raw the ICA saw), and a fitted
-`mne.preprocessing.ICA`, compute:
+``mne.preprocessing.ICA``, compute:
 
-  - Hungarian-matched topography correlations |r_topo_i|
+  - Hungarian-matched topography correlations |r_topo_i| (shared strict helper)
   - Hungarian-matched source-time-course correlations |r_source_i|
-  - Normalised Amari index of W_hat @ A_true
-  - MIR (mutual information reduction) between input and recovered sources
+  - Signal-to-interference ratio (SIR, dB) and symmetric KL of source PDFs
+  - Normalised Amari index on the matched square W_hat[matched] @ A_true
+  - Complete MIR (mutual information reduction) in matched subspace coordinates
 
 This module is self-contained: it imports only numpy + scipy and does
 not pull in mne (the caller passes plain arrays).
 
-The dispatch / saving logic lives in `run_one_synthetic.py`; the
-aggregator (`aggregate_synthetic.py`) just reads the JSON fields this
-writes.
+The dispatch / saving logic lives in ``run_one_synthetic.py``; the
+aggregator (``aggregate_synthetic.py``) reads the JSON fields this writes.
 """
 from __future__ import annotations
 
 from pathlib import Path
 import sys
+import warnings
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
@@ -37,19 +38,33 @@ def _zero_mean(arr, axis):
     return arr - arr.mean(axis=axis, keepdims=True)
 
 
-def _abs_corr_matrix(a, b):
-    """|corr| between rows of a (m,k) and rows of b (n,k). Returns (m,n)."""
-    a = _zero_mean(np.asarray(a, dtype=np.float64), axis=1)
-    b = _zero_mean(np.asarray(b, dtype=np.float64), axis=1)
-    a_norm = np.linalg.norm(a, axis=1, keepdims=True)
-    b_norm = np.linalg.norm(b, axis=1, keepdims=True)
-    a_norm[a_norm == 0] = 1.0
-    b_norm[b_norm == 0] = 1.0
-    return np.abs((a / a_norm) @ (b / b_norm).T)
+def _as_finite_matrix(value: np.ndarray, *, name: str) -> np.ndarray:
+    array = np.asarray(value, dtype=np.float64)
+    if array.ndim != 2:
+        raise ValueError(f"{name} must be two-dimensional; got {array.shape}")
+    if not np.all(np.isfinite(array)):
+        raise ValueError(f"{name} contains non-finite values")
+    return array
+
+
+def centre_normalise_topographies(matrix: np.ndarray, *, name: str = "topography matrix") -> np.ndarray:
+    """Centre and L2-normalise each sensor-space topography column.
+
+    Strictly rejects non-2D arrays, NaN/Inf entries, and constant or zero columns.
+    """
+    matrix = _as_finite_matrix(matrix, name=name)
+    centred = matrix - matrix.mean(axis=0, keepdims=True)
+    norms = np.linalg.norm(centred, axis=0, keepdims=True)
+    if np.any(norms <= np.finfo(np.float64).eps):
+        raise ValueError(f"{name} contains a constant or zero column")
+    return centred / norms
 
 
 def hungarian_match_topographies(A_true, A_hat):
     """Permute & sign-flip columns of A_hat to align with A_true.
+
+    Shared strict Hungarian topography matcher used by both synthetic
+    benchmark scoring and the Figure 2 topography audit.
 
     Parameters
     ----------
@@ -63,39 +78,48 @@ def hungarian_match_topographies(A_true, A_hat):
     Returns
     -------
     match : dict with keys
-        col_idx_in_hat   : (n_true_sources,) index into A_hat columns
-        signs            : (n_true_sources,) +/-1 to flip A_hat columns
-        r_topo           : (n_true_sources,) signed correlations
-        r_topo_abs       : (n_true_sources,) |r| of matched pairs
+        col_idx_in_hat     : (n_true_sources,) index into A_hat columns
+        signs              : (n_true_sources,) +/-1 int8 to flip A_hat columns
+        r_topo             : (n_true_sources,) signed correlations
+        r_topo_abs         : (n_true_sources,) |r| of matched pairs in [0, 1]
+        correlation_matrix : (n_true_sources, n_components) signed correlations
     """
-    A_true = np.asarray(A_true, dtype=np.float64)
-    A_hat = np.asarray(A_hat, dtype=np.float64)
+    A_true = _as_finite_matrix(A_true, name="A_true")
+    A_hat = _as_finite_matrix(A_hat, name="A_hat")
+    if A_true.shape[0] != A_hat.shape[0]:
+        raise ValueError(
+            "A_true and A_hat must have the same sensor dimension; "
+            f"got {A_true.shape[0]} and {A_hat.shape[0]}"
+        )
     n_true = A_true.shape[1]
     n_hat = A_hat.shape[1]
     if n_hat < n_true:
         raise ValueError(
             f"Need at least n_true ({n_true}) recovered components, "
-            f"got {n_hat}.")
-    # Build cost = -|corr(A_true_col_i, A_hat_col_j)|; rows = true, cols = recovered.
-    cost = -_abs_corr_matrix(A_true.T, A_hat.T)
-    row_idx, col_idx = linear_sum_assignment(cost)
-    # row_idx will be range(n_true) (square sub-assignment from rectangular cost)
-    assert np.array_equal(row_idx, np.arange(n_true))
+            f"got {n_hat}."
+        )
 
-    # Signed correlation per matched pair -> determines sign-flip
-    r_signed = np.zeros(n_true)
-    for k in range(n_true):
-        a = _zero_mean(A_true[:, k], axis=0)
-        b = _zero_mean(A_hat[:, col_idx[k]], axis=0)
-        denom = np.linalg.norm(a) * np.linalg.norm(b)
-        r_signed[k] = float((a @ b) / denom) if denom > 0 else 0.0
-    signs = np.where(r_signed >= 0, 1, -1).astype(np.int8)
-    r_abs = np.abs(r_signed)
+    true_z = centre_normalise_topographies(A_true, name="A_true")
+    hat_z = centre_normalise_topographies(A_hat, name="A_hat")
+    correlations = true_z.T @ hat_z  # (n_true, n_hat)
+    row_idx, col_idx = linear_sum_assignment(-np.abs(correlations))
+    order = np.argsort(row_idx)
+    row_idx = row_idx[order]
+    col_idx = col_idx[order]
+    if not np.array_equal(row_idx, np.arange(n_true)):
+        raise AssertionError("Hungarian assignment did not cover every planted source")
+
+    r_signed = np.clip(correlations[row_idx, col_idx], -1.0, 1.0)
+    signs = np.where(r_signed >= 0.0, 1, -1).astype(np.int8)
+    r_abs = np.clip(np.abs(r_signed), 0.0, 1.0)
+    if not np.all(np.isfinite(r_abs)):
+        raise AssertionError("matched correlations contain non-finite values")
     return {
         "col_idx_in_hat": col_idx.astype(int),
         "signs": signs,
-        "r_topo": r_signed,
-        "r_topo_abs": r_abs,
+        "r_topo": r_signed.astype(float),
+        "r_topo_abs": r_abs.astype(float),
+        "correlation_matrix": correlations,
     }
 
 
@@ -126,7 +150,8 @@ def score_source_timecourses(S_true, S_hat, col_idx, signs):
         raise ValueError(
             f"Sample count mismatch: S_true has {S_true.shape[1]}, "
             f"S_hat has {S_hat.shape[1]}. Run them through the same "
-            f"resample/filter chain first.")
+            f"resample/filter chain first."
+        )
     S_true_c = _zero_mean(S_true, axis=1)
     S_hat_picked = S_hat[col_idx] * signs[:, None]
     S_hat_c = _zero_mean(S_hat_picked, axis=1)
@@ -137,6 +162,7 @@ def score_source_timecourses(S_true, S_hat, col_idx, signs):
     safe = denom > 0
     r_signed = np.zeros(n_true)
     r_signed[safe] = (S_true_c[safe] * S_hat_c[safe]).sum(axis=1) / denom[safe]
+    r_signed = np.clip(r_signed, -1.0, 1.0)
 
     # Scale-match (LS) then RMSE: scale = <S_true, S_hat> / <S_hat, S_hat>
     scale = np.zeros(n_true)
@@ -160,21 +186,36 @@ def score_source_timecourses(S_true, S_hat, col_idx, signs):
 def sir_db(S_true, S_hat, col_idx, signs, max_db=100.0):
     """Signal-to-interference ratio (dB) per matched source.
 
-    Using the LS-scale-matched correlation r_i: ``SIR_i = -10 log10(1 - r_i^2)``.
-    Identical signals -> +``max_db`` (clipped); orthogonal -> 0 dB. Higher is
-    better. Returns (n_true,) array. (Hsu et al. 2018 source-recovery metric.)
+    For correlation ``r`` between true source and scale-matched estimate,
+    signal power is proportional to ``r^2`` and residual interference power
+    is proportional to ``1 - r^2``, giving::
+
+        SIR_i = 10 * log10(r_i^2 / (1 - r_i^2))
+
+    Identical signals (``r^2 -> 1``) clip at ``+max_db``; orthogonal signals
+    (``r = 0``) return ``-inf``. Higher is better. Returns ``(n_true,)`` array.
     """
     sc = score_source_timecourses(S_true, S_hat, col_idx, signs)
-    r2 = np.clip(sc["r_source_abs"] ** 2, 0.0, 1.0 - 1e-12)
-    return np.clip(-10.0 * np.log10(1.0 - r2), None, max_db)
+    r2 = np.clip(sc["r_source_abs"] ** 2, 0.0, 1.0)
+    out = np.empty_like(r2, dtype=np.float64)
+    for i, val in enumerate(r2):
+        if val <= 0.0:
+            out[i] = -np.inf
+        elif val >= 1.0 - 1e-12:
+            out[i] = float(max_db)
+        else:
+            out[i] = min(float(10.0 * np.log10(val / (1.0 - val))), float(max_db))
+    return out
 
 
 def symmetric_kl_pdf(S_true, S_hat, col_idx, signs, n_bins=100, clip_sd=5.0, eps=1e-6):
     """Symmetric KL divergence between true and recovered source PDFs per pair.
 
-    Each matched/sign-flipped pair is z-scored, binned on a shared +/-clip_sd
-    grid, and scored as ``SKL = sum p log(p/q) + sum q log(q/p)`` with Laplace
-    smoothing. Low = recovered density matches truth. Returns (n_true,) array.
+    Each matched/sign-flipped pair is z-scored, clipped to ``[-clip_sd, clip_sd]``
+    so heavy tails are counted in the boundary bins rather than dropped, binned
+    into empirical probabilities, and smoothed in probability space (sample-size
+    independent): ``p = (p_emp + eps) / (1 + n_bins * eps)``. Low = recovered
+    density matches truth. Returns ``(n_true,)`` array.
     """
     S_true = np.asarray(S_true, dtype=np.float64)
     S_hat = np.asarray(S_hat, dtype=np.float64)
@@ -188,38 +229,48 @@ def symmetric_kl_pdf(S_true, S_hat, col_idx, signs, n_bins=100, clip_sd=5.0, eps
         sa, sb = a.std(), b.std()
         if sa <= 0 or sb <= 0:
             continue
-        pa, _ = np.histogram(a / sa, bins=grid)
-        pb, _ = np.histogram(b / sb, bins=grid)
-        p = pa + eps
-        p = p / p.sum()
-        q = pb + eps
-        q = q / q.sum()
+        za = np.clip(a / sa, -clip_sd, clip_sd)
+        zb = np.clip(b / sb, -clip_sd, clip_sd)
+        pa, _ = np.histogram(za, bins=grid)
+        pb, _ = np.histogram(zb, bins=grid)
+        p_emp = pa.astype(np.float64) / float(pa.sum())
+        q_emp = pb.astype(np.float64) / float(pb.sum())
+        p = (p_emp + eps) / (1.0 + n_bins * eps)
+        q = (q_emp + eps) / (1.0 + n_bins * eps)
         out[i] = float(np.sum(p * np.log(p / q)) + np.sum(q * np.log(q / p)))
     return out
 
 
 def amari_index(W_hat, A_true):
-    """Normalised Amari index of P = W_hat @ A_true.
+    """Normalised Amari index of ``P = |W_hat @ A_true|``.
 
-    Lower is better; 0 = perfect (up to permutation + sign + scale).
-    Robust to rectangular ``P`` (n_components may exceed n_true_sources).
+    Lower is better; ``0.0`` = perfect recovery (up to permutation, sign, and
+    scale). Returns ``nan`` if inputs are non-finite, shape is ``< 2``, or any
+    row/column of ``P`` is identically zero (preventing negative bogus scores).
+    For rectangular ``W_hat`` (``n_components > n_true``), callers evaluating
+    cortical recovery should pass the matched square subset
+    ``W_hat[col_idx_in_hat]``.
     """
     W_hat = np.asarray(W_hat, dtype=np.float64)
     A_true = np.asarray(A_true, dtype=np.float64)
+    if not (np.all(np.isfinite(W_hat)) and np.all(np.isfinite(A_true))):
+        return float("nan")
     P = np.abs(W_hat @ A_true)
     n_rows, n_cols = P.shape
     if n_rows < 2 or n_cols < 2:
         return float("nan")
     row_max = P.max(axis=1, keepdims=True)
     col_max = P.max(axis=0, keepdims=True)
-    row_max = np.where(row_max == 0, 1.0, row_max)
-    col_max = np.where(col_max == 0, 1.0, col_max)
+    if np.any(row_max <= 0.0) or np.any(col_max <= 0.0):
+        return float("nan")
     row_term = (P / row_max).sum(axis=1) - 1.0
     col_term = (P / col_max).sum(axis=0) - 1.0
-    return float(
+    val = float(
         0.5 * (row_term.sum() / (n_cols - 1) +
                col_term.sum() / (n_rows - 1)) /
-        max(n_rows, n_cols))
+        max(n_rows, n_cols)
+    )
+    return max(0.0, val)
 
 
 def mir_kbits_per_sec(X_input, X_sources, sfreq, *, W=None, max_samples=20_000,
@@ -231,34 +282,12 @@ def mir_kbits_per_sec(X_input, X_sources, sfreq, *, W=None, max_samples=20_000,
         MIR = sum_i h(x_i) - sum_i h(y_i) + log2|det W|
 
     When ``X_input`` has more channels than ``X_sources`` (e.g. 59 sensors vs
-    32 retained components), ``X_input`` and ``W`` are projected onto the
+    32 retained components), centred ``X_c`` and ``W`` are projected onto the
     orthonormal ``n_comp``-dimensional PCA subspace of ``X_input`` so that the
     subspace unmixing matrix ``W_sub = W @ U`` is square, channel-permutation
-    invariant, and scale-invariant without arbitrary ``[:n_comp]`` slicing.
-
-    Parameters
-    ----------
-    X_input : ndarray (n_channels, n_samples)
-        Pre-ICA signal in sensor or retained subspace coordinates.
-    X_sources : ndarray (n_components, n_samples)
-        Post-ICA sources ``Y = W @ X_input`` in matched coordinates.
-    sfreq : float
-        Sampling rate of both signals (Hz).
-    W : ndarray (n_components, n_channels)
-        Linear unmixing matrix mapping ``X_input`` to ``X_sources``. Required
-        for complete MIR (provides the ``log2|det W|`` Jacobian term).
-    max_samples : int
-        Cap on samples used for the kNN entropy (memory / runtime).
-    k_neighbors : int
-        kNN order for the KL estimator.
-    random_state : int
-        Seed for sample subsampling.
-
-    Returns
-    -------
-    dict
-        bits_per_sample, kbits_per_sec, h_input_bits, h_sources_bits,
-        log2_abs_det_W, n_used_components, n_used_samples, subspace_mode.
+    invariant, translation-invariant (affine subspaces with nonzero orthogonal
+    mean are accepted), and scale-invariant without arbitrary ``[:n_comp]``
+    slicing.
     """
     if W is None:
         raise ValueError(
@@ -286,30 +315,30 @@ def mir_kbits_per_sec(X_input, X_sources, sfreq, *, W=None, max_samples=20_000,
         W_sub = W
         subspace_mode = False
     else:
-        # Project onto the orthonormal top-n_comp PCA subspace of X_input
-        # (invariant to channel permutation and avoids arbitrary [:n_comp] slicing).
+        # Project centred X_c onto the orthonormal top-n_comp PCA subspace of X_input.
         X_slice = X_input[:, :n_samples]
         X_c = X_slice - X_slice.mean(axis=1, keepdims=True)
         cov = (X_c @ X_c.T) / max(n_samples - 1, 1)
         _, evecs = np.linalg.eigh(cov)
         U = evecs[:, -n_comp:][:, ::-1]  # (n_in, n_comp), U.T @ U = I
-        X_proj = U.T @ X_slice
-        norm_x = float(np.linalg.norm(X_slice))
-        if norm_x > 0.0:
-            proj_resid = float(np.linalg.norm(X_slice - U @ X_proj) / norm_x)
+        X_proj = U.T @ X_c
+        norm_xc = float(np.linalg.norm(X_c))
+        if norm_xc > 0.0:
+            proj_resid = float(np.linalg.norm(X_c - U @ X_proj) / norm_xc)
             if proj_resid > 1e-8:
                 raise ValueError(
                     f"Input X_input does not lie in the {n_comp}-D retained subspace "
-                    f"(||X - U U^T X|| / ||X|| = {proj_resid:.3e} > 1e-8); "
+                    f"(||X_c - U U^T X_c|| / ||X_c|| = {proj_resid:.3e} > 1e-8); "
                     "subspace log2|det W| MIR formula is invalid for out-of-subspace data."
                 )
         W_sub = W @ U  # (n_comp, n_comp)
         subspace_mode = True
 
     sign, logabsdet = np.linalg.slogdet(W_sub)
-    if sign == 0:
+    if sign == 0 or not np.isfinite(logabsdet):
         raise ValueError("Subspace unmixing matrix W is singular (det = 0).")
     log2_abs_det_W = float(logabsdet / np.log(2.0))
+    cond_W_sub = float(np.linalg.cond(W_sub))
 
     if n_samples > max_samples:
         rng = np.random.default_rng(random_state)
@@ -337,47 +366,103 @@ def mir_kbits_per_sec(X_input, X_sources, sfreq, *, W=None, max_samples=20_000,
         "h_input_bits": float(h_input_bits),
         "h_sources_bits": float(h_sources_bits),
         "log2_abs_det_W": float(log2_abs_det_W),
+        "cond_W_sub": cond_W_sub,
         "n_used_components": int(n_comp),
         "n_used_samples": int(n_used),
         "subspace_mode": bool(subspace_mode),
     }
 
 
-def score_one_fit(A_true, A_hat, S_true, S_hat, W_hat, sfreq):
+def _observed_subspace_mir(X_observed, W_hat, sfreq):
+    """Complete MIR on the top-n_comp retained PCA subspace of observed noisy data."""
+    X_obs = np.asarray(X_observed, dtype=np.float64)
+    W_hat = np.asarray(W_hat, dtype=np.float64)
+    n_comp = W_hat.shape[0]
+    X_c = X_obs - X_obs.mean(axis=1, keepdims=True)
+    cov = (X_c @ X_c.T) / max(X_c.shape[1] - 1, 1)
+    _, evecs = np.linalg.eigh(cov)
+    U = evecs[:, -n_comp:][:, ::-1]  # (n_ch, n_comp)
+    X_pca = U.T @ X_c               # (n_comp, n_samples)
+    W_pca = W_hat @ U               # (n_comp, n_comp)
+    Y_pca = W_pca @ X_pca
+    return mir_kbits_per_sec(X_pca, Y_pca, sfreq, W=W_pca)
+
+
+def score_one_fit(A_true, A_hat, S_true, S_hat, W_hat, sfreq, *,
+                  X_observed=None, raise_on_mir_error=False):
     """Compute the full ground-truth scoring block for one fit.
 
     All arrays must already be in the SAME preprocessing state:
-      - A_true, A_hat in sensor space, average-referenced if pipeline uses average ref.
-      - S_true, S_hat at the same sampling rate (after resampling), same filter, same length.
-      - W_hat is the recovered unmixing matrix in the same sensor space as A_true.
+      - ``A_true``, ``A_hat`` in sensor space, average-referenced if pipeline uses average ref.
+      - ``S_true``, ``S_hat`` at the same sampling rate (after resampling), same filter, same length.
+      - ``W_hat`` is the recovered unmixing matrix in the same sensor space as ``A_true``.
+      - Optional ``X_observed`` (n_channels, n_samples): actual observed noisy/artifact
+        sensor data to compute retained-PCA-subspace MIR alongside noiseless cortical MIR.
 
     Returns a JSON-serialisable dict.
     """
+    A_true = np.asarray(A_true, dtype=np.float64)
+    A_hat = np.asarray(A_hat, dtype=np.float64)
+    S_true = np.asarray(S_true, dtype=np.float64)
+    S_hat = np.asarray(S_hat, dtype=np.float64)
+    W_hat = np.asarray(W_hat, dtype=np.float64)
+
     topo = hungarian_match_topographies(A_true, A_hat)
-    src = score_source_timecourses(
-        S_true, S_hat, topo["col_idx_in_hat"], topo["signs"])
-    amari = amari_index(W_hat, A_true)
+    col_idx = topo["col_idx_in_hat"]
+    signs = topo["signs"]
+    src = score_source_timecourses(S_true, S_hat, col_idx, signs)
+    sir_vals = sir_db(S_true, S_hat, col_idx, signs)
+    skl_vals = symmetric_kl_pdf(S_true, S_hat, col_idx, signs)
+
+    # Compute Amari index on the matched square W_hat[col_idx] so extra artifact
+    # components (n_components > n_true) do not prevent perfect 0.0 recovery.
+    W_matched = W_hat[col_idx]
+    amari = amari_index(W_matched, A_true)
+    amari_full = amari_index(W_hat, A_true) if W_hat.shape[0] != A_true.shape[1] else amari
+
     try:
-        X_clean = np.asarray(A_true, dtype=np.float64) @ np.asarray(S_true, dtype=np.float64)
-        W_matched = np.asarray(W_hat, dtype=np.float64)[topo["col_idx_in_hat"]]
+        X_clean = A_true @ S_true
         Y_matched = W_matched @ X_clean
         mir = mir_kbits_per_sec(X_clean, Y_matched, sfreq, W=W_matched)
         mir_block = {
             "mir_vs_truth_bits_per_sample": mir["bits_per_sample"],
             "mir_vs_truth_kbits_s": mir["kbits_per_sec"],
             "mir_vs_truth_log2_abs_det_W": mir["log2_abs_det_W"],
+            "mir_vs_truth_cond_W_sub": mir["cond_W_sub"],
             "mir_vs_truth_subspace_mode": mir["subspace_mode"],
         }
     except Exception as exc:
+        if raise_on_mir_error:
+            raise
+        warnings.warn(f"mir_vs_truth failed in score_one_fit: {exc}", RuntimeWarning, stacklevel=2)
         mir_block = {"mir_vs_truth_error": str(exc)}
+
+    if X_observed is not None:
+        try:
+            mir_obs = _observed_subspace_mir(X_observed, W_hat, sfreq)
+            mir_block.update({
+                "mir_observed_bits_per_sample": mir_obs["bits_per_sample"],
+                "mir_observed_kbits_s": mir_obs["kbits_per_sec"],
+                "mir_observed_log2_abs_det_W": mir_obs["log2_abs_det_W"],
+                "mir_observed_cond_W_sub": mir_obs["cond_W_sub"],
+            })
+        except Exception as exc:
+            if raise_on_mir_error:
+                raise
+            warnings.warn(f"mir_observed failed in score_one_fit: {exc}", RuntimeWarning, stacklevel=2)
+            mir_block["mir_observed_error"] = str(exc)
 
     r_topo = topo["r_topo_abs"]
     r_src = src["r_source_abs"]
+    sir_finite_or_clipped = [float(v) if np.isfinite(v) else None for v in sir_vals]
+    sir_med = float(np.median(sir_vals)) if np.all(np.isfinite(sir_vals)) else float(np.nanmedian(np.where(np.isfinite(sir_vals), sir_vals, np.nan)))
+    skl_med = float(np.nanmedian(skl_vals)) if np.any(np.isfinite(skl_vals)) else float("nan")
+
     block = {
         "n_true_sources": int(A_true.shape[1]),
         "n_components_recovered": int(A_hat.shape[1]),
-        "matched_col_indices": topo["col_idx_in_hat"].tolist(),
-        "matched_signs": topo["signs"].tolist(),
+        "matched_col_indices": col_idx.tolist(),
+        "matched_signs": signs.tolist(),
         "r_topo": topo["r_topo"].tolist(),
         "r_topo_abs": r_topo.tolist(),
         "r_topo_median": float(np.median(r_topo)),
@@ -391,7 +476,12 @@ def score_one_fit(A_true, A_hat, S_true, S_hat, W_hat, sfreq):
         "r_source_min": float(r_src.min()),
         "rmse_source_normalised": src["rmse_normalised"].tolist(),
         "rmse_source_normalised_median": float(np.median(src["rmse_normalised"])),
+        "sir_db": sir_finite_or_clipped,
+        "sir_db_median": sir_med if np.isfinite(sir_med) else None,
+        "symmetric_kl_pdf": [float(v) if np.isfinite(v) else None for v in skl_vals],
+        "symmetric_kl_median": skl_med if np.isfinite(skl_med) else None,
         "amari_index": amari,
+        "amari_index_full": amari_full,
     }
     block.update(mir_block)
     return block
