@@ -13,12 +13,22 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Iterable
 
 import numpy as np
 import pandas as pd
-from scipy.optimize import linear_sum_assignment
+
+_THIS_DIR = Path(__file__).resolve().parent
+if str(_THIS_DIR) not in sys.path:
+    sys.path.insert(0, str(_THIS_DIR))
+
+from score_ground_truth import (  # noqa: E402
+    _as_finite_matrix,
+    centre_normalise_topographies,
+    hungarian_match_topographies,
+)
 
 
 PRIMARY_METHODS = (
@@ -37,31 +47,12 @@ STRICT_PAIRS = (
 )
 
 
-def _as_finite_matrix(value: np.ndarray, *, name: str) -> np.ndarray:
-    array = np.asarray(value, dtype=np.float64)
-    if array.ndim != 2:
-        raise ValueError(f"{name} must be two-dimensional; got {array.shape}")
-    if not np.all(np.isfinite(array)):
-        raise ValueError(f"{name} contains non-finite values")
-    return array
-
-
-def centre_normalise_topographies(matrix: np.ndarray) -> np.ndarray:
-    """Centre and L2-normalise each sensor-space topography column."""
-    matrix = _as_finite_matrix(matrix, name="topography matrix")
-    centred = matrix - matrix.mean(axis=0, keepdims=True)
-    norms = np.linalg.norm(centred, axis=0, keepdims=True)
-    if np.any(norms <= np.finfo(np.float64).eps):
-        raise ValueError("topography matrix contains a constant or zero column")
-    return centred / norms
-
-
 def match_topographies(a_true: np.ndarray, a_est: np.ndarray) -> dict[str, np.ndarray]:
     """Hungarian-match estimated maps to planted maps using absolute correlation.
 
-    Both inputs must be in the same original sensor channel order.  The returned
-    aligned estimated matrix has one column per planted source and uses the same
-    assignment later shown in both Figure 2C and Figure 2D.
+    Delegates to the shared strict ``score_ground_truth.hungarian_match_topographies``
+    helper while enforcing equal planted and recovered ranks for the controlled
+    Figure 2 audit.
     """
     a_true = _as_finite_matrix(a_true, name="A_true")
     a_est = _as_finite_matrix(a_est, name="A_est")
@@ -76,32 +67,21 @@ def match_topographies(a_true: np.ndarray, a_est: np.ndarray) -> dict[str, np.nd
             f"got {a_true.shape[1]} and {a_est.shape[1]}"
         )
 
-    true_z = centre_normalise_topographies(a_true)
-    est_z = centre_normalise_topographies(a_est)
-    correlations = true_z.T @ est_z
-    row_ind, col_ind = linear_sum_assignment(-np.abs(correlations))
-    order = np.argsort(row_ind)
-    row_ind = row_ind[order]
-    col_ind = col_ind[order]
-    expected = np.arange(a_true.shape[1])
-    if not np.array_equal(row_ind, expected):
-        raise AssertionError("Hungarian assignment did not cover every planted source")
-
-    signed_r = correlations[row_ind, col_ind]
-    signs = np.where(signed_r < 0.0, -1.0, 1.0)
+    matched = hungarian_match_topographies(a_true, a_est)
+    row_ind = np.arange(a_true.shape[1], dtype=int)
+    col_ind = matched["col_idx_in_hat"]
+    signed_r = matched["r_topo"]
+    abs_r = matched["r_topo_abs"]
+    signs = matched["signs"].astype(float)
     aligned = a_est[:, col_ind] * signs[np.newaxis, :]
-    abs_r = np.abs(signed_r)
-    if not np.all(np.isfinite(abs_r)) or np.any((abs_r < 0.0) | (abs_r > 1.0 + 1e-12)):
-        raise AssertionError("matched correlations are not finite values in [0, 1]")
-
     return {
-        "planted_source_index": row_ind.astype(int),
-        "estimated_component_index": col_ind.astype(int),
-        "signed_r": signed_r.astype(float),
-        "abs_r": np.clip(abs_r, 0.0, 1.0).astype(float),
+        "planted_source_index": row_ind,
+        "estimated_component_index": col_ind,
+        "signed_r": signed_r,
+        "abs_r": abs_r,
         "sign_flip": (signs < 0).astype(bool),
         "aligned_estimated": aligned,
-        "correlation_matrix": correlations,
+        "correlation_matrix": matched["correlation_matrix"],
     }
 
 
@@ -175,6 +155,8 @@ def _configuration_rows(manifest: dict) -> pd.DataFrame:
                 "stopping_reason": outcome["stopping_reason"],
                 "hit_iteration_cap": outcome["hit_iteration_cap"],
                 "converged_flag": outcome["converged_flag"],
+                "device": outcome.get("device", "unknown"),
+                "threads": outcome.get("threads"),
                 "runtime_seconds": outcome["runtime_seconds"],
                 "input_data_hash": manifest["shared_input"]["input_data_hash"],
                 "whitener_hash": manifest["shared_input"]["whitener_hash"],

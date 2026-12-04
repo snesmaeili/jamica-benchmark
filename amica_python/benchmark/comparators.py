@@ -17,15 +17,121 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import importlib.metadata
 import importlib.util
 import json
+import logging
 import os
 import platform
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
+
+DATASET_BIDS_ENV = {
+    "ds004505": "BIDS_ROOT_DS4505",
+    "ds004504": "BIDS_ROOT_DS4504",
+    "ds004621": "BIDS_ROOT_DS4621",
+}
+
+_INFOMAX_STEP_RE = re.compile(
+    r"step\s+(?P<step>\d+)\s+-\s+lrate\s+[0-9.eE+-]+,\s+"
+    r"wchange\s+(?P<change>[0-9.eE+-]+),\s+angledelta\s+(?P<angle>[0-9.eE+-]+)"
+)
+
+
+class _LogCaptureHandler(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__()
+        self.messages: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.messages.append(record.getMessage())
+
+
+def _parse_infomax_stop(
+    messages: list[str],
+    *,
+    max_iter: int,
+    w_change: float,
+    anneal_deg: float = 60.0,
+    n_small_angle: int = 20,
+) -> tuple[int, str]:
+    """Recover true Extended Infomax iteration count from MNE log lines (R2-06).
+
+    MNE's ``mne.preprocessing.infomax`` sets ``step = max_iter`` on early
+    convergence (``change < w_change`` or consecutive small angles), causing
+    ``ica.n_iter_`` to always equal ``max_iter``. Parsing the logged ``step``
+    entries yields the true completed iteration count and stopping reason.
+    """
+    records = []
+    for msg in messages:
+        match = _INFOMAX_STEP_RE.search(msg)
+        if match:
+            records.append(
+                (
+                    int(match.group("step")),
+                    float(match.group("change")),
+                    float(match.group("angle")),
+                )
+            )
+    if not records:
+        return int(max_iter), "stopping cause not recoverable from log"
+    actual = records[-1][0]
+    final_change = records[-1][1]
+    trailing_small = 0
+    for _, _, angle in reversed(records):
+        if angle <= anneal_deg:
+            trailing_small += 1
+        else:
+            break
+    if actual > 2 and final_change < w_change:
+        reason = "extended Infomax weight-change criterion"
+    elif trailing_small > n_small_angle:
+        reason = "extended Infomax consecutive small-angle criterion"
+    elif actual >= max_iter:
+        reason = "iteration cap"
+    else:
+        reason = "extended Infomax early-stopping criterion"
+    return actual, reason
+
+
+def _apply_bids_root_env(dataset: str, bids_root: str | None) -> None:
+    """Set the dataset-specific BIDS_ROOT_* environment variable when --bids-root is given (R4-19)."""
+    if not bids_root:
+        return
+    env_var = DATASET_BIDS_ENV.get(str(dataset))
+    if env_var:
+        os.environ[env_var] = str(bids_root)
+
+
+def _collect_comparator_library_versions() -> dict[str, str]:
+    """Collect installed versions of comparator & post-fit artifact packages (R4-17)."""
+    import mne
+
+    versions: dict[str, str] = {"mne": mne.__version__}
+    pkg_map = (
+        ("sklearn", "scikit-learn"),
+        ("picard", "python-picard"),
+        ("mne_icalabel", "mne-icalabel"),
+        ("onnxruntime", "onnxruntime"),
+        ("numpy", "numpy"),
+        ("scipy", "scipy"),
+    )
+    for key, dist_name in pkg_map:
+        try:
+            versions[key] = importlib.metadata.version(dist_name)
+        except Exception:
+            try:
+                mod = __import__(key)
+                ver = getattr(mod, "__version__", None)
+                if ver:
+                    versions[key] = str(ver)
+            except Exception:
+                pass
+    return versions
 
 
 def load_runner(script_path: Path | None = None):
@@ -109,6 +215,7 @@ def fit_mne_ica(
         records it in the JSON `fit_config` block.
     """
     import mne
+    from .runner import peak_process_rss_gb
 
     fp = resolve_fit_params(
         method,
@@ -116,17 +223,54 @@ def fit_mne_ica(
         w_change=w_change,
         fit_params_override=fit_params_override,
     )
+    # For Infomax, pass verbose=True inside fit_params and capture MNE's logger
+    # silently so we can recover true actual_n_iter (R2-06; MNE overwrites
+    # step = max_iter upon early convergence).
+    fp_call = dict(fp)
+    capture_infomax = (str(method).lower() == "infomax")
+    if capture_infomax:
+        fp_call["verbose"] = True
+
     ica = mne.preprocessing.ICA(
         n_components=n_components,
         method=method,
-        fit_params=fp,
+        fit_params=fp_call,
         max_iter=int(max_iter),
         random_state=random_state,
         verbose="WARNING",
     )
-    start = time.perf_counter()
-    ica.fit(raw, verbose="WARNING")
-    elapsed = time.perf_counter() - start
+
+    if capture_infomax:
+        cap = _LogCaptureHandler()
+        mne_logger = logging.getLogger("mne")
+        old_level = mne_logger.level
+        old_handlers = list(mne_logger.handlers)
+        mne_logger.handlers = [cap]
+        mne_logger.setLevel(logging.INFO)
+        try:
+            start = time.perf_counter()
+            ica.fit(raw, verbose="WARNING")
+            elapsed = time.perf_counter() - start
+        finally:
+            mne_logger.handlers = old_handlers
+            mne_logger.setLevel(old_level)
+        lib_n_iter = int(getattr(ica, "n_iter_", int(max_iter)))
+        actual_n_iter, stopping_reason = _parse_infomax_stop(
+            cap.messages,
+            max_iter=int(max_iter),
+            w_change=float(fp.get("w_change", DEFAULT_TOL["infomax"])),
+            anneal_deg=float(fp.get("anneal_deg", 60.0)),
+            n_small_angle=int(fp.get("n_small_angle", 20)),
+        )
+        ica._library_returned_n_iter_ = lib_n_iter
+        ica._stopping_reason_ = stopping_reason
+        ica.n_iter_ = int(actual_n_iter)
+    else:
+        start = time.perf_counter()
+        ica.fit(raw, verbose="WARNING")
+        elapsed = time.perf_counter() - start
+
+    ica._peak_rss_gb_ = peak_process_rss_gb()
     return ica, elapsed, fp
 
 
@@ -146,44 +290,52 @@ def build_metrics(
 ):
     """Compose the v3 method dict from an mne ICA fit, reusing compute_v3_artifacts.
 
-    `max_iter`, `tol`, `w_change`, `fit_params` are recorded under
-    `fit_config` so the benchmark stopping criterion is auditable. `converged`
-    is set to True when `n_iter_ < max_iter` (i.e. tolerance was the real stop).
+    `max_iter`, `tol`, `w_change`, `fit_params` are recorded under the method
+    payload so the benchmark stopping criterion is auditable. `converged_before_cap`
+    is True when `actual_n_iter < max_iter` (using MNE log-recovered iterations
+    for Extended Infomax; R2-06). Host memory (`peak_rss_gb`) is recorded with
+    the identical `ru_maxrss` instrumentation used by AMICA (R4-12).
     """
-    import mne
+    from .provenance import detect_cpu_model
+    from .runner import peak_process_rss_gb
 
     n_iter = int(getattr(ica, "n_iter_", 0))
+    peak_rss_gb = getattr(ica, "_peak_rss_gb_", None)
+    if peak_rss_gb is None:
+        peak_rss_gb = peak_process_rss_gb()
+
+    library_versions = _collect_comparator_library_versions()
     metrics = {
         "method": method,
         "backend": method,
         "device": "cpu",
+        "cpu_model": detect_cpu_model(),
         "runtime_s": float(runtime_s),
         "time": float(runtime_s),
         "n_iter": n_iter,
+        "actual_n_iter": n_iter,
         "n_components": int(n_components),
         "n_channels": int(len(raw.ch_names)),
         "n_samples": int(raw.n_times),
         "sfreq": float(raw.info["sfreq"]),
+        "peak_rss_gb": peak_rss_gb,
+        "peak_cpu_ram_gb": peak_rss_gb,
+        "peak_vram_gb": None,
+        "peak_memory_gb": peak_rss_gb,
+        "library_versions": library_versions,
         "hostname": platform.node(),
         "slurm_job_id": os.environ.get("SLURM_JOB_ID", "local"),
     }
+    if hasattr(ica, "_library_returned_n_iter_"):
+        metrics["library_returned_n_iter"] = int(ica._library_returned_n_iter_)
+    if hasattr(ica, "_stopping_reason_"):
+        metrics["stopping_reason"] = str(ica._stopping_reason_)
     # Record the seed in the payload so the aggregator reports the real seed for
     # MNE-comparator rows instead of None (these rows previously omitted it).
     if random_state is not None:
         metrics["random_state"] = int(random_state)
 
     if max_iter is not None:
-        library_versions = {"mne": mne.__version__}
-        try:
-            import sklearn
-            library_versions["sklearn"] = sklearn.__version__
-        except Exception:
-            pass
-        try:
-            import picard as picard_mod
-            library_versions["picard"] = getattr(picard_mod, "__version__", "unknown")
-        except Exception:
-            pass
         # Flat keys per benchmarking schema: max_iter, tol, actual_n_iter,
         # converged_before_cap, fit_params, library_versions sit at the top of
         # the method payload so they're easy to surface in tables.
@@ -193,19 +345,25 @@ def build_metrics(
         metrics["actual_n_iter"] = n_iter
         metrics["converged_before_cap"] = bool(n_iter < int(max_iter))
         metrics["fit_params"] = dict(fit_params) if fit_params is not None else {}
-        metrics["library_versions"] = library_versions
 
+    t_art0 = time.perf_counter()
     artifacts = runner.compute_v3_artifacts(ica, raw)
+    artifacts_s = float(time.perf_counter() - t_art0)
+    metrics["artifacts_runtime_s"] = artifacts_s
+    metrics["total_runtime_s"] = float(runtime_s) + artifacts_s
     metrics.update(artifacts)
     return metrics
 
 
 def comparator_output_filename(subject: int, method: str, hp_freq: float, *,
-                               seed=None, n_components=None, max_iter=None):
+                               seed=None, n_components=None, max_iter=None,
+                               dataset: str = "ds004505"):
     """Comparator result filename, carrying run identity (seed/components/iters)
     so distinct variants don't silently overwrite one another. The trailing
     `_{method}_cpu.json` is preserved for the aggregator's globs.
     """
+    from .runner import format_subject_id
+
     ident = []
     if seed is not None:
         ident.append(f"seed{seed}")
@@ -214,7 +372,8 @@ def comparator_output_filename(subject: int, method: str, hp_freq: float, *,
     if max_iter is not None:
         ident.append(f"it{max_iter}")
     suffix = ("_".join(ident) + "_") if ident else ""
-    return f"benchmark_sub-{subject:02d}_hp{float(hp_freq):.1f}hz_{suffix}{method}_cpu.json"
+    sub_tag = format_subject_id(dataset, subject)
+    return f"benchmark_{sub_tag}_hp{float(hp_freq):.1f}hz_{suffix}{method}_cpu.json"
 
 
 def fit_all_on_raw(
@@ -287,9 +446,11 @@ def fit_all_on_raw(
         method = method.lower()
         if method not in DEFAULT_FIT_PARAMS:
             raise ValueError(f"Unknown comparator method: {method!r}")
+        ds_name = input_metadata.get("dataset", "ds004505")
         json_path = out_dir / comparator_output_filename(
             int(subject), method, float(hp_freq),
-            seed=random_state, n_components=n_components, max_iter=int(max_iter))
+            seed=random_state, n_components=n_components, max_iter=int(max_iter),
+            dataset=ds_name)
         # Resumable: skip an already-written method BEFORE spending the fit, so a
         # requeued run fills in only the missing methods. --force / force re-runs.
         if json_path.exists() and not force:
@@ -314,8 +475,8 @@ def fit_all_on_raw(
             fit_params=used_fp,
             random_state=random_state,
         )
-        metrics["dataset"] = input_metadata.get("dataset", "ds004505")
-        metrics["subject"] = f"sub-{int(subject):02d}"
+        metrics["dataset"] = ds_name
+        metrics["subject"] = runner.format_subject_id(ds_name, int(subject))
         metrics.update(input_metadata)
 
         doc = runner.build_v3_document(
@@ -414,8 +575,8 @@ def main() -> None:
     parser.add_argument(
         "--bids-root",
         type=str,
-        default=os.environ.get("BIDS_ROOT_DS4505"),
-        help="ds004505 BIDS root with sub-XX/eeg/...set",
+        default=None,
+        help="BIDS root for --dataset (maps to BIDS_ROOT_DS4505 / DS4504 / DS4621).",
     )
     parser.add_argument(
         "--output-dir",
@@ -450,15 +611,14 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    if args.dataset == "ds004505":
-        if not args.bids_root:
+    _apply_bids_root_env(args.dataset, args.bids_root)
+    if args.dataset == "ds004505" and not os.environ.get("BIDS_ROOT_DS4505"):
+        from conf.paths import dataset_root
+        if not dataset_root("ds004505").exists():
             raise SystemExit(
                 "BIDS_ROOT_DS4505 not set and --bids-root not provided. "
                 "Point this at the local copy of ds004505/raw_bids."
             )
-        os.environ["BIDS_ROOT_DS4505"] = args.bids_root
-    elif args.bids_root:
-        os.environ["BIDS_ROOT_DS4505"] = args.bids_root
 
     runner = load_runner(Path(args.runner_path) if args.runner_path else None)
     DEFAULT_HP_FREQ = runner.DEFAULT_HP_FREQ
@@ -487,6 +647,7 @@ def main() -> None:
         out_path = out_dir / comparator_output_filename(
             args.subject, method, DEFAULT_HP_FREQ,
             seed=args.random_state, n_components=n_components, max_iter=args.max_iter,
+            dataset=args.dataset,
         )
         # Resumable: a `--method all` array task that already wrote this method
         # (e.g. died after picard) SKIPS it and moves on, instead of aborting the
@@ -511,7 +672,7 @@ def main() -> None:
             random_state=args.random_state,
         )
         metrics["dataset"] = args.dataset
-        metrics["subject"] = f"sub-{args.subject:02d}"
+        metrics["subject"] = runner.format_subject_id(args.dataset, args.subject)
         metrics.update(input_metadata)
 
         # build_v3_document expects a method_metrics dict; wrap it with the same

@@ -314,7 +314,7 @@ def test_no_cuda_12_6_or_forbidden_accounts_in_runnable_code():
 def test_datasets_yaml_valid_and_matches_conf_paths(monkeypatch, tmp_path):
     from conf.paths import dataset_root, load_datasets_config
 
-    for rel in ("conf/datasets.yaml", "paper_reproduction/conf/datasets.yaml"):
+    for rel in ("conf/datasets.yaml",):
         cfg = load_datasets_config(REPO / rel)
         for name in ("ds004505", "ds004504", "ds004621", "mne_sample"):
             assert name in cfg, f"{rel} missing {name}"
@@ -335,7 +335,7 @@ def test_fir_env_uses_cuda129_and_overridable_default_venv():
     assert "module purge && module load StdEnv/2023 python/3.11" in fir_env
     assert "cuda/12.9" in fir_env
     assert "cuda/12.6" not in fir_env
-    assert "/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129" in fir_env
+    assert "/scratch/hamza97" not in fir_env
     assert "AMICA_BENCH_VENV" in fir_env
     assert "ptxas --version" in fir_env
 
@@ -376,18 +376,6 @@ def test_gpu_scripts_use_explicit_h100_or_mig_gres_comment_and_xla_flags():
     smoke_scripts = {
         "benchmark/cc_benchmark/submit_smoke_gpu.sh",
         "benchmark/mne_synthetic/submit_validate.sh",
-        "slurm/comparison/submit_compare_20iter_gpu.sh",
-        "paper_reproduction/slurm/comparison/submit_compare_20iter_gpu.sh",
-        "slurm/parity/submit_test_fix_init.sh",
-        "paper_reproduction/slurm/parity/submit_test_fix_init.sh",
-        "slurm/parity/submit_test_sphere.sh",
-        "paper_reproduction/slurm/parity/submit_test_sphere.sh",
-        "slurm/real_eeg/submit_audit_post_f1.sh",
-        "paper_reproduction/slurm/real_eeg/submit_audit_post_f1.sh",
-        "slurm/real_eeg/submit_clean_eeg.sh",
-        "paper_reproduction/slurm/real_eeg/submit_clean_eeg.sh",
-        "slurm/real_eeg/submit_mne_endtoend.sh",
-        "paper_reproduction/slurm/real_eeg/submit_mne_endtoend.sh",
     }
     bad = []
     for path in _iter_runnable_files():

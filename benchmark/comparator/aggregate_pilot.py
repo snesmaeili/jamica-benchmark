@@ -1,14 +1,14 @@
 """Aggregate the comparator-benchmark pilot results into a tidy CSV + summary.
 
 Walks `results/comparison/ds004505_sub-XX/` directories that the orchestrator
-[three_implementation_perf.py] writes, builds:
+[implementation_perf.py] writes, builds:
 
   results/comparison/comparator_pilot.csv          (tidy: one row per impl x subject x seed)
   results/comparison/comparator_pilot_summary.json (compact human-readable summary)
   results/comparison/comparator_pilot_parity.csv   (per-subject Hungarian-matched |r|)
 
 Usage:
-  python scripts/comparison/aggregate_comparator_pilot.py \
+  python benchmark/comparator/aggregate_pilot.py \
       --root results/comparison [--subjects 1,4,9]
 """
 from __future__ import annotations

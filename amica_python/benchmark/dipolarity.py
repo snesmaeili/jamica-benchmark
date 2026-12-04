@@ -151,6 +151,18 @@ def fit_ic_dipoles(
         info = ica.info
     if info is None:
         raise ValueError("info must be provided (mne.Info with EEG channels + montage)")
+    # Restrict info to the exact channels (and order) fitted by `ica` so bad or
+    # non-EEG channels excluded from ICA cannot misalign `ica.get_components()`.
+    ica_ch_names = getattr(ica, "ch_names", None)
+    if ica_ch_names:
+        ica_ch_list = list(ica_ch_names)
+        missing_chs = [c for c in ica_ch_list if c not in info["ch_names"]]
+        if missing_chs:
+            raise ValueError(
+                f"ICA channels missing from `info`: {missing_chs[:10]}"
+            )
+        pick_idx = [info["ch_names"].index(c) for c in ica_ch_list]
+        info = mne.pick_info(info, pick_idx, copy=True)
     if sfreq is None:
         sfreq = float(info["sfreq"]) if info.get("sfreq") else 250.0
     # mne.fit_dipole rejects an evoked if ANY of its EEG channels lacks a 3-D
@@ -165,24 +177,38 @@ def fit_ic_dipoles(
         )
     if bem is None:
         bem = _make_sphere_bem(info=info)
-    info_subset_idx = [info["ch_names"].index(c) for c in picks_with_loc]
     if cov is None:
         n_keep = len(picks_with_loc)
+        # Build a CAR projector matching the one `_evoked_from_topomap` adds
+        # so the noise covariance and evoked share identical EEG reference projs.
+        loc_idx = [info["ch_names"].index(c) for c in picks_with_loc]
+        info_loc = mne.pick_info(info, loc_idx, copy=True)
+        evoked_ref = mne.EvokedArray(
+            np.zeros((n_keep, 1), dtype=float),
+            info=info_loc,
+            tmin=0.0,
+            nave=1,
+            verbose="ERROR",
+        )
+        evoked_ref = evoked_ref.set_eeg_reference("average", projection=True, verbose="ERROR")
         cov = mne.Covariance(
             np.eye(n_keep), picks_with_loc,
-            [b for b in info["bads"] if b in picks_with_loc],
-            info["projs"], nfree=1, verbose="ERROR",
+            [b for b in info_loc["bads"] if b in picks_with_loc],
+            evoked_ref.info["projs"], nfree=1, verbose="ERROR",
         )
 
     topographies = np.asarray(ica.get_components(), dtype=float)   # (n_ch, n_components)
     n_ch, n_components = topographies.shape
+    if n_ch != len(info["ch_names"]):
+        raise ValueError(
+            f"Topography channel count ({n_ch}) does not match info ({len(info['ch_names'])})."
+        )
     if components is None:
         components = list(range(n_components))
 
     rows: list[ICDipoleFit] = []
     for k in components:
         topo_full = topographies[:, k]
-        topo = topo_full[info_subset_idx]   # match the picked channels
         try:
             evoked = _evoked_from_topomap(
                 topo_full, info=info, sfreq=sfreq, picks_with_loc=picks_with_loc,
@@ -213,16 +239,30 @@ def fit_ic_dipoles(
 
 
 def summarize_near_dipolar(rv_df, thresholds=(5.0, 10.0)) -> dict:
-    """ND_X% = percent of components with residual variance <= X.
+    """ND_X% = percent of ALL components with successful fit and residual variance <= X.
 
-    Returns a dict {nd_5_percent: ..., nd_10_percent: ..., n_components: ...}
+    Failed fits (``ok == False`` or NaN RV) are counted as non-dipolar in the
+    denominator (``n_components``) rather than dropped, preventing failed fits
+    from artificially inflating ``nd_5_percent`` / ``nd_10_percent`` (R4-08).
+
+    Returns a dict {nd_5_percent: ..., nd_10_percent: ..., n_components: ...,
+    n_ok: ..., n_failed: ..., mean/median_residual_variance_percent: ...}
     suitable for inclusion in the per-method JSON's `dipolarity` block.
     """
-    out: dict = {"n_components": int(len(rv_df))}
-    rv = rv_df["residual_variance_percent"].dropna()
+    n_total = int(len(rv_df))
+    out: dict = {"n_components": n_total}
+    rv_col = rv_df["residual_variance_percent"]
+    if "ok" in rv_df.columns:
+        valid_mask = rv_df["ok"].astype(bool) & rv_col.notna()
+    else:
+        valid_mask = rv_col.notna()
+    rv = rv_col[valid_mask].astype(float)
+    n_ok = int(valid_mask.sum())
+    out["n_ok"] = n_ok
+    out["n_failed"] = int(n_total - n_ok)
     for thr in thresholds:
         key = f"nd_{int(thr)}_percent"
-        out[key] = float(100.0 * (rv <= thr).mean()) if len(rv) else None
-    out["mean_residual_variance_percent"] = float(rv.mean()) if len(rv) else None
-    out["median_residual_variance_percent"] = float(rv.median()) if len(rv) else None
+        out[key] = float(100.0 * int((rv <= thr).sum()) / n_total) if n_total > 0 else None
+    out["mean_residual_variance_percent"] = float(rv.mean()) if n_ok else None
+    out["median_residual_variance_percent"] = float(rv.median()) if n_ok else None
     return out

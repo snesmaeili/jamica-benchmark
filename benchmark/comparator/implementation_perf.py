@@ -22,9 +22,9 @@ Outputs:
 
 Usage:
   # MNE sample smoke
-  python scripts/comparison/three_implementation_perf.py --max-iter 50
+  python benchmark/comparator/implementation_perf.py --max-iter 50
   # ds004505 single subject
-  python scripts/comparison/three_implementation_perf.py \
+  python benchmark/comparator/implementation_perf.py \
       --dataset ds004505 --subject 4 --n-components 64 --max-iter 50
 """
 from __future__ import annotations

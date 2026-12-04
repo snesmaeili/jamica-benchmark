@@ -28,6 +28,7 @@ from scripts.validation.provenance import collect_provenance
 
 
 COMPARATORS = ("picard", "infomax", "fastica")
+ALL_METHODS = ("amica",) + COMPARATORS
 LINE_FREQUENCY = {"ds004505": 60.0, "ds004504": 50.0, "ds004621": 50.0}
 EXPECTED_SUBJECTS = {
     "ds004505": tuple(range(1, 26)),
@@ -118,18 +119,34 @@ def _score(raw, ica, indices, bins):
     }
 
 
+def _selected_methods(args) -> tuple[str, ...]:
+    requested = getattr(args, "methods", None)
+    if not requested:
+        return ALL_METHODS
+    ordered = tuple(dict.fromkeys(requested))
+    invalid = [m for m in ordered if m not in ALL_METHODS]
+    if invalid:
+        raise ValueError(f"unsupported held-out method(s): {invalid}")
+    return ordered
+
+
 def run(args):
     if args.subject not in EXPECTED_SUBJECTS[args.dataset]:
         raise ValueError(f"subject {args.subject} is not in {args.dataset}")
 
-    # Select and verify the backend BEFORE importing jamica.
-    from amica_python.benchmark.provenance import configure_and_verify_backend
+    selected_methods = _selected_methods(args)
 
-    no_jax = os.environ.get("JAMICA_NO_JAX", "0") == "1"
-    req_backend = "numpy" if no_jax else "jax"
-    req_device = "cpu" if no_jax else args.device
-    os.environ.setdefault("JAX_ENABLE_X64", "1")
-    configure_and_verify_backend(req_backend, req_device)
+    # Select and verify the jamica backend BEFORE importing jamica, but only
+    # when AMICA is among the requested methods so comparator-only CPU jobs on
+    # rrg-kjerbi_cpu do not require GPU/JAX initialisation.
+    if "amica" in selected_methods:
+        from amica_python.benchmark.provenance import configure_and_verify_backend
+
+        no_jax = os.environ.get("JAMICA_NO_JAX", "0") == "1"
+        req_backend = "numpy" if no_jax else "jax"
+        req_device = "cpu" if no_jax else args.device
+        os.environ.setdefault("JAX_ENABLE_X64", "1")
+        configure_and_verify_backend(req_backend, req_device)
 
     import mne
 
@@ -159,6 +176,7 @@ def run(args):
         "status": "partial",
         "dataset": args.dataset,
         "subject": args.subject,
+        "methods_requested": list(selected_methods),
         "n_components": args.n_components,
         "n_channels": int(data.shape[0]),
         "n_times": int(data.shape[1]),
@@ -208,7 +226,7 @@ def run(args):
             "n_test": int(len(fold.test_indices)),
             "methods": [],
         }
-        for method in ("amica",) + COMPARATORS:
+        for method in selected_methods:
             if method == "amica":
                 ica, elapsed, package, fit_params, jamica_prov = _amica_fit(train_raw, args)
                 payload["jamica_provenance"] = jamica_prov
@@ -261,6 +279,13 @@ def parse_args(argv=None):
     parser.add_argument("--comparator-max-iter", type=int, default=5000)
     parser.add_argument("--chunk-size", type=int, default=65536)
     parser.add_argument("--random-state", type=int, default=42)
+    parser.add_argument(
+        "--methods",
+        nargs="+",
+        choices=ALL_METHODS,
+        default=None,
+        help="subset of methods to run (default: all four; use 'amica' on GPU and 'picard infomax fastica' on CPU)",
+    )
     parser.add_argument("--device", choices=("gpu", "cpu"), default="gpu")
     parser.add_argument("--output", type=Path, required=True)
     return parser.parse_args(argv)

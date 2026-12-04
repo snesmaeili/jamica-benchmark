@@ -1,8 +1,9 @@
 #!/bin/bash
 # FIR cluster environment setup for MNE-native synthetic AMICA benchmark.
-# Clone of cc_benchmark/fir_env.sh with a synthetic-specific results dir
-# and an extra dependency-ensure step for nibabel + python-picard (not in
-# the [all,gpu] extras of amica-python).
+# Activates the pinned fir CUDA 12.9 venv, verifies required synthetic
+# dependencies (nibabel + python-picard pinned in cc_benchmark/pins.toml)
+# without racing pip install on compute nodes, and verifies the pre-fetched
+# MNE sample dataset (~1.6 GB).
 # Ref: https://github.com/BabaSanfour/crash-course/tree/main/module_05_advanced_alliance_ai_workflows
 
 # Caches to scratch
@@ -19,17 +20,17 @@ elif [ -n "${CUDA_HOME:-}" ]; then
     export XLA_FLAGS="--xla_gpu_cuda_data_dir=$CUDA_HOME"
 fi
 
-# MNE sample dataset cache (downloaded once per scratch; ~50 MB)
-export MNE_DATA="/scratch/$USER/mne_data"
+# MNE sample dataset cache (pre-fetched once on login node; ~1.6 GB)
+export MNE_DATA="${MNE_DATA:-/scratch/$USER/mne_data}"
 mkdir -p "$MNE_DATA"
 
-# Thread tuning
+# Thread tuning (standardized to SLURM_CPUS_PER_TASK=4 across synthetic jobs)
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export OPENBLAS_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 
 # Synthetic-specific results dir (do NOT collide with the real-data dir)
-export AMICA_SYNTH_RESULTS_DIR="${AMICA_SYNTH_RESULTS_DIR:-/scratch/$USER/amica_python_synthetic_v1}"
+export AMICA_SYNTH_RESULTS_DIR="${AMICA_SYNTH_RESULTS_DIR:-/scratch/$USER/amica_python_synthetic_v2}"
 mkdir -p "$AMICA_SYNTH_RESULTS_DIR"
 
 # Reuse the fir CUDA 12.9 venv (overridable via AMICA_BENCH_VENV / AMICA_VENV)
@@ -39,8 +40,7 @@ VENV_PATH="${AMICA_BENCH_VENV:-${AMICA_VENV:-/scratch/hamza97/jamica_opt_bench/.
 export AMICA_BENCH_VENV="$VENV_PATH"
 
 if [ ! -d "$VENV_PATH" ]; then
-    echo "ERROR: expected venv at $VENV_PATH (set up by cc_benchmark/fir_env.sh on its first run)." >&2
-    echo "Submit a CPU job that sources cc_benchmark/fir_env.sh first to provision it." >&2
+    echo "ERROR: expected venv at $VENV_PATH (set up by cc_benchmark/fir_env.sh)." >&2
     exit 1
 fi
 source "$VENV_PATH/bin/activate"
@@ -48,28 +48,31 @@ source "$VENV_PATH/bin/activate"
 # (pyproject: packages = []); see cc_benchmark/fir_env.sh. Append, never replace.
 export PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}"
 
-# --- Ensure extra deps (nibabel for parcellation surface geometry, python-picard
-# for mne.preprocessing.ICA(method='picard')). Only install on compute nodes;
-# never on login nodes (Alliance usage policy).
+# Fail-fast dependency check (NEVER run pip inside compute-node array jobs;
+# provision pinned nibabel + python-picard from benchmark/cc_benchmark/pins.toml
+# once during venv setup).
 HOST="$(hostname)"
-if [[ "$HOST" == login* ]]; then
-    for pair in "nibabel:nibabel" "picard:python-picard"; do
-        import_name="${pair%%:*}"
-        pip_name="${pair##*:}"
-        if ! python -c "import $import_name" 2>/dev/null; then
-            echo "[fir_env_synthetic] WARN: $pip_name missing on $HOST (login node); will be installed inside the next sbatch job" >&2
-        fi
-    done
-else
-    for pair in "nibabel:nibabel" "picard:python-picard"; do
-        import_name="${pair%%:*}"
-        pip_name="${pair##*:}"
-        if ! python -c "import $import_name" 2>/dev/null; then
-            echo "[fir_env_synthetic] installing $pip_name on $HOST..."
-            pip install --no-index "$pip_name" 2>/dev/null \
-                || pip install "$pip_name"
-        fi
-    done
+missing_deps=()
+for pair in "nibabel:nibabel" "picard:python-picard"; do
+    import_name="${pair%%:*}"
+    pip_name="${pair##*:}"
+    if ! python -c "import $import_name" 2>/dev/null; then
+        missing_deps+=("$pip_name")
+    fi
+done
+if [ "${#missing_deps[@]}" -gt 0 ]; then
+    echo "ERROR: missing required synthetic dependencies in $VENV_PATH: ${missing_deps[*]}" >&2
+    echo "Provision pinned versions from benchmark/cc_benchmark/pins.toml before submitting array jobs:" >&2
+    echo "  python benchmark/cc_benchmark/check_env.py stack-specs --venv fir" >&2
+    exit 1
+fi
+
+# Verify MNE-sample-data (~1.6 GB) is pre-fetched before offline compute jobs run.
+if [ "${AMICA_ALLOW_MNE_DOWNLOAD:-0}" != "1" ] && [ ! -d "$MNE_DATA/MNE-sample-data" ]; then
+    echo "ERROR: pre-fetched MNE sample dataset (~1.6 GB) not found at $MNE_DATA/MNE-sample-data" >&2
+    echo "Pre-fetch once on a node with network access: MNE_DATA=$MNE_DATA python -c 'import mne; mne.datasets.sample.data_path()'" >&2
+    echo "(or set AMICA_ALLOW_MNE_DOWNLOAD=1 to allow on-demand download)." >&2
+    exit 1
 fi
 
 echo "[fir_env_synthetic] venv $VENV_PATH activated on $HOST; AMICA_SYNTH_RESULTS_DIR=$AMICA_SYNTH_RESULTS_DIR"

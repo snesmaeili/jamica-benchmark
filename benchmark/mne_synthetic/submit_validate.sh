@@ -17,6 +17,7 @@
 
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
+mkdir -p logs
 source fir_env_synthetic.sh
 
 echo ""
@@ -32,7 +33,7 @@ echo "=== Step 2: end-to-end fit (clean, seed=101, jax_gpu, max_iter=200) ==="
 VALIDATE_DIR="/scratch/$USER/synth_validate_run"
 rm -rf "$VALIDATE_DIR"
 python run_one_synthetic.py \
-    --config configs/benchmark_v1.json \
+    --config "${AMICA_SYNTH_CONFIG:-configs/benchmark_v2.json}" \
     --condition clean --seed 101 --method jax_gpu \
     --max-iter 200 \
     --results-dir "$VALIDATE_DIR"

@@ -35,12 +35,10 @@ ENVSH="$REPO/benchmark/cc_benchmark/fir_env.sh"
 mkdir -p "$(dirname "$WORK")"
 
 echo "############ PHASE 0: prep (numpy / amica-python env) ############"
-module purge
+# Source fir_env.sh FIRST (handles CVMFS profile, set +u around module loads, and pins.toml verify; R3-12).
 source "$ENVSH"
-# amica_python is a vendored dir at the repo root, NOT a pip-installed package in
-# .venv_fir (this is amica-benchmark, not Sina's amica-python repo whose editable
-# install put it on the path), so add the repo root for the `python -m` calls.
 export PYTHONPATH="$REPO:${PYTHONPATH:-}"
+AMICA17_SHA_EXPECTED="$(python "$REPO/benchmark/cc_benchmark/check_env.py" fortran-sha)"
 python -c "import sys, numpy; print('py', sys.executable, 'numpy', numpy.__version__)"
 mkdir -p "$WORK"
 python -m amica_python.benchmark.parity.run_fortran_parity prep \
@@ -49,12 +47,22 @@ python -m amica_python.benchmark.parity.run_fortran_parity prep \
     --container-data "$WORK/data" --container-out "$WORK/out"
 
 echo "############ PHASE 1: build amica17 (-DMKL, patched, fix#3) + run (gcc/openmpi env) ############"
+set +u
 module purge
 module load StdEnv/2023 gcc/12.3 openmpi/4.1.5 flexiblas
+set -u
 export OMP_NUM_THREADS=1
+export FLEXIBLAS_NUM_THREADS=1
+export OPENBLAS_NUM_THREADS=1
+export MKL_NUM_THREADS=1
 cd "$BUILD"
 bash build.sh
-file "$BUILD/amica17"; sha256sum "$BUILD/amica17"
+file "$BUILD/amica17"
+GOT_SHA="$(sha256sum "$BUILD/amica17" | awk '{print $1}')"
+echo "amica17 sha256: $GOT_SHA (pinned: $AMICA17_SHA_EXPECTED)"
+if [ "$GOT_SHA" != "$AMICA17_SHA_EXPECTED" ]; then
+    echo "WARN: freshly built amica17 sha256 differs from pins.toml ($AMICA17_SHA_EXPECTED)" >&2
+fi
 cd "$WORK"
 rm -rf "$WORK/out"
 mpirun -np 1 "$BUILD/amica17" "$WORK/jamica.param"
@@ -62,7 +70,6 @@ echo "----- Fortran out.txt (last 3 lines) -----"
 tail -3 "$WORK/out/out.txt" || true
 
 echo "############ PHASE 2: compare to amica-python (amica-python env) ############"
-module purge
 source "$ENVSH"
 export PYTHONPATH="$REPO:${PYTHONPATH:-}"
 cd "$WORK"

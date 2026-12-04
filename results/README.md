@@ -1,38 +1,28 @@
 # Results directory
 
-This directory holds benchmark outputs. Large files (.pkl, .fdt) are .gitignored.
+This directory holds committed preprint-only aggregated inputs and serves as the
+default output location for local benchmark runs. Large binary artifacts
+(`.pkl`, `.fdt`, `.npy`, `.npz`, `.mat`) and generated manuscript assets
+(`results/paper_assets/`) are `.gitignore`d.
 
-## Expected structure after a full run
+Historical exploratory outputs and pre-v0.3.0 run dumps are preserved at git
+tag `preprint-v1` (`c3e9dc9`).
+
+## Committed preprint inputs
 
 ```
 results/
-├── benchmark_report/       # CPU/GPU per-iteration timings (JSON per seed+device)
-├── figures/                # Exploratory diagnostic figures
-├── figures_paper/          # Publication-ready figures (PDF + PNG)
-├── clean_eeg_test/         # MNE sample validation outputs
-├── mne_chunking/           # Chunking parity validation
-├── mne_endtoend/           # MNE pipeline integration test
-├── eeglab_amica/           # EEGLAB cross-comparison outputs
-├── post_f1_audit/          # Fortran audit verification
-├── iclean_dual/            # Dual-layer preprocessing results
-├── benchmark_sub-*.json    # Per-subject algorithm comparison metrics
-├── quick_check_results.json
-├── validation_results.json
-└── PAPER_NOTES.md          # See docs/PAPER_NOTES.md for latest
+├── ds004504_v3_50hz/     # Preprint component_metrics.csv (ds004504)
+├── ds004621_v3_50hz/     # Preprint component_metrics.csv (ds004621)
+├── mem_compare/          # Cross-implementation peak memory table & sub-01 JSONs
+├── mem_multisubj/        # Multi-subject CPU peak RSS JSONs (sub-02..06)
+├── mne_chunking/         # Frozen chunking parity summary.json
+├── rt_gpu_100/           # 100-iter GPU comparator JSONs (read by build_mem_table.py)
+└── scaling/              # CPU/GPU runtime & memory scaling JSONs
 ```
 
-## Regenerating results
+## Regenerating results and manuscript assets
 
-```bash
-# Quick single-subject check
-make real-eeg
-
-# Full 25-subject GPU comparison
-make slurm-comparison
-
-# CPU/GPU benchmarks
-make slurm-benchmark
-
-# Paper figures (after results are ready)
-make paper-all
-```
+- **Cluster campaigns:** see `benchmark/cc_benchmark/README.md` and `REPRODUCING.md`
+- **Cross-implementation comparator:** see `BENCHMARKING.md` and `benchmark/comparator/implementation_perf.py`
+- **Manuscript figures and tables:** see `scripts/paper/figures/README.md` and `benchmark/zenodo_figures/README.md`

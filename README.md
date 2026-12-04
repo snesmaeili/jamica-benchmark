@@ -13,7 +13,7 @@ real EEG, and to generate every figure and table in the preprint.
 
 | If you want to… | Go to |
 |---|---|
-| Compare `jamica` against **other AMICA implementations** | `scripts/comparison/runners/` — one runner each for pyAMICA, neuromechanist/pyAMICA, Scott Huberty's amica-python, and `jamica`; `benchmark/comparator/runners/` adds the Fortran runner |
+| Compare `jamica` against **other AMICA implementations** | `benchmark/comparator/runners/` — one runner each for pyAMICA, pAMICA, neuromechanist/pyAMICA, Scott Huberty's amica-python, Fortran AMICA 1.7, and `jamica` |
 | Compare against **Picard / Infomax / FastICA** | `benchmark/cc_benchmark/submit_{picard,infomax,fastica}_cpu_v3.sh` |
 | Check **Fortran AMICA 1.7 parity** | `scripts/parity/` — adapters for Fortran, pyAMICA and `jamica`, plus metrics and the run manifest. The patched reference source and its Docker build are in `fortran/` |
 | **Regenerate a manuscript figure or table** | `scripts/paper/figures/` — see its README |
@@ -50,8 +50,9 @@ Three openly available OpenNeuro datasets, downloaded by the scripts above:
 ## What is here, and what is not
 
 Committed here: every producer script, the Slurm jobs, the run manifests, and
-the **aggregated** results those scripts consume — roughly 20 MB, so a clone
-stays usable.
+the **aggregated** preprint inputs those scripts consume — roughly 28 MB, so a
+clone stays usable. Historical exploratory runs and legacy snapshots are
+archived at git tag `preprint-v1` (`c3e9dc9`).
 
 Not committed: the bulk fitted objects (`.npy`/`.npz`), the raw per-run trees,
 and the large multi-model fits (~485 MB alone). Those live in the Zenodo record
@@ -63,19 +64,21 @@ regenerate byte-identically from a bare clone with no extra data.
 ## Layout
 
 ```
-amica_python/    vendored package snapshot used by some benchmark entry points
+amica_python/    benchmark harness package (amica_python.benchmark.*)
 benchmark/       cluster campaigns (cc_benchmark), cross-implementation
-                 comparator, MNE synthetic fixtures, figure renderers
+                 comparator, local workstation bench, MNE synthetic fixtures,
+                 preprint figure renderers (zenodo_figures)
 conf/            HPC config (narval.env, datasets.yaml, paths.py)
-docs/            audit reports and validation guides
-figdata/         small figure inputs
+docs/            evidence-campaign and Fortran validation guides
+figdata/         small preprint figure inputs
 fortran/         patched AMICA 1.7 source, Dockerfile, build script
-manifests/       parity and multi-model run manifests
-phaseB_figures/  phase-B runtime and robustness inputs
-results/         aggregated results and emitted figures
-scripts/         comparison, parity, performance, multimodel, paper figures
-slurm/           job submission scripts by campaign
-tests/           unit tests for the benchmark tooling
+manifests/       Fortran parity run manifest
+phaseB_figures/  phase-B runtime and robustness preprint inputs
+results/         aggregated preprint inputs (mem_compare, mem_multisubj,
+                 rt_gpu_100, mne_chunking/summary.json, scaling, v3_50hz CSVs)
+scripts/         parity, heldout, multimodel, paper figures, smoke suite
+slurm/           campaign Slurm job scripts and templates
+tests/           unit and regression tests for the benchmark tooling
 ```
 
 ## License

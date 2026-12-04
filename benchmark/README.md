@@ -10,7 +10,7 @@ reproducibility and reference.
 | Subdir | Purpose |
 |--------|---------|
 | `cc_benchmark/` | Compute Canada Slurm jobs + runners for the real-EEG benchmarks (single-model parity, kappa/runtime sweeps, and the multi-model stationarity H-sweep on ds004505/ds004504), plus the metric drivers and plotting. |
-| `mne_synthetic/` | Synthetic ground-truth benchmark: generate known sources, fit, and score recovery (model error, SIR, source-PDF KL). |
+| `mne_synthetic/` | Synthetic ground-truth benchmark: generate known cortical sources (v2 Gaussian-copula + supplementary v1), fit, and score recovery (`|r_topo|`, `|r_source|`, normalized RMSE, SIR dB, source-PDF symmetric KL, Amari index, complete subspace MIR). |
 | `comparator/` | Cross-implementation comparison runners (amica-python vs other AMICA/ICA implementations). |
 | `zenodo_figures/` | Rendering scripts for the archived paper/preprint figures. |
 

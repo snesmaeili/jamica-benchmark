@@ -1,27 +1,25 @@
-# Patched amica17 Fortran reference
+# Patched `amica17` Fortran Reference
 
-This directory ships the **patched AMICA 1.7** Fortran source we use as the
-numerical reference for amica-python. It is **AMICA 1.7 only** — do not mix
-in 1.5 sources. Three upstream bugs are fixed:
+This directory ships the **patched AMICA 1.7** Fortran source used as the
+numerical reference for `jamica`. It is **AMICA 1.7 only** — do not mix in 1.5
+sources. Three upstream bugs are fixed:
 
 1. `amica17.f90:1465` (non-MKL path) used `(rho-0.0)` instead of `(rho-1.0)`.
-   We always compile with `-DMKL` and provide MKL stubs (`mkl_stubs.f90`)
-   so we get the correct branch on machines without Intel MKL.
+   We always compile with `-DMKL` and provide MKL stubs (`mkl_stubs.f90`,
+   `mkl_vml.f90`) so the correct branch runs on machines without Intel MKL.
 2. The OMP reduction guard at `amica17.f90:1639-1658` accessed Newton/rho
-   thread-local arrays unconditionally even when those features are off.
+   thread-local arrays unconditionally even when those features were off.
    Each block is now wrapped in the appropriate `if` guard.
 3. The `fix_init` init branch (`amica17_patched.f90` ~L812) set `A` to identity
    but left `comp_list` unset — only the random-init and `load_A` branches
    initialized it. The immediately following `get_unmixing_matrices` then read
    `comp_list` uninitialized under `fix_init=1`, **segfaulting**. We now set
-   `comp_list(i,h) = (h-1)*nw + i` in the fix_init loop. Our runner always uses
-   `fix_init` (shared sphere+mean+init for parity), so without this the binary
-   crashes on every run. This matches the reference build's documented fix set.
+   `comp_list(i,h) = (h-1)*nw + i` in the `fix_init` loop.
 
 Upstream source: <https://github.com/sccn/amica>. Upstream license:
 BSD 2-Clause (see `LICENSE.upstream`).
 
-### Upstream provenance
+### Upstream Provenance
 
 `sccn/amica` publishes no `v1.7` tag, so "AMICA 1.7" is otherwise unverifiable.
 For the record, resolved 2026-08-10:
@@ -30,115 +28,79 @@ For the record, resolved 2026-08-10:
 - last commit to touch `amica17.f90` (the reference source we patch):
   `4976ab53ed7e65781513202b1fb6d0c9a1ee040b` (2024-01-07)
 
-The three patches above were applied on top of that `amica17.f90` state. `4976ab53`
-is the upstream reference the vendored source corresponds to.
+The three patches above were applied on top of that `amica17.f90` state.
 
-### The reference binary — build it yourself
+### Reference Binary — Build From Source
 
 The benchmark reproduces the Fortran reference **from this vendored source**
-(`build.sh` above), so it depends on no staged binary. Built on Compute Canada
-**fir** (gcc/12.3 + openmpi/4.1.5 + flexiblas):
+(`build.sh`), so it depends on no staged binary. Built on Compute Canada
+**fir** (compute node `fc30555`, AMD EPYC 9655, `gcc/12.3` + `openmpi/4.1.5` +
+`flexiblas/3.3.1`) with `-O3 -march=native`:
 
-- our build's **sha256** `665b577176553c4bb21c4681e135a3af89c65b1851b69f346dc401a8322c6efd`
-  — pinned in `benchmark/cc_benchmark/pins.toml` (`[fortran]`); `run_fortran.py`
-  asserts it per fit, and the submit scripts default `AMICA17_BIN` to the
-  repo-built `fortran/amica17`.
-- Dynamically linked against fir's CVMFS gentoo/2023 libraries — **runs on fir
-  compute nodes only**, not a laptop.
-- **Binaries are not bit-reproducible across toolchains**, so this sha is
-  site/toolchain-specific: rebuild with `build.sh` and pin *your* build's sha.
-  After a fresh build, reconfirm parity with `submit_parity.sbatch` (final-LL abs
-  diff ~7e-8, matched \|r\| 0.9999999999 against amica-python).
-
-For reference, the earlier historical build was sha256 `c02f22c3…` (staged with
-`BUILD_PROVENANCE.md` at `/project/rrg-kjerbi/sesma-shared/amica-repro/`), but the
-from-source build above is the self-contained path.
-
----
-
-## Running on a Windows laptop (no Compute Canada needed)
-
-The cluster binary (`/home/sesma/refs/sccn-amica/amica17_narval`) is
-dynamically linked against `/cvmfs/soft.computecanada.ca/...` libraries
-that do not exist outside Narval — it will **not** run on a laptop. You
-need to either build inside a Linux environment or use the Docker image.
-Pick one of the two paths below.
-
-### Path A — Docker Desktop (easiest, no build tools needed)
-
-1. Install Docker Desktop for Windows (one-time): <https://docs.docker.com/desktop/install/windows-install/>.
-   Make sure WSL2 is enabled during setup.
-2. From a PowerShell/Command-Prompt window in this directory:
-
-   ```powershell
-   docker build -t amica17 .
-   docker run --rm -v ${PWD}:/work -w /work amica17 amica17 myparam.param
-   ```
-
-   The build takes ~3 min the first time, then is cached. You don't need
-   gfortran or MPI installed on Windows itself — they live inside the
-   container.
-
-### Path B — WSL2 Ubuntu (smaller download than Docker, native binary)
-
-1. Install WSL2 + Ubuntu (one-time, in PowerShell as admin):
-
-   ```powershell
-   wsl --install -d Ubuntu
-   ```
-
-   Reboot, finish the Ubuntu setup.
-2. Open the Ubuntu terminal and install the build tools:
-
-   ```bash
-   sudo apt-get update
-   sudo apt-get install -y gfortran libopenmpi-dev libopenblas-dev
-   ```
-3. From inside WSL, navigate to this directory (Windows files are at
-   `/mnt/c/...`) and build:
-
-   ```bash
-   cd /mnt/c/path/to/jamica-benchmark/fortran
-   BLAS=openblas ./build.sh
-   ```
-
-   This produces `./amica17` — a native Linux binary that runs inside WSL.
-   Pass it a parameter file the same way:
-
-   ```bash
-   ./amica17 /path/to/myparam.param
-   ```
-
-   **Note**: AMICA writes large output files. Keep the run inside WSL's
-   own filesystem (`~/work/...` not `/mnt/c/...`) for ~5–10× faster I/O.
+- **sha256:** `a32f75f26dcd4e9d89e70482ef43dbec9a9ea51c0165712a5c843908b5d6589b`
+  — pinned in `benchmark/cc_benchmark/pins.toml` (`[fortran]`); both
+  `run_fortran.py` and `scripts/parity/adapters/fortran_adapter.py` assert it
+  via `AMICA17_SHA_EXPECTED`, and submit scripts default `AMICA17_BIN` to
+  `$REPO_ROOT/fortran/amica17`.
+- **Baseline `-O2` comparison build (`fir` job `8452383`):** sha256
+  `665b577176553c4bb21c4681e135a3af89c65b1851b69f346dc401a8322c6efd`. Both `-O2`
+  and `-O3 -march=native` pass all 25/25 CPU parity gates, while
+  `-O3 -march=native` delivers 1.3×–2.9× speedup (`48.0 ms/iter` vs
+  `140.7 ms/iter` on `ds004505 sub-01` 32 PCs).
+- Dynamically linked against `fir`'s CVMFS `gentoo/2023` libraries — **runs on
+  `fir` compute nodes only**, not a laptop.
+- **Binaries are not bit-reproducible across toolchains**, so this SHA is
+  site/toolchain-specific: rebuild with `./build.sh` (or `--opt-level O2` for
+  A/B checks) and re-verify parity via `slurm/parity/parity_campaign.sbatch`.
 
 ---
 
-## File manifest
+## Running Locally (Docker or WSL2)
+
+Cluster binaries dynamically linked against `/cvmfs/soft.computecanada.ca/...`
+libraries will not run on a laptop. Build natively on Linux/macOS/WSL2 or use
+the provided multi-stage Docker image.
+
+### Path A — Docker
+
+```bash
+docker build -t amica17 .
+docker run --rm -v "$PWD:/work" -w /work amica17 amica17 myparam.param
+```
+
+The final image installs `/usr/local/bin/amica17` and copies all source files
+(including `mkl_vml.f90` and `build.sh`) into `/usr/local/share/amica/` for
+in-container recompilation if needed.
+
+### Path B — Linux / WSL2 Native Build
+
+```bash
+sudo apt-get update && sudo apt-get install -y gfortran libopenmpi-dev libopenblas-dev
+BLAS=openblas ./build.sh
+./amica17 /path/to/myparam.param
+```
+
+---
+
+## File Manifest
 
 | File | Purpose |
 |---|---|
-| `amica17_patched.f90` | The patched amica17 source (155 KB) |
+| `amica17_patched.f90` | Patched AMICA 1.7 source |
+| `amica17_header.f90` | Parameter declarations & defaults |
 | `funmod2.f90` | Helper module (`gamln`, `psifun`, `matout`) |
-| `mkl_stubs.f90` | `vdLn`/`vdExp`/`vdAbs` stubs that route to standard Fortran intrinsics, used because we always compile with `-DMKL` |
-| `build.sh` | Two-toolchain build script (FlexiBLAS or OpenBLAS) |
-| `Dockerfile` | Multi-stage Ubuntu 22.04 image; final image has `amica17` on PATH |
-| `LICENSE.upstream` | BSD-2-Clause from sccn/amica |
+| `mkl_stubs.f90`, `mkl_vml.f90` | `vdLn`/`vdExp`/`vdAbs` stubs routing to standard Fortran intrinsics under `-DMKL` |
+| `build.sh` | Build script (`-O3 -march=native` default; `--opt-level O2` option; FlexiBLAS or OpenBLAS) |
+| `Dockerfile` | Multi-stage Ubuntu 22.04 image with `amica17` and full source archive |
+| `LICENSE.upstream` | BSD-2-Clause license from `sccn/amica` |
 
-## Verifying the build
+## Verifying the Build
 
-After building, use any captured fixture to check the binary works.
-Example (from `amica-python/tests/fixtures/`):
+After building on `fir`, run the unified CPU parity suite:
 
 ```bash
-# Use synthetic_nondegenerate.param + synthetic_nondegenerate.fdt as a
-# 5-source non-degenerate test case. Pre-captured Fortran output is in
-# fortran_nondegenerate/ for direct comparison.
-
-./amica17 /path/to/synthetic_nondegenerate.param
-diff -r out/ /path/to/fortran_nondegenerate/   # numerical agreement
+sbatch --test-only slurm/parity/parity_campaign.sbatch
+sbatch slurm/parity/parity_campaign.sbatch
 ```
 
-The full sub-01 (118 ch × 1.2 M samples) parity test, including the param
-file and pre-processed `.fdt`, lives at
-`jamica-benchmark/results/post_f1_audit/`.
+See `docs/FORTRAN_VALIDATION_GUIDE.md` for full verification details.
