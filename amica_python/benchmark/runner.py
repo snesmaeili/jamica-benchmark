@@ -934,7 +934,7 @@ def compute_v3_artifacts(ica, raw):
         max_samples = min(20_000, sources.shape[1])
         rng2 = np.random.default_rng(42)
         sample_idx = np.sort(rng2.choice(sources.shape[1], max_samples, replace=False))
-        scalp_data = raw.get_data()[: sources.shape[0]]
+        scalp_data = raw.get_data()
         scalp_mean, scalp_n_pairs = _pairwise_mi_histogram(scalp_data, sample_idx)
         src_mean, src_n_pairs = _pairwise_mi_histogram(sources, sample_idx)
         remnant_pct = 100.0 * src_mean / scalp_mean if scalp_mean and np.isfinite(scalp_mean) and scalp_mean > 0 else float("nan")
@@ -943,6 +943,9 @@ def compute_v3_artifacts(ica, raw):
             "source_PMI_mean": float(src_mean),
             "remnant_PMI_percent": float(remnant_pct),
             "n_pairs": int(scalp_n_pairs),
+            "n_source_pairs": int(src_n_pairs),
+            "n_scalp_channels": int(scalp_data.shape[0]),
+            "n_components": int(sources.shape[0]),
             "n_samples_used": int(max_samples),
             "estimator": "32-bin 2D histogram on per-row z-scored channels/sources clipped to +-5 sd",
             "note": "Lower remnant_PMI_percent = better; sensitive to histogram bias at small n_samples_used.",

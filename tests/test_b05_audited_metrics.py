@@ -124,3 +124,85 @@ def test_item2_dipolarity_montage_fitted_sphere(monkeypatch):
     )
     assert rv_pct < 1.0, f"Synthetic single dipole on shifted montage gave RV={rv_pct:.3f}% (expected < 1.0%)"
 
+
+def test_item3_remnant_pmi_channel_permutation_invariant(monkeypatch):
+    """Item 3: remnant_pmi must use all scalp channels (not [:n_components]) and be invariant to channel permutation."""
+    from amica_python.benchmark import comparators, runner
+
+    rng = np.random.default_rng(12345)
+    n_ch, n_comp, n_t = 12, 6, 4000
+    # First 6 channels share a strong common driver (high pairwise MI);
+    # last 6 channels are independent (near-zero pairwise MI).
+    # Slicing [:6] vs reversing channels will give wildly different scalp PMI!
+    common = rng.standard_normal(n_t)
+    X_block1 = common[None, :] + 0.15 * rng.standard_normal((6, n_t))
+    X_block2 = rng.standard_normal((6, n_t))
+    X = np.vstack([X_block1, X_block2])
+
+    ch_names = [f"EEG{i:02d}" for i in range(n_ch)]
+    info = mne.create_info(ch_names, 250.0, "eeg")
+    raw = mne.io.RawArray(X, info, verbose="ERROR")
+
+    perm = np.arange(n_ch)[::-1]
+    info_perm = mne.create_info([ch_names[i] for i in perm], 250.0, "eeg")
+    raw_perm = mne.io.RawArray(X[perm], info_perm, verbose="ERROR")
+
+    # Build a deterministic fixed source array & lightweight mock ICA
+    S_fixed = rng.standard_normal((n_comp, n_t))
+    pca_basis = np.eye(n_ch)
+    unmix = np.eye(n_comp)
+
+    class _MockICA:
+        def __init__(self, pca_mat):
+            self.n_components_ = n_comp
+            self.n_iter_ = 10
+            self.pca_components_ = pca_mat
+            self.unmixing_matrix_ = unmix
+            self.pre_whitener_ = np.ones((n_ch, 1))
+            self.pca_mean_ = np.zeros(n_ch)
+
+        def get_sources(self, r):
+            src_info = mne.create_info([f"ICA{i:03d}" for i in range(n_comp)], 250.0, "misc")
+            return mne.io.RawArray(S_fixed, src_info, verbose="ERROR")
+
+        def get_components(self):
+            return np.eye(n_ch, n_comp)
+
+        def apply(self, r, verbose=False):
+            return r
+
+    ica_orig = _MockICA(pca_basis)
+    ica_perm = _MockICA(pca_basis[:, perm])
+
+    # 1) runner.compute_v3_artifacts
+    monkeypatch.setenv("AMICA_COMPUTE_DIPOLES", "0")
+    art_orig = runner.compute_v3_artifacts(ica_orig, raw)
+    art_perm = runner.compute_v3_artifacts(ica_perm, raw_perm)
+    pmi_orig = art_orig["pmi"]
+    pmi_perm = art_perm["pmi"]
+
+    assert pmi_orig["n_pairs"] == n_ch * (n_ch - 1) // 2, (
+        f"Expected all {n_ch * (n_ch - 1) // 2} scalp pairs, got {pmi_orig['n_pairs']}"
+    )
+    assert np.isclose(pmi_orig["scalp_PMI_mean"], pmi_perm["scalp_PMI_mean"], rtol=1e-9, atol=1e-9), (
+        f"scalp_PMI_mean changed under channel permutation: {pmi_orig['scalp_PMI_mean']} vs {pmi_perm['scalp_PMI_mean']}"
+    )
+    assert np.isclose(pmi_orig["remnant_PMI_percent"], pmi_perm["remnant_PMI_percent"], rtol=1e-9, atol=1e-9), (
+        f"remnant_PMI_percent changed under channel permutation: "
+        f"{pmi_orig['remnant_PMI_percent']} vs {pmi_perm['remnant_PMI_percent']}"
+    )
+
+    # 2) comparators.run_tolerance_sweep
+    def fake_fit_mne_ica(r, method, n_components, random_state, **kwargs):
+        return (_MockICA(pca_basis) if r is raw else _MockICA(pca_basis[:, perm])), 0.01, {"tol": 1e-4}
+
+    monkeypatch.setattr(comparators, "fit_mne_ica", fake_fit_mne_ica)
+    df_orig = comparators.run_tolerance_sweep(raw, "picard", n_components=n_comp, tols=(1e-4,), max_iter=100)
+    df_perm = comparators.run_tolerance_sweep(raw_perm, "picard", n_components=n_comp, tols=(1e-4,), max_iter=100)
+    r1 = float(df_orig.loc[0, "remnant_pmi_percent"])
+    r2 = float(df_perm.loc[0, "remnant_pmi_percent"])
+    assert np.isclose(r1, r2, rtol=1e-9, atol=1e-9), (
+        f"comparators.run_tolerance_sweep remnant_pmi_percent changed under channel permutation: {r1} vs {r2}"
+    )
+
+
