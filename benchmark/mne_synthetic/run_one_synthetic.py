@@ -197,14 +197,32 @@ def fit_comparator(raw, *, method: str, method_cfg: dict, n_components: int,
         w_change_eff = float(used_fp.get("w_change", kwargs["w_change"]))
         anneal_deg_eff = float(used_fp.get("anneal_deg", 60.0))
         n_small_angle_eff = used_fp.get("n_small_angle", 20)
-        actual_n_iter, stopping_reason, final_change, final_angle = _infomax_stop_from_log(
-            log_messages,
-            max_iter=max_iter,
-            w_change=w_change_eff,
-            anneal_deg=anneal_deg_eff,
-            n_small_angle=n_small_angle_eff,
-        )
-        library_returned = int(getattr(ica, "n_iter_", 0))
+        if log_messages:
+            actual_n_iter, stopping_reason, final_change, final_angle = _infomax_stop_from_log(
+                log_messages,
+                max_iter=max_iter,
+                w_change=w_change_eff,
+                anneal_deg=anneal_deg_eff,
+                n_small_angle=n_small_angle_eff,
+            )
+            library_returned = int(getattr(ica, "_library_returned_n_iter_", getattr(ica, "n_iter_", 0)))
+        elif hasattr(ica, "_stopping_reason_"):
+            # fit_mne_ica (PR E / R2-06) captured MNE's logger internally and
+            # attached true n_iter_, _library_returned_n_iter_, _stopping_reason_.
+            actual_n_iter = int(getattr(ica, "n_iter_", max_iter))
+            stopping_reason = str(getattr(ica, "_stopping_reason_"))
+            library_returned = int(getattr(ica, "_library_returned_n_iter_", actual_n_iter))
+            final_change = None
+            final_angle = None
+        else:
+            actual_n_iter, stopping_reason, final_change, final_angle = _infomax_stop_from_log(
+                log_messages,
+                max_iter=max_iter,
+                w_change=w_change_eff,
+                anneal_deg=anneal_deg_eff,
+                n_small_angle=n_small_angle_eff,
+            )
+            library_returned = int(getattr(ica, "n_iter_", 0))
         hit_cap = stopping_reason == "iteration cap"
         converged = (not hit_cap) and ("not recoverable" not in stopping_reason) and ("unresolved" not in stopping_reason)
         n_iter_actual = int(actual_n_iter)
