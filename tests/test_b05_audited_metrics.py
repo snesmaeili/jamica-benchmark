@@ -153,26 +153,27 @@ def test_item3_remnant_pmi_channel_permutation_invariant(monkeypatch):
     unmix = np.eye(n_comp)
 
     class _MockICA:
-        def __init__(self, pca_mat):
+        def __init__(self, pca_mat, fitted_ch_names):
             self.n_components_ = n_comp
             self.n_iter_ = 10
+            self.ch_names = list(fitted_ch_names)
             self.pca_components_ = pca_mat
             self.unmixing_matrix_ = unmix
-            self.pre_whitener_ = np.ones((n_ch, 1))
-            self.pca_mean_ = np.zeros(n_ch)
+            self.pre_whitener_ = np.ones((len(fitted_ch_names), 1))
+            self.pca_mean_ = np.zeros(len(fitted_ch_names))
 
         def get_sources(self, r):
             src_info = mne.create_info([f"ICA{i:03d}" for i in range(n_comp)], 250.0, "misc")
             return mne.io.RawArray(S_fixed, src_info, verbose="ERROR")
 
         def get_components(self):
-            return np.eye(n_ch, n_comp)
+            return np.eye(len(self.ch_names), n_comp)
 
         def apply(self, r, verbose=False):
             return r
 
-    ica_orig = _MockICA(pca_basis)
-    ica_perm = _MockICA(pca_basis[:, perm])
+    ica_orig = _MockICA(pca_basis, ch_names)
+    ica_perm = _MockICA(pca_basis[:, perm], [ch_names[i] for i in perm])
 
     # 1) runner.compute_v3_artifacts
     monkeypatch.setenv("AMICA_COMPUTE_DIPOLES", "0")
@@ -194,7 +195,11 @@ def test_item3_remnant_pmi_channel_permutation_invariant(monkeypatch):
 
     # 2) comparators.run_tolerance_sweep
     def fake_fit_mne_ica(r, method, n_components, random_state, **kwargs):
-        return (_MockICA(pca_basis) if r is raw else _MockICA(pca_basis[:, perm])), 0.01, {"tol": 1e-4}
+        return (
+            (_MockICA(pca_basis, ch_names) if r is raw else _MockICA(pca_basis[:, perm], [ch_names[i] for i in perm])),
+            0.01,
+            {"tol": 1e-4},
+        )
 
     monkeypatch.setattr(comparators, "fit_mne_ica", fake_fit_mne_ica)
     df_orig = comparators.run_tolerance_sweep(raw, "picard", n_components=n_comp, tols=(1e-4,), max_iter=100)
@@ -203,6 +208,91 @@ def test_item3_remnant_pmi_channel_permutation_invariant(monkeypatch):
     r2 = float(df_perm.loc[0, "remnant_pmi_percent"])
     assert np.isclose(r1, r2, rtol=1e-9, atol=1e-9), (
         f"comparators.run_tolerance_sweep remnant_pmi_percent changed under channel permutation: {r1} vs {r2}"
+    )
+
+
+def test_item3_remnant_pmi_excludes_bad_channels_via_ica_ch_names(monkeypatch):
+    """Item 3 follow-up: scalp PMI must use raw.get_data(picks=ica.ch_names), excluding bad channels not in ICA."""
+    from amica_python.benchmark import comparators, runner
+
+    rng = np.random.default_rng(77)
+    n_ch, n_comp, n_t = 8, 4, 4000
+    ch_names = [f"EEG{i:02d}" for i in range(n_ch)]
+    good_ch_names = ch_names[1:]  # EEG00 marked bad and excluded from ICA
+    n_good = len(good_ch_names)
+
+    common = rng.standard_normal(n_t)
+    X_clean = np.vstack([
+        rng.standard_normal((1, n_t)),  # EEG00 (bad)
+        common[None, :] + 0.3 * rng.standard_normal((n_good, n_t)),
+    ])
+    # Corrupt EEG00 to be an exact noiseless duplicate of EEG01 (maximally inflating PMI if included!)
+    X_corrupt = X_clean.copy()
+    X_corrupt[0] = X_clean[1] * 1e3
+
+    info_a = mne.create_info(ch_names, 250.0, "eeg")
+    info_a["bads"] = ["EEG00"]
+    raw_a = mne.io.RawArray(X_clean, info_a, verbose="ERROR")
+
+    info_b = mne.create_info(ch_names, 250.0, "eeg")
+    info_b["bads"] = ["EEG00"]
+    raw_b = mne.io.RawArray(X_corrupt, info_b, verbose="ERROR")
+
+    S_fixed = rng.standard_normal((n_comp, n_t))
+
+    class _MockICA:
+        n_components_ = n_comp
+        n_iter_ = 10
+        ch_names = list(good_ch_names)
+        pca_components_ = np.eye(n_good)
+        unmixing_matrix_ = np.eye(n_comp)
+        pre_whitener_ = np.ones((n_good, 1))
+        pca_mean_ = np.zeros(n_good)
+
+        def get_sources(self, r):
+            src_info = mne.create_info([f"ICA{i:03d}" for i in range(n_comp)], 250.0, "misc")
+            return mne.io.RawArray(S_fixed, src_info, verbose="ERROR")
+
+        def get_components(self):
+            return np.eye(n_good, n_comp)
+
+        def apply(self, r, verbose=False):
+            return r
+
+    ica = _MockICA()
+    monkeypatch.setenv("AMICA_COMPUTE_DIPOLES", "0")
+    art_a = runner.compute_v3_artifacts(ica, raw_a)
+    art_b = runner.compute_v3_artifacts(ica, raw_b)
+    pmi_a = art_a["pmi"]
+    pmi_b = art_b["pmi"]
+
+    expected_pairs = n_good * (n_good - 1) // 2
+    assert pmi_a["n_pairs"] == expected_pairs, (
+        f"Expected {expected_pairs} pairs from ica.ch_names (excluding bad channel), got {pmi_a['n_pairs']}"
+    )
+    assert np.isclose(pmi_a["scalp_PMI_mean"], pmi_b["scalp_PMI_mean"], rtol=1e-12, atol=1e-12), (
+        f"Corrupting excluded bad channel changed scalp_PMI_mean: {pmi_a['scalp_PMI_mean']} vs {pmi_b['scalp_PMI_mean']}"
+    )
+    assert np.isclose(pmi_a["remnant_PMI_percent"], pmi_b["remnant_PMI_percent"], rtol=1e-12, atol=1e-12), (
+        f"Corrupting excluded bad channel changed remnant_PMI_percent: "
+        f"{pmi_a['remnant_PMI_percent']} vs {pmi_b['remnant_PMI_percent']}"
+    )
+
+    monkeypatch.setattr(
+        comparators,
+        "fit_mne_ica",
+        lambda r, method, n_components, random_state, **kw: (_MockICA(), 0.01, {"tol": 1e-4}),
+    )
+    df_a = comparators.run_tolerance_sweep(raw_a, "picard", n_components=n_comp, tols=(1e-4,), max_iter=100)
+    df_b = comparators.run_tolerance_sweep(raw_b, "picard", n_components=n_comp, tols=(1e-4,), max_iter=100)
+    assert np.isclose(
+        float(df_a.loc[0, "remnant_pmi_percent"]),
+        float(df_b.loc[0, "remnant_pmi_percent"]),
+        rtol=1e-12,
+        atol=1e-12,
+    ), (
+        f"comparators.run_tolerance_sweep changed when excluded bad channel was corrupted: "
+        f"{df_a.loc[0, 'remnant_pmi_percent']} vs {df_b.loc[0, 'remnant_pmi_percent']}"
     )
 
 
