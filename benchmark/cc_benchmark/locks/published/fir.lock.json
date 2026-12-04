@@ -1,10 +1,10 @@
 {
   "venv": "fir",
   "reference": true,
-  "source": "Reference lock for the jamica benchmark on Compute Canada fir (StdEnv/2023 python/3.11 cuda/12.9, default venv /scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129). Pinned to snesmaeili/jamica:main commit fa1fe4b (single-place pin in pins.toml).",
+  "source": "Reference lock for the jamica benchmark on Compute Canada fir (StdEnv/2023 python/3.11 cuda/12.9, default venv /scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129). Pinned to snesmaeili/jamica:main commit 6d17dc7 (single-place pin in pins.toml).",
   "python": "3.11",
   "packages": {
-    "jamica": {"version": "0.3.0", "commit": "fa1fe4b46f2b223207204e2db7855163606c76b2", "source": "git"}
+    "jamica": {"version": "0.3.0", "commit": "6d17dc7e9e174128403e970293b70f7fab54a295", "source": "git"}
   },
   "stack": {
     "jax": "0.10.2",

@@ -68,10 +68,10 @@ def test_specs_version_pins_and_git_pins(capsys):
     assert ce.cmd_specs(ce.load_venv(PINS, "pamica")) == 0
     assert capsys.readouterr().out.strip() == \
         "git+https://github.com/sccn/pAMICA.git@d2edec8af67bc3a2285e43efe7ca33f04b096ada"
-    # fir jamica is a git commit pin (install = "git") -> `git+url@commit` (fa1fe4b)
+    # fir jamica is a git commit pin (install = "git") -> `git+url@commit` (6d17dc7)
     assert ce.cmd_specs(ce.load_venv(PINS, "fir")) == 0
     assert capsys.readouterr().out.strip() == \
-        "git+https://github.com/snesmaeili/jamica.git@fa1fe4b46f2b223207204e2db7855163606c76b2"
+        "git+https://github.com/snesmaeili/jamica.git@6d17dc7e9e174128403e970293b70f7fab54a295"
     # neuromechanist is a git commit pin -> `git+url@commit`
     assert ce.cmd_specs(ce.load_venv(PINS, "neuromechanist")) == 0
     assert capsys.readouterr().out.strip() == \
@@ -221,18 +221,37 @@ def test_strict_requires_a_committed_published_lock(monkeypatch, tmp_path, capsy
     venv = ce.load_venv(PINS, "fir")
     dists = [_FakeDist(
         "jamica", "0.3.0", "git+https://github.com/snesmaeili/jamica.git",
-        "fa1fe4b46f2b223207204e2db7855163606c76b2",
+        "6d17dc7e9e174128403e970293b70f7fab54a295",
     )]
     _patch_installed(monkeypatch, ce, dists)
     assert ce.cmd_verify(venv, strict=True) == 1
     assert "no committed published lock" in capsys.readouterr().err
 
 
+def test_verify_layered_venv_prefers_first_on_sys_path(monkeypatch):
+    """A .pth-layered venv shadowing an older base-venv git install must resolve
+    to the first distribution yielded by importlib.metadata.distributions()."""
+    ce = load_check_env()
+    venv = ce.load_venv(PINS, "fir")
+    dists = [
+        _FakeDist(
+            "jamica", "0.3.0", "https://github.com/snesmaeili/jamica.git",
+            "6d17dc7e9e174128403e970293b70f7fab54a295",
+        ),
+        _FakeDist(
+            "jamica", "0.3.0", "https://github.com/snesmaeili/jamica.git",
+            "0" * 40,
+        ),
+    ]
+    _patch_installed(monkeypatch, ce, dists)
+    assert ce.cmd_verify(venv) == 0
+
+
 def test_pin_prints_single_field(capsys):
     ce = load_check_env()
     fir = ce.load_venv(PINS, "fir")
     assert ce.cmd_pin(fir, "jamica", "commit") == 0
-    assert capsys.readouterr().out.strip() == "fa1fe4b46f2b223207204e2db7855163606c76b2"
+    assert capsys.readouterr().out.strip() == "6d17dc7e9e174128403e970293b70f7fab54a295"
     comp = ce.load_venv(PINS, "competitors")
     assert ce.cmd_pin(comp, "pyamica", "version") == 0
     assert capsys.readouterr().out.strip() == "0.3.0"
