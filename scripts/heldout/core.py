@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from amica_python.benchmark.metrics import entropy_histogram as _benchmark_entropy_histogram
+
 
 @dataclass(frozen=True)
 class TemporalFold:
@@ -101,24 +103,10 @@ def project_with_fitted_ica(raw, ica, indices: np.ndarray | None = None):
     return x_pca, unmixing
 
 
-def entropy_histogram(x: np.ndarray, n_bins: int, clip_sd: float = 5.0) -> float:
-    """Histogram differential entropy in bits, matching the manuscript estimator."""
+def entropy_histogram(x: np.ndarray, n_bins: int = 100, clip_sd: float | None = 5.0) -> float:
+    """Histogram differential entropy in bits, delegating to the shared benchmark estimator."""
 
-    values = np.asarray(x, dtype=float).ravel()
-    mean = float(np.nanmean(values))
-    std = float(np.nanstd(values))
-    if values.size < 2 or not np.isfinite(std) or std <= 0:
-        return float("nan")
-    low, high = mean - clip_sd * std, mean + clip_sd * std
-    values = np.clip(values, low, high)
-    counts, _ = np.histogram(values, bins=np.linspace(low, high, n_bins + 1))
-    probabilities = counts.astype(float) / float(counts.sum())
-    nonzero = probabilities > 0
-    bin_width = (high - low) / n_bins
-    return float(
-        -np.sum(probabilities[nonzero] * np.log2(probabilities[nonzero]))
-        + np.log2(bin_width)
-    )
+    return float(_benchmark_entropy_histogram(x, n_bins=n_bins, clip_sd=clip_sd))
 
 
 def complete_mir_from_fitted_ica(

@@ -20,12 +20,13 @@
 #SBATCH --mem=16G
 #SBATCH --output=%x-%j.out
 #SBATCH --error=%x-%j.err
-set -o pipefail
+set -euo pipefail
 
 cd "$SLURM_SUBMIT_DIR"          # benchmark/cc_benchmark/
 source fir_env.sh || exit 1
 REPO_ROOT="${REPO_ROOT:-$(cd "$SLURM_SUBMIT_DIR/../.." && pwd)}"
-export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}/bin/python}"
+# fir_env.sh already exports AMICA_BENCH_VENV and AMICA_PYTHON_VENV (R4-19).
+export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-$AMICA_BENCH_VENV/bin/python}"
 source assert_jamica.sh || exit 1
 
 OUT="${V030_TESTS_DIR:-/scratch/$USER/jamica_v030/tests}/job_${SLURM_JOB_ID:-manual}"

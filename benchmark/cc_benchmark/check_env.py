@@ -33,7 +33,19 @@ LOCKS_DIR = HERE / "locks"
 PUBLISHED_LOCKS_DIR = LOCKS_DIR / "published"  # committed publication reference locks
 
 # Recorded so time/memory deltas can be separated from stack-version deltas.
-STACK = ("torch", "jax", "jaxlib", "numpy", "scipy", "mne", "mne-bids")
+STACK = (
+    "torch",
+    "jax",
+    "jaxlib",
+    "numpy",
+    "scipy",
+    "mne",
+    "mne-bids",
+    "python-picard",
+    "scikit-learn",
+    "mne-icalabel",
+    "onnxruntime",
+)
 
 
 def _load_toml(path: Path) -> dict:

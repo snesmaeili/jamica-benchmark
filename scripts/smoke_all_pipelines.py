@@ -8,7 +8,7 @@ requiring external datasets or network access:
   3. Parity adapter (AmicaPythonAdapter + verifying no amica_python.solver fallback)
   4. Synthetic recovery (run_one_synthetic.py CLI with pre-populated tiny cache)
   5. Topography / Fig 2 C-D (run_figure2_topography + run_topography_trajectory)
-  6. Heldout CV (scripts/heldout/run_heldout_cv + benchmark/cc_benchmark/run_heldout_cv)
+  6. Heldout CV (scripts/heldout/run_heldout_cv.py)
   7. Multimodel paper protocol (run_synthetic_multimodel.py CLI, M=1..2, 5 iters)
   8. make_main_figures.py syntax/import, provenance, and S4 rendering check
 
