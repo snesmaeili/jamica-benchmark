@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - bench/port-to-jamica
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shell-syntax:
+    name: Shell syntax (bash -n)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate .sh and .sbatch scripts with bash -n
+        run: |
+          set -euo pipefail
+          mapfile -d '' scripts < <(
+            find . -type f \( -name '*.sh' -o -name '*.sbatch' \) \
+              -not -path './.git/*' \
+              -not -path './.venv*/*' \
+              -print0 | sort -z
+          )
+          echo "Checking ${#scripts[@]} shell/sbatch scripts..."
+          for s in "${scripts[@]}"; do
+            bash -n "$s"
+          done
+          echo "All ${#scripts[@]} scripts passed bash -n."
+
+  pytest:
+    name: Unit tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install test dependencies and pinned jamica
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          JAMICA_SPEC="$(python benchmark/cc_benchmark/check_env.py specs --venv fir)"
+          echo "Installing pinned jamica: ${JAMICA_SPEC}"
+          python -m pip install \
+            pytest \
+            numpy \
+            scipy \
+            scikit-learn \
+            mne \
+            matplotlib \
+            pandas \
+            pyyaml \
+            psutil \
+            "jax[cpu]" \
+            "${JAMICA_SPEC}"
+
+      - name: Run pytest
+        run: python -m pytest tests/ -q
