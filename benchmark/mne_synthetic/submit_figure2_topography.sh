@@ -13,14 +13,15 @@
 set -euo pipefail
 
 cd "$SLURM_SUBMIT_DIR"
+mkdir -p logs
 source fir_env_synthetic.sh
 
 export JAX_ENABLE_X64=1
 export XLA_PYTHON_CLIENT_PREALLOCATE=false
-export AMICA_FIGURE2_RESULTS_DIR="${AMICA_FIGURE2_RESULTS_DIR:-/scratch/$USER/amica_figure2_topography}"
+export AMICA_FIGURE2_RESULTS_DIR="${AMICA_FIGURE2_RESULTS_DIR:-/scratch/$USER/amica_figure2_topography_v2}"
 mkdir -p "$AMICA_FIGURE2_RESULTS_DIR"
 
 python run_figure2_topography.py \
-    --config configs/benchmark_v1.json \
+    --config "${AMICA_FIG2_CONFIG:-configs/benchmark_v2.json}" \
     --output-dir "$AMICA_FIGURE2_RESULTS_DIR"
 

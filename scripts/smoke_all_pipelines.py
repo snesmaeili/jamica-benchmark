@@ -259,6 +259,7 @@ def smoke_4_synthetic_recovery(work_dir: Path) -> dict:
         "methods": {
             "jax_cpu": {"family": "amica", "backend": "jax", "device": "cpu", "max_iter": 5},
             "numpy_cpu": {"family": "amica", "backend": "numpy", "device": "cpu", "max_iter": 5},
+            "fastica": {"family": "comparator", "method": "fastica", "max_iter": 50, "tol": 1e-4, "fun": "logcosh"},
         },
     }
     cfg_path = out_dir / "smoke_config.json"
@@ -323,11 +324,37 @@ def smoke_4_synthetic_recovery(work_dir: Path) -> dict:
     prov = doc["_run"]["provenance"]
     _assert_provenance(prov, expected_backend="cpu", context="p4_synthetic")
     assert doc["jax_cpu"]["n_iter"] == 5
-    assert np.isfinite(doc["jax_cpu"]["ground_truth"]["r_topo_median"])
+    gt_amica = doc["jax_cpu"]["ground_truth"]
+    assert np.isfinite(gt_amica["r_topo_median"])
+    assert "mir_vs_truth_error" not in gt_amica
+    assert np.isfinite(gt_amica["mir_vs_truth_kbits_s"])
+
+    # Also exercise comparator arm (FastICA) end-to-end through run_one_synthetic.py
+    _run_py(
+        [
+            sys.executable,
+            str(script),
+            "--config", str(cfg_path),
+            "--condition", "clean",
+            "--seed", "101",
+            "--method", "fastica",
+            "--max-iter", "50",
+            "--results-dir", str(out_dir),
+            "--cache-dir", str(cache_dir),
+        ],
+        label="p4_synthetic_fastica",
+    )
+    doc_fi = json.loads((out_dir / "synth_clean_seed-0101_fastica.json").read_text(encoding="utf-8"))
+    gt_fi = doc_fi["fastica"]["ground_truth"]
+    assert np.isfinite(gt_fi["r_topo_median"])
+    assert "mir_vs_truth_error" not in gt_fi
+    assert np.isfinite(gt_fi["mir_vs_truth_kbits_s"])
     return {
         "n_iter": doc["jax_cpu"]["n_iter"],
-        "r_topo_median": round(doc["jax_cpu"]["ground_truth"]["r_topo_median"], 4),
-        "amari_index": round(doc["jax_cpu"]["ground_truth"]["amari_index"], 4),
+        "r_topo_median": round(gt_amica["r_topo_median"], 4),
+        "amari_index": round(gt_amica["amari_index"], 4),
+        "mir_vs_truth_kbits_s": round(gt_amica["mir_vs_truth_kbits_s"], 4),
+        "fastica_r_topo_median": round(gt_fi["r_topo_median"], 4),
         "provenance": {k: prov[k] for k in REQUIRED_PROV_KEYS},
     }
 
@@ -356,13 +383,21 @@ def smoke_5_topography(work_dir: Path) -> dict:
     X_sens = A_true @ S_true
     _, whitener, dewhitener, x_white, _ = f2.common_whitening(X_sens, n_comp)
     w0 = f2.common_initial_weights(n_comp, seed=42)
+    w0_ref = w0.copy()
 
     a_est, w_est, cfg_rec, outcome = f2._run_amica(
         x_white, w0.copy(), whitener, dewhitener, max_iter=4
     )
+    assert np.array_equal(w0, w0_ref), "_run_amica mutated w0"
     _assert_provenance(outcome["provenance"], expected_backend="cpu", context="p5_fig2_topo")
     assert a_est.shape == (n_ch, n_comp) and w_est.shape == (n_comp, n_ch)
     assert outcome["actual_n_iter"] == 4
+
+    # Verify _run_infomax does not mutate caller's w0 in place (R2-02 / R2-26)
+    f2._run_infomax(
+        x_white, w0, whitener, dewhitener, max_iter=4, w_change=1e-7, n_small_angle=20
+    )
+    assert np.array_equal(w0, w0_ref), "_run_infomax mutated w0 in place"
 
     # Trajectory checkpoint path
     written = f2t.install_numbered_checkpoints(snap_dir)
