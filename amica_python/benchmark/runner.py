@@ -818,20 +818,10 @@ def compute_v3_artifacts(ica, raw):
     #     bits/sample metric Frank et al. use; the scale of W matters because
     #     it's encoded in the per-row entropies.
     try:
-        from scipy.special import digamma
+        from .metrics import knn_1d_entropy
 
         def entropy_knn_1d(x, k=5):
-            x = np.sort(np.asarray(x).ravel())
-            n = x.size
-            if n <= k + 1:
-                return float("nan")
-            dists = np.empty(n, dtype=float)
-            for idx in range(n):
-                lo = max(0, idx - k)
-                hi = min(n - 1, idx + k)
-                dists[idx] = max(x[idx] - x[lo], x[hi] - x[idx])
-            dists = np.maximum(dists, 1e-300)
-            return float(digamma(n) - digamma(k) + np.log(2.0) + np.mean(np.log(dists)))
+            return knn_1d_entropy(x, k=k, unit="nats")
 
         def zscore_row(row):
             row = np.asarray(row, dtype=float)

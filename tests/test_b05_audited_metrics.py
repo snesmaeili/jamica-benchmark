@@ -206,3 +206,57 @@ def test_item3_remnant_pmi_channel_permutation_invariant(monkeypatch):
     )
 
 
+def test_item4_exact_knn_1d_and_runner_entropy(monkeypatch):
+    """Item 4: Exact 1D k-th NN distance helper in metrics.py and runner.py entropy_separation_proxy."""
+    from amica_python.benchmark import metrics, runner
+
+    # 1) Runner compute_v3_artifacts on standard normal channels must estimate h ≈ 0.5*ln(2*pi*e) nats
+    rng = np.random.default_rng(7)
+    n_ch, n_t = 2, 10_000
+    X = rng.standard_normal((n_ch, n_t))
+    info = mne.create_info([f"EEG{i}" for i in range(n_ch)], 250.0, "eeg")
+    raw = mne.io.RawArray(X, info, verbose="ERROR")
+
+    class _MockICA:
+        n_components_ = n_ch
+        pca_components_ = np.eye(n_ch)
+        unmixing_matrix_ = np.eye(n_ch)
+        pre_whitener_ = np.ones((n_ch, 1))
+        pca_mean_ = np.zeros(n_ch)
+
+        def get_sources(self, r):
+            src_info = mne.create_info([f"ICA{i}" for i in range(n_ch)], 250.0, "misc")
+            return mne.io.RawArray(X.copy(), src_info, verbose="ERROR")
+
+        def get_components(self):
+            return np.eye(n_ch)
+
+        def apply(self, r, verbose=False):
+            return r
+
+    monkeypatch.setenv("AMICA_COMPUTE_DIPOLES", "0")
+    art = runner.compute_v3_artifacts(_MockICA(), raw)
+    h_per_ch_nats = art["entropy_separation_proxy"]["h_channels"] / n_ch
+    true_nats = 0.5 * np.log(2.0 * np.pi * np.e)
+    assert abs(h_per_ch_nats - true_nats) < 0.05, (
+        f"runner kNN 1D entropy on N(0,1) was {h_per_ch_nats:.4f} nats (expected {true_nats:.4f} ± 0.05)"
+    )
+
+    # 2) Shared exact 1D k-th NN helper on small array and N(0,1)
+    assert hasattr(metrics, "knn_1d_distances"), "metrics.knn_1d_distances helper missing"
+    assert hasattr(metrics, "knn_1d_entropy"), "metrics.knn_1d_entropy helper missing"
+    arr = np.arange(11, dtype=float)
+    d5 = metrics.knn_1d_distances(arr, k=5)
+    expected = np.array([
+        np.sort(np.abs(np.delete(arr, i) - arr[i]))[4]
+        for i in range(len(arr))
+    ])
+    assert np.allclose(d5, expected, atol=1e-12)
+    assert d5[5] == 3.0
+
+    x_norm = np.random.default_rng(11).standard_normal(20_000)
+    h_nats = metrics.knn_1d_entropy(x_norm, k=5, unit="nats")
+    assert abs(h_nats - true_nats) < 0.05, f"Got {h_nats:.4f} nats vs {true_nats:.4f}"
+
+
+
