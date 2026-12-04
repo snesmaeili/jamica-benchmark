@@ -345,13 +345,15 @@ def test_item6_synthetic_knn_uses_shared_exact_helper():
 
 
 def test_item9_comparator_labels_loaded_from_pins_toml(tmp_path):
-    """Item 9: Comparator version labels in make_main_figures.py must load from pins.toml with no stale 0.3.1/0.1.1 strings."""
+    """Item 9: Comparator labels must come from each result file, warn on pins.toml mismatch, and runners must record version+commit."""
     import importlib.util
+    import json
     import sys
     import tomllib
+    import types
+    import warnings
     from pathlib import Path
 
-    # Resolve repo root from this test file (or PYTHONPATH override when run against fe3f8c7)
     import amica_python
 
     repo_root = Path(amica_python.__file__).resolve().parents[1]
@@ -363,47 +365,249 @@ def test_item9_comparator_labels_loaded_from_pins_toml(tmp_path):
     for stale in ("pAMICA 0.3.1", "pAMICA\\n0.3.1", "amica-python 0.1.1", "AMICA-Python\\n0.1.1"):
         assert stale not in src, f"Stale hardcoded comparator version label {stale!r} still in {fig_py}"
 
-    # Import make_main_figures cleanly and verify dynamic resolution against pins.toml
     if str(fig_dir) not in sys.path:
         sys.path.insert(0, str(fig_dir))
     spec = importlib.util.spec_from_file_location("_make_main_figures_test", fig_py)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    assert hasattr(mod, "load_comparator_version_labels"), (
-        "make_main_figures.py must define load_comparator_version_labels(pins_path=...)"
+    assert hasattr(mod, "resolve_comparator_label"), (
+        "make_main_figures.py must define resolve_comparator_label(impl_key, record, ...)"
     )
-    labels = mod.load_comparator_version_labels(pins_path)
-    pins = tomllib.loads(pins_path.read_text(encoding="utf-8"))
-    pkg_index = {}
-    for venv in pins.get("venv", []):
-        for pkg in venv.get("packages", []):
-            pkg_index[pkg["name"]] = (pkg, venv)
 
-    pam_pkg, pam_venv = pkg_index["pamica"]
-    scott_pkg, _ = pkg_index["amica-python"]
-    pya_pkg, _ = pkg_index["pyamica"]
-
-    assert labels["pamica"]["version"] == pam_venv["tag"] == "0.4.1.dev2"
-    assert labels["pamica"]["commit_short"] == pam_pkg["commit"][:7] == "d2edec8"
-    assert labels["pamica"]["display"] == "pAMICA 0.4.1.dev2"
-    assert labels["scott_huberty"]["version"] == scott_pkg["version"] == "0.1.2"
-    assert labels["scott_huberty"]["commit_short"] == scott_pkg["commit"][:7] == "e15e158"
-    assert labels["scott_huberty"]["display"] == "Scott–Huberty amica-python 0.1.2"
-    assert labels["pyamica"]["version"] == pya_pkg["version"] == "0.3.0"
-    assert labels["pyamica"]["commit_short"] == pya_pkg["commit"][:7] == "a8a4d7e"
-
-    # Prove labels are read dynamically from pins.toml (not hardcoded)
-    custom_pins = tmp_path / "pins.toml"
-    custom_pins.write_text(
-        pins_path.read_text(encoding="utf-8")
-        .replace('tag = "0.4.1.dev2"', 'tag = "9.9.9"')
-        .replace('version = "0.1.2"', 'version = "8.8.8"'),
-        encoding="utf-8",
+    # 1) Fake result file recording pAMICA 0.3.1 while pins.toml says 0.4.1.dev2:
+    #    MUST label as "pAMICA 0.3.1" AND emit a warning naming BOTH 0.3.1 and 0.4.1.dev2.
+    fake_pamica_031 = {"implementation": "pamica_torch", "pamica_version": "0.3.1"}
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        disp, axis_lbl = mod.resolve_comparator_label("pamica_torch", fake_pamica_031, pins_path=pins_path)
+    assert disp == "pAMICA 0.3.1", f"Expected 'pAMICA 0.3.1', got {disp!r}"
+    assert "0.3.1" in axis_lbl
+    mismatch_msgs = [str(w.message) for w in caught]
+    assert any("0.3.1" in m and "0.4.1.dev2" in m for m in mismatch_msgs), (
+        f"Expected warning naming both '0.3.1' and '0.4.1.dev2', got {mismatch_msgs!r}"
     )
-    custom_labels = mod.load_comparator_version_labels(custom_pins)
-    assert custom_labels["pamica"]["display"] == "pAMICA 9.9.9"
-    assert custom_labels["scott_huberty"]["display"] == "Scott–Huberty amica-python 8.8.8"
+
+    # 2) Result file with NO recorded version -> must say "version not recorded" (never guess from pins.toml)
+    fake_no_ver = {"implementation": "pyamica_torch"}
+    with warnings.catch_warnings(record=True):
+        warnings.simplefilter("always")
+        disp_nv, axis_nv = mod.resolve_comparator_label("pyamica_torch", fake_no_ver, pins_path=pins_path)
+    assert "version not recorded" in disp_nv.lower(), f"Expected 'version not recorded' in {disp_nv!r}"
+    assert "0.3.0" not in disp_nv, f"Must not guess pins.toml version '0.3.0' when unrecorded: {disp_nv!r}"
+    assert "version not recorded" in axis_nv.lower(), f"Expected 'version not recorded' in {axis_nv!r}"
+
+    # 3) Matching version produces exact label and NO mismatch warning
+    fake_match = {"implementation": "pamica_torch", "package_version": "0.4.1.dev2"}
+    with warnings.catch_warnings(record=True) as caught_ok:
+        warnings.simplefilter("always")
+        disp_ok, _ = mod.resolve_comparator_label("pamica_torch", fake_match, pins_path=pins_path)
+    assert disp_ok == "pAMICA 0.4.1.dev2"
+    assert not [w for w in caught_ok if "differs from pins.toml" in str(w.message)]
+
+    # 4) End-to-end load_fixed_workload_runtime_audit uses result-recorded labels
+    audit_cpu = tmp_path / "cpu"
+    audit_gpu = tmp_path / "gpu"
+    audit_cpu.mkdir()
+    audit_gpu.mkdir()
+    W_eye = np.eye(64).tolist()
+    base_rec = {
+        "n_components": 64,
+        "n_samples": 785328,
+        "n_iter": 100,
+        "max_iter": 100,
+        "fit_time_s": 10.0,
+        "ll_final": -100.0,
+        "W": W_eye,
+        "device": "cpu",
+    }
+    (audit_gpu / "amica_python_jax_chunked_sub-01_seed0_result.json").write_text(
+        json.dumps({**base_rec, "implementation": "amica_python_jax_chunked", "device": "gpu", "package_version": "0.3.0"})
+    )
+    (audit_cpu / "amica_python_jax_sub-01_seed0_result.json").write_text(
+        json.dumps({**base_rec, "implementation": "amica_python_jax", "package_version": "0.3.0"})
+    )
+    (audit_cpu / "scott_huberty_torch_sub-01_seed0_result.json").write_text(
+        json.dumps({**base_rec, "implementation": "scott_huberty_torch"})  # no version -> version not recorded
+    )
+    (audit_cpu / "pyamica_torch_sub-01_seed0_result.json").write_text(
+        json.dumps({**base_rec, "implementation": "pyamica_torch", "package_version": "0.3.0"})
+    )
+    (audit_cpu / "pamica_torch_sub-01_seed0_result.json").write_text(
+        json.dumps({**base_rec, "implementation": "pamica_torch", "pamica_version": "0.3.1"})
+    )
+    (audit_cpu / "fortran_amica17_sub-01_seed0_result.json").write_text(
+        json.dumps({**base_rec, "implementation": "fortran_amica17", "package_version": "1.7"})
+    )
+    orig_cpu = mod.FIXED_WORKLOAD_CPU_ROOT
+    orig_gpu = mod.RUNTIME_GPU_ROOTS
+    try:
+        mod.FIXED_WORKLOAD_CPU_ROOT = audit_cpu
+        mod.RUNTIME_GPU_ROOTS = {100: audit_gpu}
+        with warnings.catch_warnings(record=True) as audit_warns:
+            warnings.simplefilter("always")
+            df = mod.load_fixed_workload_runtime_audit(write_output=False)
+    finally:
+        mod.FIXED_WORKLOAD_CPU_ROOT = orig_cpu
+        mod.RUNTIME_GPU_ROOTS = orig_gpu
+
+    by_impl = df.set_index("implementation")["display"].to_dict()
+    assert by_impl["pamica_torch"] == "pAMICA 0.3.1"
+    assert "version not recorded" in by_impl["scott_huberty_torch"].lower()
+    assert by_impl["pyamica_torch"] == "PyAMICA 0.3.0"
+    assert any("0.3.1" in str(w.message) and "0.4.1.dev2" in str(w.message) for w in audit_warns)
+
+
+def test_item9_comparator_runners_record_version_and_commit(tmp_path, monkeypatch):
+    """Item 9: Every comparator runner must record package version and commit (or Fortran sha256) in result JSON."""
+    import importlib.util
+    import json
+    import sys
+    import types
+    from pathlib import Path
+
+    import amica_python
+
+    repo_root = Path(amica_python.__file__).resolve().parents[1]
+    runners_dir = repo_root / "benchmark" / "comparator" / "runners"
+    if str(runners_dir) not in sys.path:
+        sys.path.insert(0, str(runners_dir))
+
+    npz_path = tmp_path / "x.npz"
+    np.savez(npz_path, X=np.random.default_rng(0).standard_normal((3, 50)))
+    cfg_json = json.dumps({"max_iter": 2, "n_mix": 3, "lrate": 0.1, "seed": 0})
+
+    def _load_runner(filename: str):
+        p = runners_dir / filename
+        spec = importlib.util.spec_from_file_location(f"_test_{p.stem}", p)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return m
+
+    import _common
+
+    # Provide deterministic package_identity when mocking packages without real git metadata
+    assert hasattr(_common, "package_identity"), "_common.py must define package_identity()"
+
+    # Fake torch module (CPU) for the 3 PyTorch runners
+    class _FakeTensor:
+        def __init__(self, arr):
+            self._arr = np.asarray(arr, dtype=np.float64)
+
+        def to(self, device):
+            return self
+
+        def cpu(self):
+            return self
+
+        def numpy(self):
+            return self._arr
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.float64 = "float64"
+    fake_torch.from_numpy = lambda a: _FakeTensor(a)
+    fake_torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setenv("TORCH_DEVICE", "cpu")
+
+    # 1) run_pyamica.py
+    fake_pyamica = types.ModuleType("pyamica")
+
+    class _FakePyAmica:
+        def __init__(self, **kw):
+            self.n_components = kw["n_components"]
+
+        def fit(self, Xt):
+            self.W_ = [_FakeTensor(np.eye(self.n_components))]
+            self.LL_ = _FakeTensor(np.array([-1.0, -0.5]))
+
+    fake_pyamica.AMICA = _FakePyAmica
+    monkeypatch.setitem(sys.modules, "pyamica", fake_pyamica)
+    out_pya = tmp_path / "pyamica.json"
+    monkeypatch.setattr(sys, "argv", ["run_pyamica.py", "--input", str(npz_path), "--output", str(out_pya), "--config", cfg_json])
+    _load_runner("run_pyamica.py").main()
+    rec_pya = json.loads(out_pya.read_text())
+    assert "package_version" in rec_pya and "package_commit" in rec_pya, f"run_pyamica missing version/commit keys: {rec_pya.keys()}"
+
+    # 2) run_scott_huberty.py
+    fake_amica = types.ModuleType("amica")
+
+    class _FakeScottAmica:
+        def __init__(self, **kw):
+            self.n_components = kw["n_components"]
+
+        def fit(self, Xt):
+            self.components_ = np.eye(self.n_components)
+            self.ll_ = np.array([-1.0, -0.5])
+            self.n_iter_ = 2
+
+    fake_amica.AMICA = _FakeScottAmica
+    monkeypatch.setitem(sys.modules, "amica", fake_amica)
+    out_scott = tmp_path / "scott.json"
+    monkeypatch.setattr(sys, "argv", ["run_scott_huberty.py", "--input", str(npz_path), "--output", str(out_scott), "--config", cfg_json])
+    _load_runner("run_scott_huberty.py").main()
+    rec_scott = json.loads(out_scott.read_text())
+    assert "package_version" in rec_scott and "package_commit" in rec_scott, f"run_scott_huberty missing version/commit keys: {rec_scott.keys()}"
+
+    # 3) run_pamica.py
+    fake_pamica = types.ModuleType("pamica")
+
+    class _FakePAmica:
+        def __init__(self, **kw):
+            pass
+
+        def fit(self, X, **kw):
+            self._c = X.shape[0]
+            self.ll_history_ = np.array([-1.0, -0.5])
+            self.final_ll_ = -0.5
+            self.stop_reason_ = "max_iter"
+            self.converged_ = True
+
+        def get_unmixing_matrix(self, model_idx=0):
+            return np.eye(self._c)
+
+    fake_pamica.AMICA = _FakePAmica
+    monkeypatch.setitem(sys.modules, "pamica", fake_pamica)
+    out_pam = tmp_path / "pamica.json"
+    monkeypatch.setattr(sys, "argv", ["run_pamica.py", "--input", str(npz_path), "--output", str(out_pam), "--config", cfg_json])
+    _load_runner("run_pamica.py").main()
+    rec_pam = json.loads(out_pam.read_text())
+    assert "pamica_version" in rec_pam and "package_version" in rec_pam and "package_commit" in rec_pam, (
+        f"run_pamica missing version/commit keys: {rec_pam.keys()}"
+    )
+
+    # 4) run_amica_python.py
+    out_jam = tmp_path / "jamica.json"
+    monkeypatch.setenv("JAMICA_NO_JAX", "1")
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setattr(sys, "argv", ["run_amica_python.py", "--input", str(npz_path), "--output", str(out_jam), "--config", cfg_json])
+    _load_runner("run_amica_python.py").main()
+    rec_jam = json.loads(out_jam.read_text())
+    assert "package_version" in rec_jam and "package_commit" in rec_jam, f"run_amica_python missing version/commit keys: {rec_jam.keys()}"
+    assert rec_jam["package_version"] is not None
+
+    # 5) run_fortran.py
+    fake_bin = tmp_path / "amica17"
+    fake_bin.write_bytes(b"fake-fortran-binary-content")
+    monkeypatch.setenv("AMICA17_BIN", str(fake_bin))
+    monkeypatch.delenv("AMICA17_SHA_EXPECTED", raising=False)
+    rf = _load_runner("run_fortran.py")
+
+    class _FakeCP:
+        returncode = 0
+        stdout = ""
+        stderr = "Maximum resident set size (kbytes): 1024\n"
+
+    monkeypatch.setattr(rf.subprocess, "run", lambda *a, **k: _FakeCP())
+    monkeypatch.setattr(rf.fio, "read_fortran_results", lambda *a, **k: {"W": np.eye(3), "LL_clean": [-1.0, -0.5]})
+    out_fort = tmp_path / "fortran.json"
+    monkeypatch.setattr(sys, "argv", ["run_fortran.py", "--input", str(npz_path), "--output", str(out_fort), "--config", cfg_json])
+    rf.main()
+    rec_fort = json.loads(out_fort.read_text())
+    assert rec_fort.get("fortran_sha256") is not None and len(rec_fort["fortran_sha256"]) == 64
+    assert rec_fort.get("package_version") == "1.7"
+    assert rec_fort.get("package_commit") == rec_fort["fortran_sha256"]
+
 
 
 def test_item8_metrics_docstring_no_false_bias_claim():

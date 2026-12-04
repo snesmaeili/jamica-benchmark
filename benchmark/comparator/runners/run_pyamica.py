@@ -22,6 +22,7 @@ from _common import (
     start_nvml_sampler,
     stop_nvml_sampler,
     nvml_used_gb,
+    package_identity,
     write_result,
 )
 
@@ -100,8 +101,11 @@ def main() -> None:
     ll = model.LL_.cpu().numpy().tolist()
 
     peak = peak_rss_gb()
+    pkg_id = package_identity("pyamica", module_name="pyamica")
     out = {
         "implementation": "pyamica_torch",
+        "package_version": pkg_id["package_version"],
+        "package_commit": pkg_id["package_commit"],
         "n_components": int(n_comp),
         "n_samples": int(n_samples),
         "max_iter": cfg["max_iter"],

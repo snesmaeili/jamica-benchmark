@@ -96,9 +96,12 @@ def main() -> None:
     # amica17 forces fix_init=1 and takes no seed argument: cfg["seed"] does NOT
     # change its initialization. Record that so seed-sweep tables don't read its
     # zero spread as robustness.
+    fortran_sha = _sha256(amica_bin)
     identity = {
         "fortran_bin": amica_bin,
-        "fortran_sha256": _sha256(amica_bin),
+        "fortran_sha256": fortran_sha,
+        "package_version": "1.7",
+        "package_commit": fortran_sha,
         "seed_respected": False,
         "init": "fix_init",
         "requested_seed": cfg.get("seed", 0),

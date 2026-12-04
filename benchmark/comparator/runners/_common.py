@@ -99,6 +99,75 @@ def _dist_vcs(name: str) -> dict:
         return {}
 
 
+def package_identity(*dist_names: str, module_name: str | None = None) -> dict[str, str | None]:
+    """Return ``{"package_version": ..., "package_commit": ...}`` safely.
+
+    Probes ``importlib.metadata`` (distribution version + PEP 610
+    ``direct_url.json`` VCS commit), optional module ``__version__``, and
+    best-effort ``git rev-parse HEAD`` on the package directory (or
+    ``AMICA_SRC`` for ``jamica``). Never raises if distribution or git
+    metadata is absent.
+    """
+    version: str | None = None
+    commit: str | None = None
+    for dist in dist_names:
+        try:
+            d = importlib_metadata.distribution(dist)
+            if version is None and d.version:
+                version = str(d.version)
+            vcs = _dist_vcs(dist)
+            if commit is None and vcs.get("commit"):
+                commit = str(vcs["commit"])
+            if version and commit:
+                break
+        except Exception:
+            continue
+
+    # Check AMICA_SRC override when measuring a jamica source checkout
+    if module_name == "jamica" and os.environ.get("AMICA_SRC"):
+        try:
+            import subprocess
+            cp = subprocess.run(
+                ["git", "-C", os.environ["AMICA_SRC"], "rev-parse", "HEAD"],
+                capture_output=True, text=True, timeout=5, check=False,
+            )
+            if cp.returncode == 0 and cp.stdout.strip():
+                commit = cp.stdout.strip()
+        except Exception:
+            pass
+
+    if module_name:
+        mod = sys.modules.get(module_name)
+        if version is None and mod is not None:
+            v = getattr(mod, "__version__", None)
+            if isinstance(v, str) and v.strip():
+                version = v.strip()
+        if commit is None:
+            mod_file = getattr(mod, "__file__", None) if mod is not None else None
+            if not mod_file:
+                try:
+                    import importlib.util
+                    spec = importlib.util.find_spec(module_name)
+                    if spec and spec.origin:
+                        mod_file = spec.origin
+                except Exception:
+                    mod_file = None
+            if mod_file:
+                try:
+                    import subprocess
+                    pkg_dir = str(Path(mod_file).resolve().parent)
+                    cp = subprocess.run(
+                        ["git", "-C", pkg_dir, "rev-parse", "HEAD"],
+                        capture_output=True, text=True, timeout=5, check=False,
+                    )
+                    if cp.returncode == 0 and cp.stdout.strip():
+                        commit = cp.stdout.strip()
+                except Exception:
+                    pass
+
+    return {"package_version": version, "package_commit": commit}
+
+
 def _apply_amica_src(packages: dict) -> None:
     """If AMICA_SRC is set, the measured `amica` is that source checkout on
     PYTHONPATH — NOT the installed wheel importlib.metadata reports. Override the
