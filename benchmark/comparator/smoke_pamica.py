@@ -89,9 +89,12 @@ def main() -> int:
     keys = result_keys()
     problems = []
     missing = [k for k in keys if k not in res]
-    # VRAM keys are legitimately None on CPU and without the NVML cross-check.
+    # VRAM keys are legitimately None on CPU/without NVML; /proc thread counts are None off Linux.
     null = [k for k in keys
-            if res.get(k) is None and k not in ("peak_vram_gb", "nvml_peak_vram_gb")]
+            if res.get(k) is None and k not in (
+                "peak_vram_gb", "nvml_peak_vram_gb", "nvml_post_init_gb",
+                "threads_observed", "threads_active_est",
+            )]
     if missing:
         problems.append(f"missing RESULT_KEYS: {missing}")
     if null:

@@ -36,9 +36,31 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _fortran_io as fio
-from _common import load_data, parse_runner_args, write_result
+from _common import (
+    load_data,
+    parse_runner_args,
+    resolve_amica_threads,
+    start_thread_observer,
+    stop_thread_observer,
+    write_result,
+)
 
 _DEFAULT_BIN = "amica17"  # portable default: set AMICA17_BIN to an absolute path, or have amica17 on PATH
+# Fixed per-thread E-step block size (selected via fir calibration over {256, 1024, 4096}:
+# 4096 achieves the fastest T=32 scaling at 13.3x vs T=1 while keeping num_blocks >= 5 on
+# ds004505 sub-01 and peak RSS < 2 GiB). Override via AMICA_FORTRAN_BLOCK or cfg["block_size"].
+DEFAULT_FORTRAN_BLOCK_SIZE = 4096
+
+# BLAS libraries called inside amica17's !$OMP PARALLEL loop must stay single-threaded
+# so OpenMP T x BLAS T nested oversubscription never occurs.
+_FORTRAN_BLAS_THREAD_VARS: tuple[str, ...] = (
+    "FLEXIBLAS_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "BLIS_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+)
 
 
 def _parse_maxrss_kb(stderr_text: str) -> float | None:
@@ -71,6 +93,54 @@ def _sha256(path: str) -> str | None:
         return None
 
 
+def _detect_flexiblas_backend() -> str | None:
+    """Return the active FlexiBLAS backend name (env ``FLEXIBLAS`` or CLI default)."""
+    env_val = os.environ.get("FLEXIBLAS", "").strip()
+    if env_val:
+        return env_val
+    flexi_cli = shutil.which("flexiblas")
+    if not flexi_cli:
+        return None
+    try:
+        cp = subprocess.run([flexi_cli, "print"], capture_output=True, text=True, timeout=5, check=False)
+        if cp.returncode == 0 and cp.stdout:
+            m = re.search(r"Active Default:\s*(.+)", cp.stdout)
+            if m:
+                return m.group(1).strip()
+    except Exception:
+        pass
+    return None
+
+
+def _resolve_block_params(n_samples: int, threads_requested: int, cfg: dict) -> tuple[int, int, int]:
+    """Compute ``(block_size, num_blocks, N1)`` and assert ``num_blocks >= 1``.
+
+    ``amica17`` computes ``num_blocks = n_samples / (num_thrds * block_size)``
+    (integer division) and skips the entire E-step when ``num_blocks == 0``, while
+    allocating ``N1 = 2 * block_size * num_thrds`` working buffers. Keeping a fixed
+    per-thread ``block_size`` across all ``T`` ensures every thread count executes
+    the full E-step with bounded memory.
+    """
+    raw_bs = os.environ.get("AMICA_FORTRAN_BLOCK")
+    if raw_bs is None or not str(raw_bs).strip():
+        raw_bs = cfg.get("block_size")
+    if raw_bs is not None and str(raw_bs).strip():
+        block_size = int(str(raw_bs).strip())
+    else:
+        block_size = min(DEFAULT_FORTRAN_BLOCK_SIZE, int(n_samples))
+    if block_size < 1:
+        raise ValueError(f"Invalid Fortran block_size={block_size!r}: expected >= 1")
+    num_blocks = int(n_samples) // (int(threads_requested) * int(block_size))
+    if num_blocks < 1:
+        raise ValueError(
+            f"Fortran amica17 requires num_blocks = n_samples // (threads * block_size) >= 1, "
+            f"got 0 (n_samples={n_samples}, threads={threads_requested}, block_size={block_size}); "
+            "otherwise amica17 skips the E-step."
+        )
+    n1_buffer = 2 * int(block_size) * int(threads_requested)
+    return block_size, num_blocks, n1_buffer
+
+
 def main() -> None:
     args, cfg = parse_runner_args()
     X = load_data(args.input)  # (n_components, n_samples)
@@ -80,6 +150,9 @@ def main() -> None:
     amica_bin = _resolve_bin(os.environ.get("AMICA17_BIN", _DEFAULT_BIN))
     mpirun = os.environ.get("MPIRUN_BIN", "mpirun")
     gnu_time = os.environ.get("GNU_TIME_BIN", "/usr/bin/time")
+    threads_requested = resolve_amica_threads()
+    block_size, num_blocks, n1_buffer = _resolve_block_params(n_samples, threads_requested, cfg)
+    flexiblas_backend = _detect_flexiblas_backend()
 
     # Effective config actually passed to amica17 (frozen literals below +
     # cfg-overridable knobs). Serialized in every row so a version-default change
@@ -91,6 +164,11 @@ def main() -> None:
         "lrate": cfg.get("lrate", 0.1), "rholrate": 0.05,
         "rho0": 1.5, "minrho": 1.0, "maxrho": 2.0, "pdftype": 0, "num_models": 1,
         "do_sphere": 1, "do_mean": 1, "doPCA": 1, "pcakeep": n_comp,
+        "max_threads": threads_requested,
+        "block_size": block_size,
+        "num_blocks": num_blocks,
+        "N1": n1_buffer,
+        "blas_threads": 1,
         "use_min_dll": 0, "use_grad_norm": 0, "fix_init": 1,
     }
     # amica17 forces fix_init=1 and takes no seed argument: cfg["seed"] does NOT
@@ -105,6 +183,11 @@ def main() -> None:
         "seed_respected": False,
         "init": "fix_init",
         "requested_seed": cfg.get("seed", 0),
+        "threads_requested": int(threads_requested),
+        "block_size": int(block_size),
+        "num_blocks": int(num_blocks),
+        "N1": int(n1_buffer),
+        "flexiblas_backend": flexiblas_backend,
         "effective_config": effective_config,
     }
 
@@ -154,9 +237,7 @@ def main() -> None:
             files=str(data_dir / "data.fdt"),
             outdir=str(out_dir) + "/",
             n_channels=n_comp, n_samples=n_samples,
-            block_size=(min(int(os.environ["AMICA_FORTRAN_BLOCK"]), int(n_samples))
-                        if os.environ.get("AMICA_FORTRAN_BLOCK")
-                        else min(int(n_samples), 100000)),
+            block_size=block_size,
             # Run amica17's standard sphere/mean/PCA path (the validated parity config). On the
             # already-projected, unit-variance input, PCA(pcakeep=n_comp) is just a rotation. NOTE:
             # do_sphere=0/doPCA=0 makes amica17 exit at init with 0 iterations.
@@ -168,16 +249,31 @@ def main() -> None:
             newt_start=50, newt_ramp=10,
             lrate=cfg.get("lrate", 0.1), rholrate=0.05,
             rho0=1.5, minrho=1.0, maxrho=2.0, pdftype=0, num_models=1,
-            max_threads=1, writestep=1, write_LLt=0, fix_init=1,
+            max_threads=threads_requested, writestep=1, write_LLt=0, fix_init=1,
             use_min_dll=0, use_grad_norm=0,   # run full max_iter (no early stop)
         )
 
         use_gnu_time = os.path.exists(gnu_time)
-        cmd = ([gnu_time, "-v"] if use_gnu_time else []) + [mpirun, "-np", "1", amica_bin, str(workdir / "amica.param")]
-        run_env = dict(os.environ, OMP_NUM_THREADS="1")  # match parity recipe (param max_threads=1)
-        t0 = time.perf_counter()
-        cp = subprocess.run(cmd, capture_output=True, text=True, env=run_env)
-        elapsed = time.perf_counter() - t0
+        # OpenMPI defaults to --bind-to core for -np 1, which pins all OpenMP threads
+        # onto a single physical core; pass --bind-to none so max_threads > 1 scales.
+        mpi_cmd = [mpirun, "--bind-to", "none", "-np", "1", amica_bin, str(workdir / "amica.param")]
+        cmd = ([gnu_time, "-v"] if use_gnu_time else []) + mpi_cmd
+        run_env = dict(os.environ)
+        run_env["AMICA_THREADS"] = str(threads_requested)
+        run_env["OMP_NUM_THREADS"] = str(threads_requested)
+        for _blas_var in _FORTRAN_BLAS_THREAD_VARS:
+            run_env[_blas_var] = "1"
+        _thr_obs = start_thread_observer(
+            include_children=True,
+            target_comm=os.path.basename(amica_bin),
+        )
+        elapsed: float | None = None
+        try:
+            t0 = time.perf_counter()
+            cp = subprocess.run(cmd, capture_output=True, text=True, env=run_env)
+            elapsed = time.perf_counter() - t0
+        finally:
+            _thr_stats = stop_thread_observer(_thr_obs, fit_wall_s=elapsed)
     except BaseException:
         _cleanup()
         raise
@@ -252,6 +348,8 @@ def main() -> None:
         "device": "cpu",
         "dtype": "float64",   # AMICA 1.7 computes in double precision (float32 .fdt input)
         "n_iter": int(len(ll)),
+        "threads_observed": _thr_stats["threads_observed"],
+        "threads_active_est": _thr_stats["threads_active_est"],
     }
     out.update(identity)  # fortran_bin, sha256, seed_respected/init, effective_config
     write_result(args.output, out)

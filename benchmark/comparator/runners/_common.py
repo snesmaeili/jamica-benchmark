@@ -30,12 +30,28 @@ from pathlib import Path
 import numpy as np
 import psutil
 
+_RUNNERS_DIR = str(Path(__file__).resolve().parent)
+if _RUNNERS_DIR not in sys.path:
+    sys.path.insert(0, _RUNNERS_DIR)
+
+from _threads import (  # noqa: E402, F401
+    BLAS_OMP_ENV_VARS,
+    ThreadObserver,
+    build_xla_cpu_flags,
+    configure_cpu_threads,
+    configure_torch_threads,
+    resolve_amica_threads,
+    start_thread_observer,
+    stop_thread_observer,
+)
+
 RESULT_KEYS = (
     "implementation", "n_components", "n_samples", "max_iter",
     "fit_time_s", "peak_rss_gb", "baseline_rss_gb", "delta_rss_gb",
     "peak_vram_gb", "nvml_peak_vram_gb", "nvml_post_init_gb",
     "ll_final", "ll_history", "W",
     "device", "dtype", "n_iter",
+    "threads_requested", "threads_observed", "threads_active_est",
     # Written automatically by write_result(); see stack_provenance().
     "provenance",
 )

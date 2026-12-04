@@ -48,29 +48,40 @@ import os
 import sys
 import time
 
-import numpy as np
-
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import (
-    baseline_rss_gb,
-    load_data,
-    parse_runner_args,
-    cgroup_peak_gb,
-    peak_rss_gb,
-    start_nvml_sampler,
-    stop_nvml_sampler,
-    nvml_used_gb,
-    package_identity,
-    write_result,
+from _threads import (
+    configure_cpu_threads,
+    configure_torch_threads,
+    start_thread_observer,
+    stop_thread_observer,
 )
 
 
 def main() -> None:
+    # Configure CPU thread env vars BEFORE importing numpy/torch so BLAS/OpenMP
+    # thread pools initialize with the requested count.
+    threads_requested = configure_cpu_threads(for_jax=False)
+
+    import numpy as np
+    from _common import (
+        baseline_rss_gb,
+        load_data,
+        parse_runner_args,
+        cgroup_peak_gb,
+        peak_rss_gb,
+        start_nvml_sampler,
+        stop_nvml_sampler,
+        nvml_used_gb,
+        package_identity,
+        write_result,
+    )
+
     args, cfg = parse_runner_args()
     X = load_data(args.input)  # (n_components, n_samples) -- pamica's own layout
     n_comp, n_samples = X.shape
 
     import torch
+    configure_torch_threads(torch, threads_requested)
     from pamica import AMICA
 
     device = os.environ.get("TORCH_DEVICE", "cpu")
@@ -96,38 +107,43 @@ def main() -> None:
     if device == "cuda" and torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
     baseline = baseline_rss_gb()
-    t0 = time.perf_counter()
-    model.fit(
-        X,
-        max_iter=cfg["max_iter"],
-        lrate=cfg.get("lrate", 0.1),
-        do_mean=False,             # orchestrator already centred
-        do_sphere=False,           # orchestrator already PCA-projected
-        do_newton=cfg.get("do_newton", True),
-        # --- passed through to the AMICATorchNG constructor ---
-        # pamica's own defaults. Do not substitute another implementation's
-        # values here: see the module docstring, it costs ~0.13 of matched row
-        # correlation and reads as pamica being inaccurate.
-        newt_start=cfg.get("newt_start", 20),
-        newt_ramp=cfg.get("newt_ramp", 10),
-        rho0=cfg.get("rho0", 1.5),
-        minrho=cfg.get("minrho", 1.0),
-        maxrho=cfg.get("maxrho", 2.0),
-        rholrate=cfg.get("rholrate", 0.05),
-        invsigmin=cfg.get("invsigmin", 1e-4),
-        invsigmax=cfg.get("invsigmax", 1000.0),
-        doscaling=cfg.get("doscaling", True),
-        seed=cfg.get("seed", 0),
-        dtype=torch.float64,
-        # Optional chunk-size override for the chunk-size study (unset -> pamica's
-        # own default). Forwarded to AMICATorchNG. See results/xperf_chunksize/.
-        **({"block_size": int(os.environ["AMICA_PAMICA_BLOCK_SIZE"])}
-           if os.environ.get("AMICA_PAMICA_BLOCK_SIZE") else {}),
-        **_es_kw,   # iteration-matched: minlrate=0.0 disables the lrate_floor stop
-    )
-    if device == "cuda" and torch.cuda.is_available():
-        torch.cuda.synchronize()
-    elapsed = time.perf_counter() - t0
+    _thr_obs = start_thread_observer()
+    elapsed: float | None = None
+    try:
+        t0 = time.perf_counter()
+        model.fit(
+            X,
+            max_iter=cfg["max_iter"],
+            lrate=cfg.get("lrate", 0.1),
+            do_mean=False,             # orchestrator already centred
+            do_sphere=False,           # orchestrator already PCA-projected
+            do_newton=cfg.get("do_newton", True),
+            # --- passed through to the AMICATorchNG constructor ---
+            # pamica's own defaults. Do not substitute another implementation's
+            # values here: see the module docstring, it costs ~0.13 of matched row
+            # correlation and reads as pamica being inaccurate.
+            newt_start=cfg.get("newt_start", 20),
+            newt_ramp=cfg.get("newt_ramp", 10),
+            rho0=cfg.get("rho0", 1.5),
+            minrho=cfg.get("minrho", 1.0),
+            maxrho=cfg.get("maxrho", 2.0),
+            rholrate=cfg.get("rholrate", 0.05),
+            invsigmin=cfg.get("invsigmin", 1e-4),
+            invsigmax=cfg.get("invsigmax", 1000.0),
+            doscaling=cfg.get("doscaling", True),
+            seed=cfg.get("seed", 0),
+            dtype=torch.float64,
+            # Optional chunk-size override for the chunk-size study (unset -> pamica's
+            # own default). Forwarded to AMICATorchNG. See results/xperf_chunksize/.
+            **({"block_size": int(os.environ["AMICA_PAMICA_BLOCK_SIZE"])}
+               if os.environ.get("AMICA_PAMICA_BLOCK_SIZE") else {}),
+            **_es_kw,   # iteration-matched: minlrate=0.0 disables the lrate_floor stop
+        )
+        if device == "cuda" and torch.cuda.is_available():
+            torch.cuda.synchronize()
+        elapsed = time.perf_counter() - t0
+    finally:
+        _thr_stats = stop_thread_observer(_thr_obs, fit_wall_s=elapsed)
 
     # Torch device peak: bytes in live tensors (max_memory_allocated = true demand, NOT the
     # cached/reserved pool). The caching allocator stays ON so this counter is tracked.
@@ -170,6 +186,9 @@ def main() -> None:
             "n_iter": int(len(ll)),
             "stop_reason": stop_reason,
             "device": device,
+            "threads_requested": int(threads_requested),
+            "threads_observed": _thr_stats["threads_observed"],
+            "threads_active_est": _thr_stats["threads_active_est"],
             "pamica_version": pamica_ver,
             "package_version": pkg_id["package_version"],
             "package_commit": pkg_id["package_commit"],
@@ -202,6 +221,9 @@ def main() -> None:
         "device": device,
         "dtype": "float64",
         "n_iter": int(len(ll)),
+        "threads_requested": int(threads_requested),
+        "threads_observed": _thr_stats["threads_observed"],
+        "threads_active_est": _thr_stats["threads_active_est"],
         # --- pamica-specific, beyond RESULT_KEYS ---
         # ll_final is the kept-best model; this is where the trajectory ended.
         # They differ only when keep_best actually restored an earlier iterate.
