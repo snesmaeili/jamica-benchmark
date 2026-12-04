@@ -14,6 +14,7 @@
 # AMICA_GATE_ON_SMOKE=0 in env.local to submit everything immediately.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
+mkdir -p logs
 
 [ -f env.local ] || { echo "ERROR: copy env.template -> env.local and edit it first."; exit 1; }
 # shellcheck disable=SC1091

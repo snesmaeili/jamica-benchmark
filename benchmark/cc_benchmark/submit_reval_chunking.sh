@@ -28,10 +28,10 @@
 #SBATCH --time=01:00:00
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16G
-#SBATCH --output=logs/amica_reval_chunk_%j.out
-#SBATCH --error=logs/amica_reval_chunk_%j.err
+#SBATCH --output=%x-%j.out
+#SBATCH --error=%x-%j.err
 
-set -eo pipefail
+set -euo pipefail
 
 REPO="${SLURM_SUBMIT_DIR:-$(pwd)}"
 OUT="/scratch/${USER}/amica_reval/chunking_${SLURM_JOB_ID:-manual}"

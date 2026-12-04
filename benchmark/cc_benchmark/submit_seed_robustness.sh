@@ -32,7 +32,10 @@ T="$SLURM_ARRAY_TASK_ID"
 SID=$(( (T - 1) / 5 + 1 ))
 SEED=$(( (T - 1) % 5 ))
 export AMICA_RESULTS_DIR="${SEED_RESULTS_DIR:-/scratch/$USER/jamica_v030/seed_robustness}/seed${SEED}"
-export AMICA_COMPUTE_DIPOLES="${AMICA_COMPUTE_DIPOLES:-1}"
+# R4-20: Seed robustness evaluates MIR SD and unmixing-row stability across seeds,
+# not dipolarity. Disabling CPU dipole fitting inside this H100 array saves ~5+ GPU-h
+# of idle GPU time (dipoles can be post-computed on CPU from saved *_ica.fif sidecars).
+export AMICA_COMPUTE_DIPOLES="${AMICA_COMPUTE_DIPOLES:-0}"
 mkdir -p "$AMICA_RESULTS_DIR"
 echo "task $T -> subject $SID, seed $SEED -> $AMICA_RESULTS_DIR"
 

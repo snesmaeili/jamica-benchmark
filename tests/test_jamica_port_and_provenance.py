@@ -335,7 +335,7 @@ def test_fir_env_uses_cuda129_and_overridable_default_venv():
     assert "module purge && module load StdEnv/2023 python/3.11" in fir_env
     assert "cuda/12.9" in fir_env
     assert "cuda/12.6" not in fir_env
-    assert "/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129" in fir_env
+    assert "/scratch/hamza97" not in fir_env
     assert "AMICA_BENCH_VENV" in fir_env
     assert "ptxas --version" in fir_env
 
