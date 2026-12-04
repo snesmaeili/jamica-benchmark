@@ -1,9 +1,12 @@
 #!/bin/bash
-# Synthetic multi-model controls (Supplementary Table S7, Figure 7 synthetic
+# Synthetic multi-model controls (Supplementary Table S7, Figure 5 synthetic
 # panels): the three-regime non-stationary fixture and its stationary control,
 # H = 1..10 at 2,000 iterations, ten seeds (array 0-9), on the released jamica.
-# Seed s writes <MM_RESULTS_DIR>/synthetic/seed<s>/synthetic_summary.json, the
-# layout make_tab_multimodel_seeds.py reads (seed0 = the main-text control).
+# Decouples data generation (--data-seed S) from AMICA initialisation
+# (--fit-seed FIT_SEED_OFFSET+S, default offset 1000).
+# Seed s writes <MM_RESULTS_DIR>/synthetic/seed<s>/synthetic_summary.json; after
+# all 10 array tasks complete, aggregate into one canonical 10-seed archive:
+#   python run_synthetic_multimodel.py --aggregate-dir "$MM_RESULTS_DIR/synthetic"
 #
 # Submit from this directory on the fir login node:
 #   sbatch submit_multimodel_synthetic.sh
@@ -26,10 +29,12 @@ REPO_ROOT="$(cd "$SLURM_SUBMIT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/benchmark/cc_benchmark/fir_env.sh"
 
 S="$SLURM_ARRAY_TASK_ID"
+FIT_SEED_OFFSET="${FIT_SEED_OFFSET:-1000}"
+FIT_SEED=$((FIT_SEED_OFFSET + S))
 OUT="${MM_RESULTS_DIR:-/scratch/$USER/jamica_v030/multimodel}/synthetic/seed${S}"
 mkdir -p "$OUT"
-echo "seed $S -> $OUT"
+echo "data_seed=$S fit_seed=$FIT_SEED -> $OUT"
 JAX_PLATFORMS=cuda python run_synthetic_multimodel.py \
     --n-components 16 --tseg 25000 --n-regimes 3 --max-h 10 --max-iter 2000 \
-    --seed "$S" --sfreq 250 --out-dir "$OUT"
-echo "=== DONE seed $S ==="
+    --data-seed "$S" --fit-seed "$FIT_SEED" --sfreq 250 --out-dir "$OUT"
+echo "=== DONE data_seed=$S fit_seed=$FIT_SEED ==="
