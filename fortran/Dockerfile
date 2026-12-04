@@ -23,7 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /src
 COPY amica17_patched.f90 amica17_header.f90 funmod2.f90 mkl_stubs.f90 mkl_vml.f90 build.sh ./
-RUN chmod +x build.sh && BLAS=openblas ./build.sh
+RUN chmod +x build.sh && BLAS=openblas OPT_FLAGS="-O3" ./build.sh
 
 FROM ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive
@@ -40,6 +40,7 @@ COPY --from=build /src/amica17_patched.f90 /usr/local/share/amica/
 COPY --from=build /src/amica17_header.f90 /usr/local/share/amica/
 COPY --from=build /src/funmod2.f90 /usr/local/share/amica/
 COPY --from=build /src/mkl_stubs.f90 /usr/local/share/amica/
+COPY --from=build /src/mkl_vml.f90 /usr/local/share/amica/
 COPY --from=build /src/build.sh /usr/local/share/amica/
 
 CMD ["amica17"]

@@ -247,7 +247,9 @@ def test_fortran_sha_from_pins(capsys):
     ce = load_check_env()
     assert ce.cmd_fortran_sha(PINS) == 0
     assert capsys.readouterr().out.strip() == \
-        "665b577176553c4bb21c4681e135a3af89c65b1851b69f346dc401a8322c6efd"
+        "a32f75f26dcd4e9d89e70482ef43dbec9a9ea51c0165712a5c843908b5d6589b"
+    doc = ce._load_toml(PINS)
+    assert "-O3 -march=native" in doc["fortran"]["build_flags"]
 
 
 def test_every_pins_venv_pkg_has_a_pin():
