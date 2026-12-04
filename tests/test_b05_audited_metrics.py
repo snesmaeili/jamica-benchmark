@@ -736,6 +736,194 @@ def test_metrics_docstring_no_false_bias_claim():
     )
 
 
+@pytest.mark.parametrize(
+    "runner_name",
+    ["run_pyamica.py", "run_pamica.py", "run_scott_huberty.py", "run_amica_python.py"],
+)
+def test_gpu_runners_sync_before_perf_counter_end(runner_name, tmp_path, monkeypatch):
+    """GPU runners must call torch.cuda.synchronize() / jax.block_until_ready() BEFORE capturing end perf_counter()."""
+    import importlib.util
+    import json
+    import sys
+    import types
+    from pathlib import Path
+
+    import amica_python
+
+    repo_root = Path(amica_python.__file__).resolve().parents[1]
+    runners_dir = repo_root / "benchmark" / "comparator" / "runners"
+    if str(runners_dir) not in sys.path:
+        sys.path.insert(0, str(runners_dir))
+
+    npz_path = tmp_path / "x.npz"
+    np.savez(npz_path, X=np.random.default_rng(0).standard_normal((3, 50)))
+    out_path = tmp_path / f"{runner_name}.json"
+    cfg_json = json.dumps({"max_iter": 2, "n_mix": 3, "lrate": 0.1, "seed": 0})
+
+    events: list[str] = []
+    perf_calls = {"n": 0}
+
+    def fake_perf_counter():
+        perf_calls["n"] += 1
+        if perf_calls["n"] == 1:
+            events.append("perf_counter_start")
+            return 100.0
+        events.append("perf_counter_end")
+        return 101.25
+
+    monkeypatch.setenv("AMICA_NVML_CROSSCHECK", "0")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [runner_name, "--input", str(npz_path), "--output", str(out_path), "--config", cfg_json],
+    )
+
+    p = runners_dir / runner_name
+    spec = importlib.util.spec_from_file_location(f"_test_sync_{p.stem}", p)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod.time, "perf_counter", fake_perf_counter)
+
+    if runner_name == "run_amica_python.py":
+        monkeypatch.setenv("JAMICA_NO_JAX", "0")
+        monkeypatch.setenv("JAX_PLATFORMS", "cuda")
+        monkeypatch.setattr(mod, "configure_and_verify_backend", lambda b, d: ("gpu", "cuda:0"))
+        monkeypatch.setattr(
+            mod,
+            "collect_jamica_provenance",
+            lambda **kw: {
+                "requested_chunk_size": None,
+                "effective_chunk_size": None,
+                "jamica_version": "0.3.0",
+                "jamica_commit": "deadbeef",
+            },
+        )
+        fake_jax = types.ModuleType("jax")
+
+        def fake_block_until_ready(x):
+            events.append("block_until_ready")
+            return x
+
+        fake_jax.block_until_ready = fake_block_until_ready
+        fake_jax.devices = lambda: []
+        monkeypatch.setitem(sys.modules, "jax", fake_jax)
+
+        fake_jamica = types.ModuleType("jamica")
+
+        class _FakeConfig:
+            def __init__(self, **kw):
+                self.kw = kw
+
+        class _FakeAmica:
+            def __init__(self, config, random_state=0):
+                self.config = config
+
+            def fit(self, X):
+                events.append("fit")
+                return types.SimpleNamespace(
+                    unmixing_matrix_white_=np.eye(X.shape[0]),
+                    log_likelihood=np.array([-1.0, -0.5]),
+                    n_iter=2,
+                )
+
+        fake_jamica.AmicaConfig = _FakeConfig
+        fake_jamica.Amica = _FakeAmica
+        monkeypatch.setitem(sys.modules, "jamica", fake_jamica)
+
+        mod.main()
+        assert events == ["perf_counter_start", "fit", "block_until_ready", "perf_counter_end"], (
+            f"{runner_name} call order was {events!r}; expected block_until_ready BEFORE perf_counter_end"
+        )
+        return
+
+    # CUDA PyTorch runners: run_pyamica.py, run_pamica.py, run_scott_huberty.py
+    class _FakeTensor:
+        def __init__(self, arr):
+            self._arr = np.asarray(arr, dtype=np.float64)
+
+        def to(self, device):
+            return self
+
+        def cpu(self):
+            return self
+
+        def numpy(self):
+            return self._arr
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.float64 = "float64"
+    fake_torch.from_numpy = lambda a: _FakeTensor(a)
+    fake_torch.cuda = types.SimpleNamespace(
+        is_available=lambda: True,
+        reset_peak_memory_stats=lambda: None,
+        synchronize=lambda: events.append("sync"),
+        max_memory_allocated=lambda: 1024**3,
+        max_memory_reserved=lambda: 2 * 1024**3,
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setenv("TORCH_DEVICE", "cuda")
+
+    if runner_name == "run_pyamica.py":
+        fake_pkg = types.ModuleType("pyamica")
+
+        class _FakeModel:
+            def __init__(self, **kw):
+                self.n_components = kw["n_components"]
+
+            def fit(self, Xt):
+                events.append("fit")
+                self.W_ = [_FakeTensor(np.eye(self.n_components))]
+                self.LL_ = _FakeTensor(np.array([-1.0, -0.5]))
+
+        fake_pkg.AMICA = _FakeModel
+        monkeypatch.setitem(sys.modules, "pyamica", fake_pkg)
+    elif runner_name == "run_pamica.py":
+        fake_pkg = types.ModuleType("pamica")
+
+        class _FakeModel:
+            def __init__(self, **kw):
+                pass
+
+            def fit(self, X, **kw):
+                events.append("fit")
+                self._c = X.shape[0]
+                self.ll_history_ = np.array([-1.0, -0.5])
+                self.final_ll_ = -0.5
+                self.stop_reason_ = "max_iter"
+                self.converged_ = True
+
+            def get_unmixing_matrix(self, model_idx=0):
+                return np.eye(self._c)
+
+        fake_pkg.AMICA = _FakeModel
+        monkeypatch.setitem(sys.modules, "pamica", fake_pkg)
+    elif runner_name == "run_scott_huberty.py":
+        fake_pkg = types.ModuleType("amica")
+
+        class _FakeModel:
+            def __init__(self, **kw):
+                self.n_components = kw["n_components"]
+
+            def fit(self, Xt):
+                events.append("fit")
+                self.components_ = np.eye(self.n_components)
+                self.ll_ = np.array([-1.0, -0.5])
+                self.n_iter_ = 2
+
+        fake_pkg.AMICA = _FakeModel
+        monkeypatch.setitem(sys.modules, "amica", fake_pkg)
+
+    mod.main()
+    assert "fit" in events and "sync" in events and "perf_counter_end" in events, f"Missing events: {events!r}"
+    fit_idx = events.index("fit")
+    sync_idx = events.index("sync")
+    end_idx = events.index("perf_counter_end")
+    assert fit_idx < sync_idx < end_idx, (
+        f"{runner_name} call order was {events!r}; expected torch.cuda.synchronize() AFTER fit and BEFORE perf_counter_end"
+    )
+
+
+
 
 
 

@@ -125,6 +125,8 @@ def main() -> None:
            if os.environ.get("AMICA_PAMICA_BLOCK_SIZE") else {}),
         **_es_kw,   # iteration-matched: minlrate=0.0 disables the lrate_floor stop
     )
+    if device == "cuda" and torch.cuda.is_available():
+        torch.cuda.synchronize()
     elapsed = time.perf_counter() - t0
 
     # Torch device peak: bytes in live tensors (max_memory_allocated = true demand, NOT the
@@ -132,7 +134,6 @@ def main() -> None:
     peak_vram_gb = None
     peak_vram_reserved_gb = None
     if device == "cuda" and torch.cuda.is_available():
-        torch.cuda.synchronize()
         peak_vram_gb = torch.cuda.max_memory_allocated() / 1024 ** 3
         peak_vram_reserved_gb = torch.cuda.max_memory_reserved() / 1024 ** 3
     nvml_peak_vram_gb = stop_nvml_sampler(_nvml)
