@@ -10,29 +10,40 @@ import os
 import sys
 import time
 
-import numpy as np
-
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import (
-    baseline_rss_gb,
-    load_data,
-    parse_runner_args,
-    cgroup_peak_gb,
-    peak_rss_gb,
-    start_nvml_sampler,
-    stop_nvml_sampler,
-    nvml_used_gb,
-    package_identity,
-    write_result,
+from _threads import (
+    configure_cpu_threads,
+    configure_torch_threads,
+    start_thread_observer,
+    stop_thread_observer,
 )
 
 
 def main() -> None:
+    # Configure CPU thread env vars BEFORE importing numpy/torch so BLAS/OpenMP
+    # thread pools initialize with the requested count.
+    threads_requested = configure_cpu_threads(for_jax=False)
+
+    import numpy as np
+    from _common import (
+        baseline_rss_gb,
+        load_data,
+        parse_runner_args,
+        cgroup_peak_gb,
+        peak_rss_gb,
+        start_nvml_sampler,
+        stop_nvml_sampler,
+        nvml_used_gb,
+        package_identity,
+        write_result,
+    )
+
     args, cfg = parse_runner_args()
     X = load_data(args.input)  # (n_components, n_samples)
     n_comp, n_samples = X.shape
 
     import torch
+    configure_torch_threads(torch, threads_requested)
     from amica import AMICA  # amica-python sklearn-style class
 
     device = os.environ.get("TORCH_DEVICE", "cpu")
@@ -99,11 +110,16 @@ def main() -> None:
     if device == "cuda" and torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
     baseline = baseline_rss_gb()
-    t0 = time.perf_counter()
-    model.fit(Xt)
-    if device == "cuda" and torch.cuda.is_available():
-        torch.cuda.synchronize()
-    elapsed = time.perf_counter() - t0
+    _thr_obs = start_thread_observer()
+    elapsed: float | None = None
+    try:
+        t0 = time.perf_counter()
+        model.fit(Xt)
+        if device == "cuda" and torch.cuda.is_available():
+            torch.cuda.synchronize()
+        elapsed = time.perf_counter() - t0
+    finally:
+        _thr_stats = stop_thread_observer(_thr_obs, fit_wall_s=elapsed)
 
     # Torch device peak: bytes in live tensors (max_memory_allocated = true demand, NOT the
     # cached/reserved pool). The caching allocator stays ON so this counter is tracked.
@@ -146,6 +162,9 @@ def main() -> None:
         "device": device,
         "dtype": str(np.asarray(W).dtype) if W is not None else "float64",
         "n_iter": n_iter,
+        "threads_requested": int(threads_requested),
+        "threads_observed": _thr_stats["threads_observed"],
+        "threads_active_est": _thr_stats["threads_active_est"],
         # scott's AMICA takes random_state, so the seed is honored per sweep.
         "seed_respected": True,
         "requested_seed": cfg.get("seed", 0),

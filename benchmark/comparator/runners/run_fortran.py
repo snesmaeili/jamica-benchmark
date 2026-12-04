@@ -36,7 +36,15 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _fortran_io as fio
-from _common import load_data, parse_runner_args, write_result
+from _common import (
+    configure_cpu_threads,
+    load_data,
+    parse_runner_args,
+    resolve_amica_threads,
+    start_thread_observer,
+    stop_thread_observer,
+    write_result,
+)
 
 _DEFAULT_BIN = "amica17"  # portable default: set AMICA17_BIN to an absolute path, or have amica17 on PATH
 
@@ -80,6 +88,7 @@ def main() -> None:
     amica_bin = _resolve_bin(os.environ.get("AMICA17_BIN", _DEFAULT_BIN))
     mpirun = os.environ.get("MPIRUN_BIN", "mpirun")
     gnu_time = os.environ.get("GNU_TIME_BIN", "/usr/bin/time")
+    threads_requested = resolve_amica_threads()
 
     # Effective config actually passed to amica17 (frozen literals below +
     # cfg-overridable knobs). Serialized in every row so a version-default change
@@ -91,6 +100,7 @@ def main() -> None:
         "lrate": cfg.get("lrate", 0.1), "rholrate": 0.05,
         "rho0": 1.5, "minrho": 1.0, "maxrho": 2.0, "pdftype": 0, "num_models": 1,
         "do_sphere": 1, "do_mean": 1, "doPCA": 1, "pcakeep": n_comp,
+        "max_threads": threads_requested,
         "use_min_dll": 0, "use_grad_norm": 0, "fix_init": 1,
     }
     # amica17 forces fix_init=1 and takes no seed argument: cfg["seed"] does NOT
@@ -105,6 +115,7 @@ def main() -> None:
         "seed_respected": False,
         "init": "fix_init",
         "requested_seed": cfg.get("seed", 0),
+        "threads_requested": int(threads_requested),
         "effective_config": effective_config,
     }
 
@@ -168,16 +179,25 @@ def main() -> None:
             newt_start=50, newt_ramp=10,
             lrate=cfg.get("lrate", 0.1), rholrate=0.05,
             rho0=1.5, minrho=1.0, maxrho=2.0, pdftype=0, num_models=1,
-            max_threads=1, writestep=1, write_LLt=0, fix_init=1,
+            max_threads=threads_requested, writestep=1, write_LLt=0, fix_init=1,
             use_min_dll=0, use_grad_norm=0,   # run full max_iter (no early stop)
         )
 
         use_gnu_time = os.path.exists(gnu_time)
         cmd = ([gnu_time, "-v"] if use_gnu_time else []) + [mpirun, "-np", "1", amica_bin, str(workdir / "amica.param")]
-        run_env = dict(os.environ, OMP_NUM_THREADS="1")  # match parity recipe (param max_threads=1)
-        t0 = time.perf_counter()
-        cp = subprocess.run(cmd, capture_output=True, text=True, env=run_env)
-        elapsed = time.perf_counter() - t0
+        run_env = dict(os.environ)
+        configure_cpu_threads(threads_requested, for_jax=False, env=run_env)
+        _thr_obs = start_thread_observer(
+            include_children=True,
+            target_comm=os.path.basename(amica_bin),
+        )
+        elapsed: float | None = None
+        try:
+            t0 = time.perf_counter()
+            cp = subprocess.run(cmd, capture_output=True, text=True, env=run_env)
+            elapsed = time.perf_counter() - t0
+        finally:
+            _thr_stats = stop_thread_observer(_thr_obs, fit_wall_s=elapsed)
     except BaseException:
         _cleanup()
         raise
@@ -252,6 +272,8 @@ def main() -> None:
         "device": "cpu",
         "dtype": "float64",   # AMICA 1.7 computes in double precision (float32 .fdt input)
         "n_iter": int(len(ll)),
+        "threads_observed": _thr_stats["threads_observed"],
+        "threads_active_est": _thr_stats["threads_active_est"],
     }
     out.update(identity)  # fortran_bin, sha256, seed_respected/init, effective_config
     write_result(args.output, out)

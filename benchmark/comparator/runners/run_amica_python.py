@@ -11,26 +11,16 @@ import sys
 import time
 from pathlib import Path
 
-import numpy as np
-
 _HERE = Path(__file__).resolve().parent
 _REPO_ROOT = _HERE.parents[2]
 for _p in (str(_HERE), str(_REPO_ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from _common import (
-    baseline_rss_gb,
-    load_data,
-    parse_runner_args,
-    cgroup_peak_gb,
-    peak_rss_gb,
-    start_nvml_sampler,
-    stop_nvml_sampler,
-    nvml_used_gb,
-    package_identity,
-    stack_provenance,
-    write_result,
+from _threads import (
+    configure_cpu_threads,
+    start_thread_observer,
+    stop_thread_observer,
 )
 from amica_python.benchmark.provenance import (
     collect_jamica_provenance,
@@ -39,11 +29,34 @@ from amica_python.benchmark.provenance import (
 
 
 def main() -> None:
+    no_jax = os.environ.get("JAMICA_NO_JAX", "0") == "1"
+    _plat = os.environ.get("JAX_PLATFORMS", "cpu").strip().lower()
+    req_backend = "numpy" if no_jax else "jax"
+    req_device = "gpu" if (not no_jax and _plat in ("cuda", "gpu", "rocm")) else "cpu"
+
+    # Configure CPU thread env vars (including XLA_FLAGS on CPU JAX) BEFORE
+    # importing numpy/jax so C++/BLAS/XLA runtimes read the requested count.
+    threads_requested = configure_cpu_threads(for_jax=(not no_jax and req_device == "cpu"))
+
+    import numpy as np
+    from _common import (
+        baseline_rss_gb,
+        load_data,
+        parse_runner_args,
+        cgroup_peak_gb,
+        peak_rss_gb,
+        start_nvml_sampler,
+        stop_nvml_sampler,
+        nvml_used_gb,
+        package_identity,
+        stack_provenance,
+        write_result,
+    )
+
     args, cfg = parse_runner_args()
     X = load_data(args.input)  # (n_components, n_samples)
     n_comp, n_samples = X.shape
 
-    no_jax = os.environ.get("JAMICA_NO_JAX", "0") == "1"
     # chunk_size from env: "auto" (VRAM/RAM-aware) or an integer; unset -> None (full-batch).
     _chunk_env = os.environ.get("AMICA_CHUNK_SIZE", "").strip()
     if _chunk_env.lower() == "auto":
@@ -59,10 +72,7 @@ def main() -> None:
     else:
         impl = "amica_python_jax"
 
-    # Determine requested backend/device and fail loudly if jamica disagrees.
-    _plat = os.environ.get("JAX_PLATFORMS", "cpu").strip().lower()
-    req_backend = "numpy" if no_jax else "jax"
-    req_device = "gpu" if (not no_jax and _plat in ("cuda", "gpu", "rocm")) else "cpu"
+    # Fail loudly if jamica disagrees with requested backend/device.
     actual_backend, runtime_device = configure_and_verify_backend(req_backend, req_device)
     device = "gpu" if actual_backend == "gpu" else "cpu"
 
@@ -102,16 +112,21 @@ def main() -> None:
 
     _nvml = start_nvml_sampler(_use_nvml)
     baseline = baseline_rss_gb()
-    t0 = time.perf_counter()
-    result = model.fit(X)
-    # Block on the fit's async device work BEFORE stopping the timer and reading peak VRAM.
-    if not no_jax and device == "gpu":
-        try:
-            import jax
-            jax.block_until_ready((result.unmixing_matrix_white_, result.log_likelihood))
-        except Exception:
-            pass
-    elapsed = time.perf_counter() - t0
+    _thr_obs = start_thread_observer()
+    elapsed: float | None = None
+    try:
+        t0 = time.perf_counter()
+        result = model.fit(X)
+        # Block on the fit's async device work BEFORE stopping the timer and reading peak VRAM.
+        if not no_jax and device == "gpu":
+            try:
+                import jax
+                jax.block_until_ready((result.unmixing_matrix_white_, result.log_likelihood))
+            except Exception:
+                pass
+        elapsed = time.perf_counter() - t0
+    finally:
+        _thr_stats = stop_thread_observer(_thr_obs, fit_wall_s=elapsed)
 
     # GPU device peak: XLA's high-water of live-buffer bytes (peak_bytes_in_use), prealloc disabled.
     # Do NOT fall back to bytes_in_use (an INSTANTANEOUS live count) -- storing that under a "peak"
@@ -197,6 +212,9 @@ def main() -> None:
         "effective_chunk_size": jamica_prov["effective_chunk_size"],
         "dtype": dtype,
         "n_iter": int(result.n_iter),
+        "threads_requested": int(threads_requested),
+        "threads_observed": _thr_stats["threads_observed"],
+        "threads_active_est": _thr_stats["threads_active_est"],
         # jamica takes random_state, so the seed is honored per sweep.
         "seed_respected": True,
         "requested_seed": cfg.get("seed", 0),
