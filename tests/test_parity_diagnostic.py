@@ -1,7 +1,10 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
 
 from scripts.parity.diagnose_manifest_cell import (
+    parse_args,
     parse_checkpoints,
     state_snapshot,
     trajectory_metrics,
@@ -47,3 +50,17 @@ def test_state_snapshot_serializes_the_compared_parameter_families():
     snapshot = state_snapshot(result)
     assert set(snapshot) == {"W", "alpha", "mu", "beta", "rho", "c"}
     assert snapshot["rho"] == [[1.0, 1.0]]
+
+
+def test_diagnose_cli_leaves_task_index_none_for_slurm_fallback():
+    args = parse_args(
+        [
+            "--manifest",
+            "manifests/parity_cells.csv",
+            "--fortran-binary",
+            "fortran/amica17",
+            "--output",
+            "out.json",
+        ]
+    )
+    assert args.task_index is None
