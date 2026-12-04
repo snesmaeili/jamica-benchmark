@@ -311,14 +311,14 @@ def test_fir_published_lock_covers_all_11_stack_packages_and_catches_onnxruntime
         "python-picard": "0.8.2",
         "scikit-learn": "1.8.0+computecanada",
         "mne-icalabel": "0.10.0",
-        "onnxruntime": "1.20.1",
+        "onnxruntime": "1.23.2+computecanada",
     }
     monkeypatch.setattr(ce, "_stack_versions", lambda: dict(base_stack))
     assert ce.cmd_verify(fir, strict=True) == 0
     capsys.readouterr()
 
-    # Drift in one of the 5 newly locked packages (onnxruntime 1.23.2 vs 1.20.1) -> FATAL
-    drifted = dict(base_stack, onnxruntime="1.23.2+computecanada")
+    # Drift in one of the 5 newly locked packages (onnxruntime 1.22.1 vs 1.23.2) -> FATAL
+    drifted = dict(base_stack, onnxruntime="1.22.1+computecanada")
     monkeypatch.setattr(ce, "_stack_versions", lambda: drifted)
     assert ce.cmd_verify(fir, strict=True) == 1
-    assert "stack drift onnxruntime 1.23.2+computecanada != published 1.20.1" in capsys.readouterr().err
+    assert "stack drift onnxruntime 1.22.1+computecanada != published 1.23.2" in capsys.readouterr().err
