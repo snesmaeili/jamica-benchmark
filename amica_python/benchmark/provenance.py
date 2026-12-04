@@ -81,25 +81,27 @@ def detect_jamica_commit(jamica_file: str | Path | None = None) -> tuple[str, st
 
     Resolution order:
     1. ``JAMICA_COMMIT`` environment variable (if non-empty).
-    2. Git HEAD of the ``jamica`` package directory (when imported from a checkout).
-    3. Git HEAD of ``AMICA_SRC`` (if set).
-    4. PEP 610 ``direct_url.json`` VCS commit on the installed ``jamica`` dist.
+    2. Git HEAD of the ``jamica`` package directory ONLY when imported from an
+       editable/source checkout (not inside ``site-packages``/``dist-packages``,
+       where ``git rev-parse`` would otherwise walk up into an enclosing repo
+       such as ``jamica-benchmark`` if the venv lives under the repo root).
+    3. PEP 610 ``direct_url.json`` VCS commit on the installed ``jamica`` dist.
+    4. Git HEAD of ``AMICA_SRC`` (if set).
     5. ``("unknown", "unknown")``.
     """
     env_commit = os.environ.get("JAMICA_COMMIT", "").strip()
     if env_commit:
         return env_commit, "env"
 
+    in_site_packages = False
     if jamica_file is not None:
+        parts = set(Path(jamica_file).resolve().parts)
+        in_site_packages = bool(parts & {"site-packages", "dist-packages"})
+
+    if jamica_file is not None and not in_site_packages:
         sha = _git_head(jamica_file)
         if sha:
             return sha, "git"
-
-    src = os.environ.get("AMICA_SRC", "").strip()
-    if src:
-        sha = _git_head(src)
-        if sha:
-            return sha, "amica_src"
 
     try:
         raw = importlib.metadata.distribution("jamica").read_text("direct_url.json")
@@ -108,8 +110,19 @@ def detect_jamica_commit(jamica_file: str | Path | None = None) -> tuple[str, st
             sha = (info.get("vcs_info") or {}).get("commit_id")
             if sha:
                 return str(sha), "direct_url"
+            dir_url = info.get("url", "")
+            if dir_url.startswith("file://") and (info.get("dir_info") or {}).get("editable"):
+                sha = _git_head(dir_url[7:])
+                if sha:
+                    return sha, "editable_git"
     except Exception:
         pass
+
+    src = os.environ.get("AMICA_SRC", "").strip()
+    if src:
+        sha = _git_head(src)
+        if sha:
+            return sha, "amica_src"
 
     return "unknown", "unknown"
 
@@ -190,7 +203,10 @@ def detect_ptxas_version() -> str | None:
         return None
     lines = [ln.strip() for ln in (cp.stdout or cp.stderr or "").splitlines() if ln.strip()]
     for ln in lines:
-        if "release" in ln.lower() or "v" in ln.lower():
+        if "release" in ln.lower():
+            return ln
+    for ln in lines:
+        if "build" in ln.lower():
             return ln
     return lines[-1] if lines else None
 

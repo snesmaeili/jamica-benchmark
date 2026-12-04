@@ -413,3 +413,26 @@ def test_gpu_scripts_use_explicit_h100_or_mig_gres_comment_and_xla_flags():
             if "XLA_FLAGS" not in text or "EBROOTCUDA" not in text:
                 bad.append(f"{rel}: missing XLA_FLAGS with EBROOTCUDA")
     assert bad == [], "GPU Slurm policy violations:\n" + "\n".join(bad)
+
+
+def test_detect_jamica_commit_ignores_enclosing_repo_for_site_packages(monkeypatch):
+    from amica_python.benchmark import provenance as prov
+
+    monkeypatch.delenv("JAMICA_COMMIT", raising=False)
+    monkeypatch.delenv("AMICA_SRC", raising=False)
+
+    fake_file = REPO / ".venv_fake" / "lib" / "python3.11" / "site-packages" / "jamica" / "__init__.py"
+
+    class _FakeDist:
+        def read_text(self, name):
+            if name == "direct_url.json":
+                return json.dumps({
+                    "url": "https://github.com/snesmaeili/jamica.git",
+                    "vcs_info": {"vcs": "git", "commit_id": "fa1fe4b46f2b223207204e2db7855163606c76b2"},
+                })
+            return None
+
+    monkeypatch.setattr(prov.importlib.metadata, "distribution", lambda name: _FakeDist())
+    sha, src = prov.detect_jamica_commit(fake_file)
+    assert sha == "fa1fe4b46f2b223207204e2db7855163606c76b2"
+    assert src == "direct_url"
