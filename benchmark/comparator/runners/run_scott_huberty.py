@@ -22,6 +22,7 @@ from _common import (
     start_nvml_sampler,
     stop_nvml_sampler,
     nvml_used_gb,
+    package_identity,
     write_result,
 )
 
@@ -100,6 +101,8 @@ def main() -> None:
     baseline = baseline_rss_gb()
     t0 = time.perf_counter()
     model.fit(Xt)
+    if device == "cuda" and torch.cuda.is_available():
+        torch.cuda.synchronize()
     elapsed = time.perf_counter() - t0
 
     # Torch device peak: bytes in live tensors (max_memory_allocated = true demand, NOT the
@@ -107,7 +110,6 @@ def main() -> None:
     peak_vram_gb = None
     peak_vram_reserved_gb = None
     if device == "cuda" and torch.cuda.is_available():
-        torch.cuda.synchronize()
         peak_vram_gb = torch.cuda.max_memory_allocated() / 1024 ** 3
         peak_vram_reserved_gb = torch.cuda.max_memory_reserved() / 1024 ** 3
     nvml_peak_vram_gb = stop_nvml_sampler(_nvml)
@@ -120,8 +122,11 @@ def main() -> None:
     n_iter = int(model.n_iter_)
 
     peak = peak_rss_gb()
+    pkg_id = package_identity("amica-python", "amica", module_name="amica")
     out = {
         "implementation": impl_name,
+        "package_version": pkg_id["package_version"],
+        "package_commit": pkg_id["package_commit"],
         "n_components": int(n_comp),
         "n_samples": int(n_samples),
         "max_iter": cfg["max_iter"],

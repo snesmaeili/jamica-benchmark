@@ -28,6 +28,7 @@ from _common import (
     start_nvml_sampler,
     stop_nvml_sampler,
     nvml_used_gb,
+    package_identity,
     stack_provenance,
     write_result,
 )
@@ -103,15 +104,14 @@ def main() -> None:
     baseline = baseline_rss_gb()
     t0 = time.perf_counter()
     result = model.fit(X)
-    elapsed = time.perf_counter() - t0
-
-    # Block on the fit's async device work before reading the memory high-water mark.
+    # Block on the fit's async device work BEFORE stopping the timer and reading peak VRAM.
     if not no_jax and device == "gpu":
         try:
             import jax
             jax.block_until_ready((result.unmixing_matrix_white_, result.log_likelihood))
         except Exception:
             pass
+    elapsed = time.perf_counter() - t0
 
     # GPU device peak: XLA's high-water of live-buffer bytes (peak_bytes_in_use), prealloc disabled.
     # Do NOT fall back to bytes_in_use (an INSTANTANEOUS live count) -- storing that under a "peak"
@@ -165,8 +165,13 @@ def main() -> None:
         expected_device=req_device,
     )
     provenance = {**stack_provenance(), **jamica_prov}
+    pkg_id = package_identity("jamica", module_name="jamica")
+    pkg_ver = jamica_prov.get("jamica_version") or pkg_id["package_version"]
+    pkg_commit = jamica_prov.get("jamica_commit") or pkg_id["package_commit"]
     out = {
         "implementation": impl,
+        "package_version": pkg_ver,
+        "package_commit": pkg_commit,
         "n_components": int(n_comp),
         "n_samples": int(n_samples),
         "max_iter": cfg["max_iter"],

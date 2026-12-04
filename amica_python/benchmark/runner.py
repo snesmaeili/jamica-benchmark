@@ -818,20 +818,10 @@ def compute_v3_artifacts(ica, raw):
     #     bits/sample metric Frank et al. use; the scale of W matters because
     #     it's encoded in the per-row entropies.
     try:
-        from scipy.special import digamma
+        from .metrics import knn_1d_entropy
 
         def entropy_knn_1d(x, k=5):
-            x = np.sort(np.asarray(x).ravel())
-            n = x.size
-            if n <= k + 1:
-                return float("nan")
-            dists = np.empty(n, dtype=float)
-            for idx in range(n):
-                lo = max(0, idx - k)
-                hi = min(n - 1, idx + k)
-                dists[idx] = max(x[idx] - x[lo], x[hi] - x[idx])
-            dists = np.maximum(dists, 1e-300)
-            return float(digamma(n) - digamma(k) + np.log(2.0) + np.mean(np.log(dists)))
+            return knn_1d_entropy(x, k=k, unit="nats")
 
         def zscore_row(row):
             row = np.asarray(row, dtype=float)
@@ -934,7 +924,8 @@ def compute_v3_artifacts(ica, raw):
         max_samples = min(20_000, sources.shape[1])
         rng2 = np.random.default_rng(42)
         sample_idx = np.sort(rng2.choice(sources.shape[1], max_samples, replace=False))
-        scalp_data = raw.get_data()[: sources.shape[0]]
+        ica_picks = getattr(ica, "ch_names", None)
+        scalp_data = raw.get_data(picks=ica_picks) if ica_picks else raw.get_data()
         scalp_mean, scalp_n_pairs = _pairwise_mi_histogram(scalp_data, sample_idx)
         src_mean, src_n_pairs = _pairwise_mi_histogram(sources, sample_idx)
         remnant_pct = 100.0 * src_mean / scalp_mean if scalp_mean and np.isfinite(scalp_mean) and scalp_mean > 0 else float("nan")
@@ -943,6 +934,9 @@ def compute_v3_artifacts(ica, raw):
             "source_PMI_mean": float(src_mean),
             "remnant_PMI_percent": float(remnant_pct),
             "n_pairs": int(scalp_n_pairs),
+            "n_source_pairs": int(src_n_pairs),
+            "n_scalp_channels": int(scalp_data.shape[0]),
+            "n_components": int(sources.shape[0]),
             "n_samples_used": int(max_samples),
             "estimator": "32-bin 2D histogram on per-row z-scored channels/sources clipped to +-5 sd",
             "note": "Lower remnant_PMI_percent = better; sensitive to histogram bias at small n_samples_used.",
@@ -977,7 +971,7 @@ def compute_v3_artifacts(ica, raw):
                 "dipole_x": _json_safe_array(rv_df["dipole_x"].tolist()),
                 "dipole_y": _json_safe_array(rv_df["dipole_y"].tolist()),
                 "dipole_z": _json_safe_array(rv_df["dipole_z"].tolist()),
-                "method": "mne.fit_dipole with Frank 2022 4-shell sphere (r=71/72/79/85 mm, σ=0.33/0.0042/1/0.33)",
+                "method": "mne.fit_dipole with Frank 2022 4-shell sphere (r0=auto, head_radius=auto, rel_r=71/72/79/85, σ=0.33/1.0/0.0042/0.33)",
                 **summarize_near_dipolar(rv_df, thresholds=(5.0, 10.0)),
             }
         except Exception as exc:

@@ -5,8 +5,7 @@ Convert to kbits/sec via `bits_per_sample * sfreq / 1000`.
 
 Design choices, codified for the benchmark:
   * Histogram-based 1D differential entropy estimator (`entropy_histogram`)
-    with optional per-row z-scoring + clip. Bias is reported alongside the
-    point estimate so callers can sanity-check the n_samples / n_bins ratio.
+    with optional per-row z-scoring + clip.
   * Pairwise MI = sum of marginal entropies - joint entropy, computed from
     a 2D histogram. PMI matrix has 0 on diagonal by definition.
   * Complete MIR follows Frank 2022 eq. (5):
@@ -101,6 +100,78 @@ def entropy_histogram(x: np.ndarray, n_bins: int = 100, clip_sd: float | None = 
     nz = p > 0
     h_disc = -float(np.sum(p[nz] * np.log(p[nz]))) / log2  # in bits
     return h_disc + np.log2(bin_width)
+
+
+def knn_1d_distances(x: np.ndarray, k: int = 5) -> np.ndarray:
+    """Exact two-sided 1D k-th nearest-neighbor distances on a sorted sample.
+
+    For a 1D sample ``x`` of length ``n > k``, returns ``dists`` of shape
+    ``(n,)`` where ``dists[i]`` is the exact ``k``-th smallest value of
+    ``|x_sorted[j] - x_sorted[i]|`` over all ``j != i``.
+
+    Because ``x_sorted`` is ordered, the ``k`` nearest neighbors of ``i``
+    always form a contiguous window of ``a`` points to the left and ``k - a``
+    points to the right (``0 <= a <= k``, ``i - a >= 0``, ``i + k - a < n``),
+    so ``d_k(i) = min_a max(x[i] - x[i - a], x[i + k - a] - x[i])`` is exact
+    in O(n * k) vectorized time.
+    """
+    x_sorted = np.sort(np.asarray(x, dtype=np.float64).ravel())
+    n = x_sorted.size
+    k = int(k)
+    if k < 1:
+        raise ValueError(f"k must be >= 1, got {k}")
+    if n <= k:
+        raise ValueError(f"Need n > k samples for {k}-NN distances; got n={n}")
+
+    dists = np.full(n, np.inf, dtype=np.float64)
+    for a in range(k + 1):
+        b = k - a
+        lo = a
+        hi = n - b
+        if lo >= hi:
+            continue
+        left = x_sorted[lo:hi] - x_sorted[lo - a : hi - a]
+        right = x_sorted[lo + b : hi + b] - x_sorted[lo:hi]
+        dists[lo:hi] = np.minimum(dists[lo:hi], np.maximum(left, right))
+    return dists
+
+
+def knn_1d_entropy(
+    x: np.ndarray,
+    k: int = 5,
+    *,
+    unit: str = "nats",
+    eps: float = 1e-300,
+) -> float:
+    """1D Kozachenko-Leonenko k-NN differential entropy using exact two-sided distances.
+
+    Parameters
+    ----------
+    x : 1-D array_like
+        Samples of the random variable.
+    k : int, default 5
+        Nearest-neighbor order (must be >= 1).
+    unit : {'nats', 'bits'}, default 'nats'
+        Entropy unit (natural log for 'nats', base-2 log for 'bits').
+    eps : float, default 1e-300
+        Lower floor on distances to guard against duplicate samples.
+    """
+    from scipy.special import digamma
+
+    if unit not in ("nats", "bits"):
+        raise ValueError(f"unit must be 'nats' or 'bits', got {unit!r}")
+    x_arr = np.asarray(x, dtype=np.float64).ravel()
+    n = x_arr.size
+    k = int(k)
+    if k < 1:
+        raise ValueError(f"k must be >= 1, got {k}")
+    if n <= k:
+        return float("nan")
+    dists = np.maximum(knn_1d_distances(x_arr, k=k), float(eps))
+    h_nats = float(digamma(n) - digamma(k) + np.log(2.0) + np.mean(np.log(dists)))
+    if unit == "bits":
+        return float(h_nats / np.log(2.0))
+    return h_nats
 
 
 def pairwise_mi_matrix(

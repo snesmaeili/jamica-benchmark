@@ -60,6 +60,7 @@ from _common import (
     start_nvml_sampler,
     stop_nvml_sampler,
     nvml_used_gb,
+    package_identity,
     write_result,
 )
 
@@ -124,6 +125,8 @@ def main() -> None:
            if os.environ.get("AMICA_PAMICA_BLOCK_SIZE") else {}),
         **_es_kw,   # iteration-matched: minlrate=0.0 disables the lrate_floor stop
     )
+    if device == "cuda" and torch.cuda.is_available():
+        torch.cuda.synchronize()
     elapsed = time.perf_counter() - t0
 
     # Torch device peak: bytes in live tensors (max_memory_allocated = true demand, NOT the
@@ -131,7 +134,6 @@ def main() -> None:
     peak_vram_gb = None
     peak_vram_reserved_gb = None
     if device == "cuda" and torch.cuda.is_available():
-        torch.cuda.synchronize()
         peak_vram_gb = torch.cuda.max_memory_allocated() / 1024 ** 3
         peak_vram_reserved_gb = torch.cuda.max_memory_reserved() / 1024 ** 3
     nvml_peak_vram_gb = stop_nvml_sampler(_nvml)
@@ -154,6 +156,8 @@ def main() -> None:
     # an unmixing matrix for it (its issue #50). Report that as a result rather
     # than dying with a traceback, so one bad subject does not take down an
     # array job and the reason survives into the aggregate.
+    pkg_id = package_identity("pamica", module_name="pamica")
+    pamica_ver = pkg_id["package_version"] or _pamica_version()
     if not usable:
         write_result(args.output, {
             "implementation": "pamica_torch",
@@ -166,7 +170,9 @@ def main() -> None:
             "n_iter": int(len(ll)),
             "stop_reason": stop_reason,
             "device": device,
-            "pamica_version": _pamica_version(),
+            "pamica_version": pamica_ver,
+            "package_version": pkg_id["package_version"],
+            "package_commit": pkg_id["package_commit"],
         })
         return
 
@@ -175,6 +181,8 @@ def main() -> None:
     peak = peak_rss_gb()
     out = {
         "implementation": "pamica_torch",
+        "package_version": pkg_id["package_version"],
+        "package_commit": pkg_id["package_commit"],
         "n_components": int(n_comp),
         "n_samples": int(n_samples),
         "max_iter": cfg["max_iter"],
@@ -200,7 +208,7 @@ def main() -> None:
         "ll_last_iterate": ll[-1] if ll else None,
         "stop_reason": stop_reason,
         "converged_before_cap": converged_before_cap,
-        "pamica_version": _pamica_version(),
+        "pamica_version": pamica_ver,
         # pamica DOES take the seed and re-seeds per sweep.
         "seed_respected": True,
         "requested_seed": cfg.get("seed", 0),

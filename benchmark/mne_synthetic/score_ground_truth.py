@@ -20,9 +20,17 @@ writes.
 """
 from __future__ import annotations
 
+from pathlib import Path
+import sys
+
 import numpy as np
 from scipy.optimize import linear_sum_assignment
-from scipy.special import digamma
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from amica_python.benchmark.metrics import knn_1d_distances, knn_1d_entropy  # noqa: E402
 
 
 def _zero_mean(arr, axis):
@@ -214,23 +222,31 @@ def amari_index(W_hat, A_true):
         max(n_rows, n_cols))
 
 
-def mir_kbits_per_sec(X_input, X_sources, sfreq, *, max_samples=20_000,
+def mir_kbits_per_sec(X_input, X_sources, sfreq, *, W=None, max_samples=20_000,
                      k_neighbors=5, random_state=0):
-    """Mutual Information Reduction (Kozachenko-Leonenko kNN entropy).
+    """Complete Mutual Information Reduction (Kozachenko-Leonenko kNN entropy).
 
-    Matches the definition used by
-    ``mne-amica-snapshot/validation/run_validation.py::compute_mir``,
-    converted to kbits/s so it lines up with the existing real-data
-    benchmark column ``mir_kbits_s``.
+    Computes Frank 2022 eq. (5) in matched coordinates::
+
+        MIR = sum_i h(x_i) - sum_i h(y_i) + log2|det W|
+
+    When ``X_input`` has more channels than ``X_sources`` (e.g. 59 sensors vs
+    32 retained components), ``X_input`` and ``W`` are projected onto the
+    orthonormal ``n_comp``-dimensional PCA subspace of ``X_input`` so that the
+    subspace unmixing matrix ``W_sub = W @ U`` is square, channel-permutation
+    invariant, and scale-invariant without arbitrary ``[:n_comp]`` slicing.
 
     Parameters
     ----------
     X_input : ndarray (n_channels, n_samples)
-        Pre-ICA signal (sensor space, same preprocessing as fit).
+        Pre-ICA signal in sensor or retained subspace coordinates.
     X_sources : ndarray (n_components, n_samples)
-        Post-ICA sources.
+        Post-ICA sources ``Y = W @ X_input`` in matched coordinates.
     sfreq : float
         Sampling rate of both signals (Hz).
+    W : ndarray (n_components, n_channels)
+        Linear unmixing matrix mapping ``X_input`` to ``X_sources``. Required
+        for complete MIR (provides the ``log2|det W|`` Jacobian term).
     max_samples : int
         Cap on samples used for the kNN entropy (memory / runtime).
     k_neighbors : int
@@ -241,50 +257,89 @@ def mir_kbits_per_sec(X_input, X_sources, sfreq, *, max_samples=20_000,
     Returns
     -------
     dict
-        bits_per_sample, kbits_per_sec, n_used_components.
+        bits_per_sample, kbits_per_sec, h_input_bits, h_sources_bits,
+        log2_abs_det_W, n_used_components, n_used_samples, subspace_mode.
     """
+    if W is None:
+        raise ValueError(
+            "W is required to compute complete MIR with the log2|det W| term."
+        )
     X_input = np.asarray(X_input, dtype=np.float64)
     X_sources = np.asarray(X_sources, dtype=np.float64)
-    n_ch = min(X_input.shape[0], X_sources.shape[0])
-    n_samples = min(X_input.shape[1], X_sources.shape[1])
+    W = np.asarray(W, dtype=np.float64)
+    if X_input.ndim != 2 or X_sources.ndim != 2 or W.ndim != 2:
+        raise ValueError("X_input, X_sources, and W must be 2-D arrays.")
+    n_in, n_t_in = X_input.shape
+    n_comp, n_t_src = X_sources.shape
+    if W.shape != (n_comp, n_in):
+        raise ValueError(
+            f"W shape {W.shape} does not match (n_components={n_comp}, n_channels={n_in})."
+        )
+    if n_in < n_comp:
+        raise ValueError(
+            f"Need n_channels ({n_in}) >= n_components ({n_comp}) for subspace MIR."
+        )
+    n_samples = min(n_t_in, n_t_src)
+
+    if n_in == n_comp:
+        X_proj = X_input[:, :n_samples]
+        W_sub = W
+        subspace_mode = False
+    else:
+        # Project onto the orthonormal top-n_comp PCA subspace of X_input
+        # (invariant to channel permutation and avoids arbitrary [:n_comp] slicing).
+        X_slice = X_input[:, :n_samples]
+        X_c = X_slice - X_slice.mean(axis=1, keepdims=True)
+        cov = (X_c @ X_c.T) / max(n_samples - 1, 1)
+        _, evecs = np.linalg.eigh(cov)
+        U = evecs[:, -n_comp:][:, ::-1]  # (n_in, n_comp), U.T @ U = I
+        X_proj = U.T @ X_slice
+        norm_x = float(np.linalg.norm(X_slice))
+        if norm_x > 0.0:
+            proj_resid = float(np.linalg.norm(X_slice - U @ X_proj) / norm_x)
+            if proj_resid > 1e-8:
+                raise ValueError(
+                    f"Input X_input does not lie in the {n_comp}-D retained subspace "
+                    f"(||X - U U^T X|| / ||X|| = {proj_resid:.3e} > 1e-8); "
+                    "subspace log2|det W| MIR formula is invalid for out-of-subspace data."
+                )
+        W_sub = W @ U  # (n_comp, n_comp)
+        subspace_mode = True
+
+    sign, logabsdet = np.linalg.slogdet(W_sub)
+    if sign == 0:
+        raise ValueError("Subspace unmixing matrix W is singular (det = 0).")
+    log2_abs_det_W = float(logabsdet / np.log(2.0))
+
     if n_samples > max_samples:
         rng = np.random.default_rng(random_state)
         idx = rng.choice(n_samples, max_samples, replace=False)
         idx.sort()
-        Xi = X_input[:n_ch, idx]
-        Xs = X_sources[:n_ch, idx]
+        Xi = X_proj[:, idx]
+        Xs = X_sources[:, idx]
         n_used = max_samples
     else:
-        Xi = X_input[:n_ch, :n_samples]
-        Xs = X_sources[:n_ch, :n_samples]
+        Xi = X_proj
+        Xs = X_sources[:, :n_samples]
         n_used = n_samples
 
-    def entropy_knn(x):
-        x = np.sort(x.ravel())
-        n = len(x)
-        # vectorised k-th nearest-neighbour distance on the sorted line
-        # for each i, the kth-nearest neighbour distance is min(
-        #     |x[i+k] - x[i]|, |x[i] - x[i-k]| ) when both exist.
-        d_fwd = np.full(n, np.inf)
-        d_bwd = np.full(n, np.inf)
-        if n > k_neighbors:
-            d_fwd[:n - k_neighbors] = np.abs(x[k_neighbors:] - x[:n - k_neighbors])
-            d_bwd[k_neighbors:] = np.abs(x[k_neighbors:] - x[:n - k_neighbors])
-        dists = np.minimum(d_fwd, d_bwd)
-        dists = np.maximum(dists, 1e-300)
-        # KL estimator in nats
-        return digamma(n) - digamma(k_neighbors) + np.log(2) + np.mean(np.log(dists))
-
-    h_input = sum(entropy_knn(Xi[i]) for i in range(n_ch))
-    h_sources = sum(entropy_knn(Xs[i]) for i in range(n_ch))
-    mir_nats_per_sample = h_input - h_sources
-    bits_per_sample = mir_nats_per_sample / np.log(2)
+    h_input_bits = float(
+        sum(knn_1d_entropy(Xi[i], k=k_neighbors, unit="bits") for i in range(n_comp))
+    )
+    h_sources_bits = float(
+        sum(knn_1d_entropy(Xs[i], k=k_neighbors, unit="bits") for i in range(n_comp))
+    )
+    bits_per_sample = h_input_bits - h_sources_bits + log2_abs_det_W
     kbits_per_sec = (bits_per_sample * float(sfreq)) / 1000.0
     return {
         "bits_per_sample": float(bits_per_sample),
         "kbits_per_sec": float(kbits_per_sec),
-        "n_used_components": int(n_ch),
+        "h_input_bits": float(h_input_bits),
+        "h_sources_bits": float(h_sources_bits),
+        "log2_abs_det_W": float(log2_abs_det_W),
+        "n_used_components": int(n_comp),
         "n_used_samples": int(n_used),
+        "subspace_mode": bool(subspace_mode),
     }
 
 
@@ -303,11 +358,15 @@ def score_one_fit(A_true, A_hat, S_true, S_hat, W_hat, sfreq):
         S_true, S_hat, topo["col_idx_in_hat"], topo["signs"])
     amari = amari_index(W_hat, A_true)
     try:
-        mir = mir_kbits_per_sec(A_true @ S_true, S_hat[topo["col_idx_in_hat"]],
-                                sfreq)
+        X_clean = np.asarray(A_true, dtype=np.float64) @ np.asarray(S_true, dtype=np.float64)
+        W_matched = np.asarray(W_hat, dtype=np.float64)[topo["col_idx_in_hat"]]
+        Y_matched = W_matched @ X_clean
+        mir = mir_kbits_per_sec(X_clean, Y_matched, sfreq, W=W_matched)
         mir_block = {
             "mir_vs_truth_bits_per_sample": mir["bits_per_sample"],
             "mir_vs_truth_kbits_s": mir["kbits_per_sec"],
+            "mir_vs_truth_log2_abs_det_W": mir["log2_abs_det_W"],
+            "mir_vs_truth_subspace_mode": mir["subspace_mode"],
         }
     except Exception as exc:
         mir_block = {"mir_vs_truth_error": str(exc)}

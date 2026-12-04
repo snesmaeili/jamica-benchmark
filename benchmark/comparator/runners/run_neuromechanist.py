@@ -13,7 +13,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _common import baseline_rss_gb, cgroup_peak_gb, load_data, parse_runner_args, peak_rss_gb, write_result
+from _common import baseline_rss_gb, cgroup_peak_gb, load_data, package_identity, parse_runner_args, peak_rss_gb, write_result
 
 
 def main() -> None:
@@ -52,8 +52,11 @@ def main() -> None:
     ll = list(np.asarray(model.ll, dtype=float).flatten())
 
     peak = peak_rss_gb()
+    pkg_id = package_identity("pyAMICA", "pyamica", module_name="pyAMICA")
     out = {
         "implementation": "neuromechanist_numpy",
+        "package_version": pkg_id["package_version"],
+        "package_commit": pkg_id["package_commit"],
         "n_components": int(n_comp),
         "n_samples": int(n_samples),
         "max_iter": cfg["max_iter"],

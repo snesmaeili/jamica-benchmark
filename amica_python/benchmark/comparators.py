@@ -376,7 +376,8 @@ def run_tolerance_sweep(
         except Exception:
             mir_kbits = float("nan")
         try:
-            scalp = raw.get_data()[:n_components]
+            ica_picks = getattr(ica, "ch_names", None)
+            scalp = raw.get_data(picks=ica_picks) if ica_picks else raw.get_data()
             sources = ica.get_sources(raw).get_data()
             pmi = remnant_pmi(scalp, sources, max_samples=10_000)
             remnant_pct = pmi["remnant_pmi_percent"]

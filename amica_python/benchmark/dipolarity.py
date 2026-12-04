@@ -5,8 +5,9 @@ map, fit a single equivalent dipole with `mne.fit_dipole` against a spherical
 4-shell BEM head model and report ``residual_variance_percent = 100 - GOF``.
 
 This is the **true** dipolarity (not ICLabel-proxy). Frank 2022 uses
-radii 71/72/79/85 mm and conductances 0.33/0.0042/1/0.33 S/m for the
-4-shell sphere; those are the defaults below.
+radii 71/72/79/85 mm and conductances 0.33/1.0/0.0042/0.33 S/m
+(brain/CSF/skull/scalp, inside-out) for the 4-shell sphere; those are
+the defaults below.
 
 Usage (Python)::
 
@@ -26,12 +27,12 @@ from dataclasses import dataclass
 import numpy as np
 
 
-# Frank 2022 spherical 4-shell BEM parameters
+# Frank 2022 spherical 4-shell BEM parameters (montage-fitted centre & radius)
 SPHERE_FRANK_2022 = dict(
-    r0=(0.0, 0.0, 0.0),
-    head_radius=0.085,                  # outer scalp radius in metres (85 mm)
+    r0="auto",
+    head_radius="auto",
     relative_radii=(71/85, 72/85, 79/85, 1.0),
-    sigmas=(0.33, 0.0042, 1.0, 0.33),   # brain / skull / CSF / scalp (S/m)
+    sigmas=(0.33, 1.0, 0.0042, 0.33),   # brain / CSF / skull / scalp (S/m)
 )
 
 
@@ -47,12 +48,18 @@ class ICDipoleFit:
     error: str | None = None
 
 
-def _make_sphere_bem():
-    """Build the Frank 2022 spherical 4-shell BEM."""
+def _make_sphere_bem(info=None):
+    """Build the Frank 2022 spherical 4-shell BEM fitted to the sensor montage."""
     import mne
+    if info is None:
+        raise ValueError(
+            "info with sensor positions/digitization points is required for "
+            "montage-fitted sphere model (r0='auto', head_radius='auto')."
+        )
     return mne.bem.make_sphere_model(
         r0=SPHERE_FRANK_2022["r0"],
         head_radius=SPHERE_FRANK_2022["head_radius"],
+        info=info,
         relative_radii=SPHERE_FRANK_2022["relative_radii"],
         sigmas=SPHERE_FRANK_2022["sigmas"],
         verbose="ERROR",
@@ -146,8 +153,6 @@ def fit_ic_dipoles(
         raise ValueError("info must be provided (mne.Info with EEG channels + montage)")
     if sfreq is None:
         sfreq = float(info["sfreq"]) if info.get("sfreq") else 250.0
-    if bem is None:
-        bem = _make_sphere_bem()
     # mne.fit_dipole rejects an evoked if ANY of its EEG channels lacks a 3-D
     # position. Restrict every fit to the subset of channels that DO have a
     # known location.
@@ -158,6 +163,8 @@ def fit_ic_dipoles(
             "Call `raw.set_montage('standard_1005')` (or similar) before "
             "passing `raw.info` to fit_ic_dipoles."
         )
+    if bem is None:
+        bem = _make_sphere_bem(info=info)
     info_subset_idx = [info["ch_names"].index(c) for c in picks_with_loc]
     if cov is None:
         n_keep = len(picks_with_loc)

@@ -99,6 +99,154 @@ def _dist_vcs(name: str) -> dict:
         return {}
 
 
+def _is_installed_package_path(mod_file: str | Path) -> bool:
+    """Return True if raw or resolved ``mod_file`` lies inside site-packages or dist-packages."""
+    raw_p = Path(mod_file)
+    try:
+        res_p = raw_p.resolve()
+    except Exception:
+        res_p = raw_p
+    for p in (raw_p, res_p):
+        if any(part in ("site-packages", "dist-packages") for part in p.parts):
+            return True
+    return False
+
+
+def _git_checkout_commit(mod_file: str | Path) -> tuple[str | None, bool | None]:
+    """Return ``(commit_sha, is_dirty)`` only when ``mod_file`` lives inside a git checkout.
+
+    Never runs git walk-up for paths under ``site-packages`` or
+    ``dist-packages``. Otherwise verifies ``rev-parse --show-toplevel``
+    contains the resolved module file, and reports ``is_dirty`` from
+    ``git -C <toplevel> status --porcelain``.
+    """
+    import subprocess
+
+    if _is_installed_package_path(mod_file):
+        return None, None
+    try:
+        resolved_mod = Path(mod_file).resolve()
+        pkg_dir = resolved_mod.parent
+        cp_top = subprocess.run(
+            ["git", "-C", str(pkg_dir), "rev-parse", "--show-toplevel"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        if cp_top.returncode != 0 or not cp_top.stdout.strip():
+            return None, None
+        toplevel = Path(cp_top.stdout.strip()).resolve()
+        if not resolved_mod.is_relative_to(toplevel):
+            return None, None
+        cp_head = subprocess.run(
+            ["git", "-C", str(toplevel), "rev-parse", "HEAD"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        if cp_head.returncode != 0 or not cp_head.stdout.strip():
+            return None, None
+        commit = cp_head.stdout.strip()
+        cp_status = subprocess.run(
+            ["git", "-C", str(toplevel), "status", "--porcelain"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        dirty = bool(cp_status.stdout.strip()) if cp_status.returncode == 0 else None
+        return commit, dirty
+    except Exception:
+        return None, None
+
+
+def package_identity(*dist_names: str, module_name: str | None = None) -> dict[str, object]:
+    """Return package version/commit provenance safely.
+
+    Always returns ``{"package_version": str | None, "package_commit": str | None,
+    "package_commit_dirty": bool | None}``. When ``AMICA_SRC`` is set for
+    ``jamica`` but ``jamica.__file__`` does not resolve inside ``AMICA_SRC``,
+    ``AMICA_SRC`` is ignored and ``"amica_src_ignored_reason"`` explains why.
+
+    Probes ``importlib.metadata`` (distribution version + PEP 610
+    ``direct_url.json`` VCS commit), optional module ``__version__``, and
+    git checkout state ONLY when the module file is outside ``site-packages``/
+    ``dist-packages`` and contained within ``git rev-parse --show-toplevel``.
+    Never raises if distribution or git metadata is absent.
+    """
+    version: str | None = None
+    commit: str | None = None
+    dirty: bool | None = None
+    amica_src_ignored_reason: str | None = None
+
+    for dist in dist_names:
+        try:
+            d = importlib_metadata.distribution(dist)
+            if version is None and d.version:
+                version = str(d.version)
+            vcs = _dist_vcs(dist)
+            if commit is None and vcs.get("commit"):
+                commit = str(vcs["commit"])
+            if version and commit:
+                break
+        except Exception:
+            continue
+
+    mod = sys.modules.get(module_name) if module_name else None
+    if version is None and mod is not None:
+        v = getattr(mod, "__version__", None)
+        if isinstance(v, str) and v.strip():
+            version = v.strip()
+
+    mod_file: str | None = None
+    if module_name:
+        mod_file = getattr(mod, "__file__", None) if mod is not None else None
+        if not mod_file:
+            try:
+                import importlib.util
+                spec = importlib.util.find_spec(module_name)
+                if spec and spec.origin:
+                    mod_file = spec.origin
+            except Exception:
+                mod_file = None
+
+    # Use AMICA_SRC ONLY if jamica.__file__ actually resolves inside Path(AMICA_SRC).resolve().
+    if module_name == "jamica" and os.environ.get("AMICA_SRC"):
+        amica_src_raw = os.environ["AMICA_SRC"]
+        try:
+            amica_src_dir = Path(amica_src_raw).resolve()
+        except Exception:
+            amica_src_dir = Path(amica_src_raw)
+        if not mod_file:
+            amica_src_ignored_reason = (
+                f"jamica.__file__ is unavailable; cannot verify containment inside AMICA_SRC ({amica_src_dir})"
+            )
+        else:
+            try:
+                resolved_mod = Path(mod_file).resolve()
+                in_amica_src = resolved_mod.is_relative_to(amica_src_dir)
+            except Exception:
+                resolved_mod = Path(mod_file)
+                in_amica_src = False
+            if in_amica_src:
+                git_commit, git_dirty = _git_checkout_commit(mod_file)
+                if git_commit is not None:
+                    commit = git_commit
+                    dirty = git_dirty
+            else:
+                amica_src_ignored_reason = (
+                    f"jamica.__file__ ({resolved_mod}) does not resolve inside AMICA_SRC ({amica_src_dir})"
+                )
+
+    if commit is None and mod_file:
+        git_commit, git_dirty = _git_checkout_commit(mod_file)
+        if git_commit is not None:
+            commit = git_commit
+            dirty = git_dirty
+
+    out: dict[str, object] = {
+        "package_version": version,
+        "package_commit": commit,
+        "package_commit_dirty": dirty,
+    }
+    if amica_src_ignored_reason is not None:
+        out["amica_src_ignored_reason"] = amica_src_ignored_reason
+    return out
+
+
 def _apply_amica_src(packages: dict) -> None:
     """If AMICA_SRC is set, the measured `amica` is that source checkout on
     PYTHONPATH — NOT the installed wheel importlib.metadata reports. Override the
