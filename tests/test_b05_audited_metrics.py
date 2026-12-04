@@ -923,6 +923,97 @@ def test_gpu_runners_sync_before_perf_counter_end(runner_name, tmp_path, monkeyp
     )
 
 
+def test_package_identity_guards(tmp_path, monkeypatch):
+    """package_identity() must skip site-packages git walk-up, check toplevel containment & dirty state, and guard AMICA_SRC."""
+    import subprocess
+    import sys
+    import types
+    from pathlib import Path
+
+    import amica_python
+
+    repo_root = Path(amica_python.__file__).resolve().parents[1]
+    runners_dir = repo_root / "benchmark" / "comparator" / "runners"
+    if str(runners_dir) not in sys.path:
+        sys.path.insert(0, str(runners_dir))
+    import _common
+
+    def _init_git_repo(repo_dir: Path, rel_file: str, content: str = "x = 1\n") -> str:
+        repo_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "-C", str(repo_dir), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(repo_dir), "config", "user.email", "test@example.com"], check=True)
+        subprocess.run(["git", "-C", str(repo_dir), "config", "user.name", "Test User"], check=True)
+        target = repo_dir / rel_file
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo_dir), "add", rel_file], check=True)
+        subprocess.run(["git", "-C", str(repo_dir), "commit", "-q", "-m", "init"], check=True)
+        return subprocess.run(
+            ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+
+    # (a) Fake package inside <tmp_git_repo>/.venv/lib/python3.11/site-packages/fakepkg/__init__.py
+    #     Must NOT pick up <tmp_git_repo>'s HEAD!
+    host_repo = tmp_path / "host_repo"
+    host_sha = _init_git_repo(host_repo, "README.md", "host repo\n")
+    site_pkg_init = host_repo / ".venv" / "lib" / "python3.11" / "site-packages" / "fakepkg_b05" / "__init__.py"
+    site_pkg_init.parent.mkdir(parents=True, exist_ok=True)
+    site_pkg_init.write_text("__version__ = '0.0.9'\n", encoding="utf-8")
+    fake_site_mod = types.ModuleType("fakepkg_b05")
+    fake_site_mod.__file__ = str(site_pkg_init)
+    fake_site_mod.__version__ = "0.0.9"
+    monkeypatch.setitem(sys.modules, "fakepkg_b05", fake_site_mod)
+
+    id_site = _common.package_identity("fakepkg_b05_nonexistent_dist", module_name="fakepkg_b05")
+    assert id_site["package_version"] == "0.0.9"
+    assert id_site["package_commit"] is None, (
+        f"site-packages module leaked host repo HEAD {host_sha!r}: got {id_site!r}"
+    )
+
+    # (b) Editable source checkout in its own git repo: clean -> dirty=False, modified -> dirty=True
+    edit_repo = tmp_path / "editable_pkg_repo"
+    edit_sha = _init_git_repo(edit_repo, "editpkg_b05/__init__.py", "__version__ = '1.2.3'\n")
+    edit_init = edit_repo / "editpkg_b05" / "__init__.py"
+    fake_edit_mod = types.ModuleType("editpkg_b05")
+    fake_edit_mod.__file__ = str(edit_init)
+    fake_edit_mod.__version__ = "1.2.3"
+    monkeypatch.setitem(sys.modules, "editpkg_b05", fake_edit_mod)
+
+    id_clean = _common.package_identity("editpkg_b05_nonexistent_dist", module_name="editpkg_b05")
+    assert id_clean["package_commit"] == edit_sha, f"Expected editable repo SHA {edit_sha!r}, got {id_clean!r}"
+    assert id_clean.get("package_commit_dirty") is False, f"Expected package_commit_dirty=False, got {id_clean!r}"
+
+    # Dirty the editable repo
+    edit_init.write_text("__version__ = '1.2.3'\n# dirty edit\n", encoding="utf-8")
+    id_dirty = _common.package_identity("editpkg_b05_nonexistent_dist", module_name="editpkg_b05")
+    assert id_dirty["package_commit"] == edit_sha
+    assert id_dirty.get("package_commit_dirty") is True, f"Expected package_commit_dirty=True, got {id_dirty!r}"
+
+    # (c) AMICA_SRC pointing to a DIFFERENT repo than where jamica.__file__ resolves ->
+    #     AMICA_SRC must NOT be used, and ignore reason must be recorded.
+    other_amica_src = tmp_path / "other_amica_src"
+    other_sha = _init_git_repo(other_amica_src, "jamica/__init__.py", "__version__ = '9.9.9'\n")
+    real_jamica_site = host_repo / ".venv" / "lib" / "python3.11" / "site-packages" / "jamica" / "__init__.py"
+    real_jamica_site.parent.mkdir(parents=True, exist_ok=True)
+    real_jamica_site.write_text("__version__ = '0.3.0'\n", encoding="utf-8")
+    fake_jamica_mod = types.ModuleType("jamica")
+    fake_jamica_mod.__file__ = str(real_jamica_site)
+    fake_jamica_mod.__version__ = "0.3.0"
+    monkeypatch.setitem(sys.modules, "jamica", fake_jamica_mod)
+    monkeypatch.setenv("AMICA_SRC", str(other_amica_src))
+
+    id_mismatch = _common.package_identity("jamica_nonexistent_dist", module_name="jamica")
+    assert id_mismatch["package_commit"] != other_sha, (
+        f"AMICA_SRC commit {other_sha!r} was erroneously used even though jamica.__file__ resolved outside AMICA_SRC: {id_mismatch!r}"
+    )
+    assert id_mismatch["package_commit"] is None
+    assert id_mismatch.get("amica_src_ignored_reason"), (
+        f"Expected amica_src_ignored_reason when AMICA_SRC does not contain jamica.__file__, got {id_mismatch!r}"
+    )
+
+
+
 
 
 
