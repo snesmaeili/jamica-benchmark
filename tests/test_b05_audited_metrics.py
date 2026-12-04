@@ -620,6 +620,7 @@ def test_item9_comparator_runners_record_version_and_commit(tmp_path, monkeypatc
             return self._arr
 
     fake_torch = types.ModuleType("torch")
+    fake_torch.Tensor = _FakeTensor
     fake_torch.float64 = "float64"
     fake_torch.from_numpy = lambda a: _FakeTensor(a)
     fake_torch.cuda = types.SimpleNamespace(is_available=lambda: False)
@@ -851,6 +852,7 @@ def test_gpu_runners_sync_before_perf_counter_end(runner_name, tmp_path, monkeyp
             return self._arr
 
     fake_torch = types.ModuleType("torch")
+    fake_torch.Tensor = _FakeTensor
     fake_torch.float64 = "float64"
     fake_torch.from_numpy = lambda a: _FakeTensor(a)
     fake_torch.cuda = types.SimpleNamespace(
