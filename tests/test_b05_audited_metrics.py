@@ -344,6 +344,69 @@ def test_item6_synthetic_knn_uses_shared_exact_helper():
     assert sgt.knn_1d_distances(np.arange(11, dtype=float), k=5)[5] == 3.0
 
 
+def test_item9_comparator_labels_loaded_from_pins_toml(tmp_path):
+    """Item 9: Comparator version labels in make_main_figures.py must load from pins.toml with no stale 0.3.1/0.1.1 strings."""
+    import importlib.util
+    import sys
+    import tomllib
+    from pathlib import Path
+
+    # Resolve repo root from this test file (or PYTHONPATH override when run against fe3f8c7)
+    import amica_python
+
+    repo_root = Path(amica_python.__file__).resolve().parents[1]
+    fig_dir = repo_root / "scripts" / "paper" / "figures"
+    fig_py = fig_dir / "make_main_figures.py"
+    pins_path = repo_root / "benchmark" / "cc_benchmark" / "pins.toml"
+
+    src = fig_py.read_text(encoding="utf-8")
+    for stale in ("pAMICA 0.3.1", "pAMICA\\n0.3.1", "amica-python 0.1.1", "AMICA-Python\\n0.1.1"):
+        assert stale not in src, f"Stale hardcoded comparator version label {stale!r} still in {fig_py}"
+
+    # Import make_main_figures cleanly and verify dynamic resolution against pins.toml
+    if str(fig_dir) not in sys.path:
+        sys.path.insert(0, str(fig_dir))
+    spec = importlib.util.spec_from_file_location("_make_main_figures_test", fig_py)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    assert hasattr(mod, "load_comparator_version_labels"), (
+        "make_main_figures.py must define load_comparator_version_labels(pins_path=...)"
+    )
+    labels = mod.load_comparator_version_labels(pins_path)
+    pins = tomllib.loads(pins_path.read_text(encoding="utf-8"))
+    pkg_index = {}
+    for venv in pins.get("venv", []):
+        for pkg in venv.get("packages", []):
+            pkg_index[pkg["name"]] = (pkg, venv)
+
+    pam_pkg, pam_venv = pkg_index["pamica"]
+    scott_pkg, _ = pkg_index["amica-python"]
+    pya_pkg, _ = pkg_index["pyamica"]
+
+    assert labels["pamica"]["version"] == pam_venv["tag"] == "0.4.1.dev2"
+    assert labels["pamica"]["commit_short"] == pam_pkg["commit"][:7] == "d2edec8"
+    assert labels["pamica"]["display"] == "pAMICA 0.4.1.dev2"
+    assert labels["scott_huberty"]["version"] == scott_pkg["version"] == "0.1.2"
+    assert labels["scott_huberty"]["commit_short"] == scott_pkg["commit"][:7] == "e15e158"
+    assert labels["scott_huberty"]["display"] == "Scott–Huberty amica-python 0.1.2"
+    assert labels["pyamica"]["version"] == pya_pkg["version"] == "0.3.0"
+    assert labels["pyamica"]["commit_short"] == pya_pkg["commit"][:7] == "a8a4d7e"
+
+    # Prove labels are read dynamically from pins.toml (not hardcoded)
+    custom_pins = tmp_path / "pins.toml"
+    custom_pins.write_text(
+        pins_path.read_text(encoding="utf-8")
+        .replace('tag = "0.4.1.dev2"', 'tag = "9.9.9"')
+        .replace('version = "0.1.2"', 'version = "8.8.8"'),
+        encoding="utf-8",
+    )
+    custom_labels = mod.load_comparator_version_labels(custom_pins)
+    assert custom_labels["pamica"]["display"] == "pAMICA 9.9.9"
+    assert custom_labels["scott_huberty"]["display"] == "Scott–Huberty amica-python 8.8.8"
+
+
+
 
 
 

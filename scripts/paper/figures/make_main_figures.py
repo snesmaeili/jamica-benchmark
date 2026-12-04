@@ -16,6 +16,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tomllib
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
@@ -112,6 +113,60 @@ JAMICA_SRC = _resolve_jamica_src()
 JAMICA_RELEASE = _installed_jamica_provenance()
 AMICA_CONFIG_SOURCE = (JAMICA_SRC / "config.py") if JAMICA_SRC is not None else None
 AMICA_GPU_SUBMISSION = REPO_ROOT / "benchmark/cc_benchmark/submit_jax_gpu_v3.sh"
+PINS_TOML = REPO_ROOT / "benchmark/cc_benchmark/pins.toml"
+
+
+def load_comparator_version_labels(pins_path: Path | None = None) -> dict[str, dict[str, str]]:
+    """Resolve comparator display/axis version labels from ``pins.toml``."""
+    path = Path(pins_path) if pins_path is not None else PINS_TOML
+    pins = tomllib.loads(path.read_text(encoding="utf-8"))
+    pkg_meta: dict[str, tuple[dict, dict]] = {}
+    for venv in pins.get("venv", []):
+        for pkg in venv.get("packages", []):
+            pkg_meta[str(pkg["name"])] = (pkg, venv)
+
+    def _resolve_pkg(pkg_name: str) -> tuple[str, str]:
+        pkg, venv = pkg_meta[pkg_name]
+        commit = str(pkg.get("commit", ""))
+        commit_short = commit[:7] if commit else ""
+        version = str(pkg.get("version") or venv.get("tag") or commit_short)
+        return version, commit_short
+
+    scott_ver, scott_sha = _resolve_pkg("amica-python")
+    pya_ver, pya_sha = _resolve_pkg("pyamica")
+    pam_ver, pam_sha = _resolve_pkg("pamica")
+    fortran_name = str(pins.get("fortran", {}).get("name", "amica17"))
+    fortran_ver = "1.7" if fortran_name.endswith("17") else fortran_name
+
+    return {
+        "scott_huberty": {
+            "version": scott_ver,
+            "commit_short": scott_sha,
+            "display": f"Scott–Huberty amica-python {scott_ver}",
+            "axis": f"AMICA-Python\n{scott_ver} CPU",
+        },
+        "pyamica": {
+            "version": pya_ver,
+            "commit_short": pya_sha,
+            "display": f"PyAMICA {pya_ver}",
+            "axis": f"pyamica\n{pya_ver} CPU",
+        },
+        "pamica": {
+            "version": pam_ver,
+            "commit_short": pam_sha,
+            "display": f"pAMICA {pam_ver}",
+            "axis": f"pAMICA\n{pam_ver} CPU",
+        },
+        "fortran": {
+            "version": fortran_ver,
+            "commit_short": str(pins.get("fortran", {}).get("sha256", ""))[:7],
+            "display": f"Fortran AMICA {fortran_ver}",
+            "axis": f"Fortran AMICA\n{fortran_ver} CPU",
+        },
+    }
+
+
+COMPARATOR_LABELS = load_comparator_version_labels()
 # Cross-implementation memory at the fixed 100-iteration workload, rebuilt from the
 # campaign's iteration-curve cells by scripts/v030_build_mem_compare.py (workspace).
 MEMORY_CSV = V030 / "agg/mem_compare/mem_comparison_table.csv"
@@ -1719,21 +1774,25 @@ def load_fixed_workload_runtime_audit(*, write_output: bool = True) -> pd.DataFr
     not repeated process-level benchmark estimates.
     """
     cpu_root = FIXED_WORKLOAD_CPU_ROOT
+    comp = load_comparator_version_labels()
+    scott_lbl = comp["scott_huberty"]["display"]
+    pya_lbl = comp["pyamica"]["display"]
+    pam_lbl = comp["pamica"]["display"]
+    fort_lbl = comp["fortran"]["display"]
     paths = {
         "amica JAX-GPU (chunked)": RUNTIME_GPU_ROOTS[100]
         / "amica_python_jax_chunked_sub-01_seed0_result.json",
         "amica JAX-CPU": cpu_root / "amica_python_jax_sub-01_seed0_result.json",
-        "Scott–Huberty amica-python 0.1.1": cpu_root
-        / "scott_huberty_torch_sub-01_seed0_result.json",
-        "PyAMICA 0.3.0": cpu_root / "pyamica_torch_sub-01_seed0_result.json",
-        "pAMICA 0.3.1": cpu_root / "pamica_torch_sub-01_seed0_result.json",
-        "Fortran AMICA 1.7": cpu_root / "fortran_amica17_sub-01_seed0_result.json",
+        scott_lbl: cpu_root / "scott_huberty_torch_sub-01_seed0_result.json",
+        pya_lbl: cpu_root / "pyamica_torch_sub-01_seed0_result.json",
+        pam_lbl: cpu_root / "pamica_torch_sub-01_seed0_result.json",
+        fort_lbl: cpu_root / "fortran_amica17_sub-01_seed0_result.json",
     }
     # pAMICA was benchmarked after this audit's archive was written, so its
     # record is absent from older result trees. Tolerate the miss rather than
     # failing the whole figure run: every other implementation predates it and
     # is required, so only paths that postdate the archive may be skipped.
-    _OPTIONAL = {"pAMICA 0.3.1"}
+    _OPTIONAL = {pam_lbl}
     missing = [lbl for lbl, p in paths.items() if not p.exists()]
     if any(lbl not in _OPTIONAL for lbl in missing):
         raise FileNotFoundError(
@@ -3012,43 +3071,48 @@ def make_figure4() -> dict:
     # pAMICA is included from the 2026-08 campaign onward; a run absent from the
     # audit is dropped below rather than raising, so this list stays valid
     # against an older archive.
+    comp = load_comparator_version_labels()
+    scott_lbl = comp["scott_huberty"]["display"]
+    pya_lbl = comp["pyamica"]["display"]
+    pam_lbl = comp["pamica"]["display"]
+    fort_lbl = comp["fortran"]["display"]
     order_b = [
         "amica JAX-GPU (chunked)",
         "amica JAX-CPU",
-        "Scott–Huberty amica-python 0.1.1",
-        "Fortran AMICA 1.7",
-        "PyAMICA 0.3.0",
-        "pAMICA 0.3.1",
+        scott_lbl,
+        fort_lbl,
+        pya_lbl,
+        pam_lbl,
     ]
     label_b = {
         "amica JAX-GPU (chunked)": "jamica JAX-GPU\n(chunked)",
         "amica JAX-CPU": "jamica JAX-CPU",
-        "Scott–Huberty amica-python 0.1.1": "AMICA-Python\n0.1.1 CPU",
-        "Fortran AMICA 1.7": "Fortran AMICA\n1.7 CPU",
-        "PyAMICA 0.3.0": "pyamica\n0.3.0 CPU",
-        "pAMICA 0.3.1": "pAMICA\n0.3.1 CPU",
+        scott_lbl: comp["scott_huberty"]["axis"],
+        fort_lbl: comp["fortran"]["axis"],
+        pya_lbl: comp["pyamica"]["axis"],
+        pam_lbl: comp["pamica"]["axis"],
     }
     color_b = {
         "amica JAX-GPU (chunked)": BLUE,
         "amica JAX-CPU": LIGHT_BLUE,
-        "Scott–Huberty amica-python 0.1.1": "#8C8C8C",
-        "Fortran AMICA 1.7": "#525252",
-        "PyAMICA 0.3.0": "#B0B0B0",
-        "pAMICA 0.3.1": "#6E6E6E",
+        scott_lbl: "#8C8C8C",
+        fort_lbl: "#525252",
+        pya_lbl: "#B0B0B0",
+        pam_lbl: "#6E6E6E",
     }
     marker_b = {
         "amica JAX-GPU (chunked)": "o",
         "amica JAX-CPU": "s",
-        "Scott–Huberty amica-python 0.1.1": "D",
-        "Fortran AMICA 1.7": "^",
-        "PyAMICA 0.3.0": "v",
-        "pAMICA 0.3.1": "P",
+        scott_lbl: "D",
+        fort_lbl: "^",
+        pya_lbl: "v",
+        pam_lbl: "P",
     }
     order_b = [lbl for lbl in order_b if lbl in fixed_workload["display"].values]
     fixed = fixed_workload.set_index("display")
     for y, label in enumerate(order_b):
         value = float(fixed.loc[label, "fit_time_s"])
-        face = "white" if label == "Fortran AMICA 1.7" else color_b[label]
+        face = "white" if label == fort_lbl else color_b[label]
         ax_b.plot(
             value,
             y,
