@@ -32,18 +32,20 @@ source fir_env_synthetic.sh
 export JAX_ENABLE_X64=1
 export XLA_PYTHON_CLIENT_PREALLOCATE=false
 
-FIG2="${AMICA_FIGURE2_RESULTS_DIR:-/scratch/$USER/amica_figure2_topography}"
-OUT="${AMICA_TRAJECTORY_RESULTS_DIR:-/scratch/$USER/jamica_v030/topography_trajectory}"
+FIG2="${AMICA_FIGURE2_RESULTS_DIR:-/scratch/$USER/amica_figure2_topography_v2}"
+FIG2_CONFIG="${AMICA_FIG2_CONFIG:-configs/benchmark_v2.json}"
+OUT="${AMICA_TRAJECTORY_RESULTS_DIR:-/scratch/$USER/jamica_v030/topography_trajectory_v2}"
 mkdir -p "$OUT"
 [ -f "$FIG2/figure2_topography_fit_outputs.npz" ] || { echo "FATAL: no Figure 2 archive at $FIG2" >&2; exit 1; }
 
-echo "[job] host=$(hostname) jobid=${SLURM_JOB_ID:-none} fig2=$FIG2 out=$OUT"
+echo "[job] host=$(hostname) jobid=${SLURM_JOB_ID:-none} fig2=$FIG2 config=$FIG2_CONFIG out=$OUT"
 python -c "import jax, jamica; print('[job] jax devices:', jax.devices(), '| jamica', jamica.__version__, jamica.__file__)"
 
 # A failing acceptance gate is a reportable result, not a reason to abandon the
 # second pass, so neither exit code aborts the job. Both are surfaced at the end.
 rc250=0
 python -u run_topography_trajectory.py \
+    --config "$FIG2_CONFIG" \
     --max-iter 10000 --writestep 250 --keep-snapshots \
     --archive "$FIG2/figure2_topography_fit_outputs.npz" \
     --cache-dir "$FIG2/cache" \
@@ -51,6 +53,7 @@ python -u run_topography_trajectory.py \
 
 rc10=0
 python -u run_topography_trajectory.py \
+    --config "$FIG2_CONFIG" \
     --max-iter 500 --writestep 10 --keep-snapshots \
     --archive "$FIG2/figure2_topography_fit_outputs.npz" \
     --cache-dir "$FIG2/cache" \

@@ -69,8 +69,10 @@ jobs:
             pandas \
             pyyaml \
             psutil \
+            nibabel \
+            python-picard \
             "jax[cpu]" \
             "${JAMICA_SPEC}"
 
       - name: Run pytest
-        run: python -m pytest tests/ -q
+        run: python -m pytest tests/ benchmark/mne_synthetic/tests/ -q

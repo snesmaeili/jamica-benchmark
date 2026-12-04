@@ -1,0 +1,62 @@
+{
+    "schema_version": "v2-smoketest",
+    "_purpose": "Fast local smoke config for v2: 30 s duration, 12 cortical sources, 2 seeds, all 5 v2 conditions.",
+    "dataset": {
+        "source": "mne.datasets.sample",
+        "subject": "sample",
+        "modality": "eeg",
+        "reference": "average"
+    },
+    "forward": {
+        "filename": "sample_audvis-meg-eeg-oct-6-fwd.fif",
+        "orientation": "fixed",
+        "pick": "eeg"
+    },
+    "sources": {
+        "n_true": 12,
+        "parcellation": "aparc",
+        "label_random_state": "seed",
+        "exclude_label_prefixes": ["unknown"],
+        "waveform": {
+            "kind": "mixture",
+            "marginal_matching": "gaussian_copula",
+            "max_near_gaussian_sources": 1,
+            "bandpass_hz": [1.0, 40.0],
+            "amplitude_nAm": 50.0,
+            "mixture_kinds": [
+                {"kind": "laplacian",          "params": {}},
+                {"kind": "student_t",          "params": {"df": 5.0}},
+                {"kind": "uniform",            "params": {}},
+                {"kind": "exponential_skewed", "params": {}},
+                {"kind": "sinusoid",           "params": {"freq_hz_range": [7.0, 25.0], "noise_amp": 0.1}},
+                {"kind": "ar1",                "params": {"alpha": 0.95, "beta_a": 0.6}}
+            ]
+        }
+    },
+    "recording": {
+        "sfreq_final_hz": 250.0,
+        "duration_s": 30.0
+    },
+    "preprocess": {
+        "highpass_hz": 1.0,
+        "reference": "average",
+        "pca_n_components": 12,
+        "ica_random_state_mode": "seed"
+    },
+    "conditions": [
+        {"id": "clean",     "add_noise": false, "iir_filter": null,            "noise_scale": 0.0, "target_snr_db": null, "add_eog": false, "add_ecg": false, "pca_n_components": 12},
+        {"id": "noise",     "add_noise": true,  "iir_filter": [1.0, -0.5, 0.1], "noise_scale": 1.0, "target_snr_db": 10.0, "add_eog": false, "add_ecg": false, "pca_n_components": 12},
+        {"id": "noise_eog", "add_noise": true,  "iir_filter": [1.0, -0.5, 0.1], "noise_scale": 1.0, "target_snr_db": 10.0, "add_eog": true,  "add_ecg": false, "pca_n_components": 16},
+        {"id": "noise_ecg", "add_noise": true,  "iir_filter": [1.0, -0.5, 0.1], "noise_scale": 1.0, "target_snr_db": 10.0, "add_eog": false, "add_ecg": true,  "ecg_peak_uV": 25.0, "pca_n_components": 16},
+        {"id": "full",      "add_noise": true,  "iir_filter": [1.0, -0.5, 0.1], "noise_scale": 1.0, "target_snr_db": 10.0, "add_eog": true,  "add_ecg": true,  "ecg_peak_uV": 25.0, "pca_n_components": 16}
+    ],
+    "seeds": [101, 202],
+    "methods": {
+        "jax_gpu":   {"family": "amica",      "backend": "jax",   "device": "gpu", "max_iter": 100, "dtype": "float64", "num_mix": 3, "chunk_size": null},
+        "jax_cpu":   {"family": "amica",      "backend": "jax",   "device": "cpu", "max_iter": 100, "dtype": "float64", "num_mix": 3, "chunk_size": null},
+        "numpy_cpu": {"family": "amica",      "backend": "numpy", "device": "cpu", "max_iter": 100, "dtype": "float64", "num_mix": 3, "chunk_size": null},
+        "picard":    {"family": "comparator", "method": "picard",  "max_iter": 300, "tol": 1.0e-5, "ortho": false, "extended": true},
+        "infomax":   {"family": "comparator", "method": "infomax", "max_iter": 300, "w_change": 1.0e-5, "extended": true},
+        "fastica":   {"family": "comparator", "method": "fastica", "max_iter": 300, "tol": 1.0e-5, "fun": "logcosh"}
+    }
+}

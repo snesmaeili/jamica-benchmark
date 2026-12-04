@@ -47,7 +47,9 @@ export BIDS_ROOT_DS4505="${BIDS_ROOT_DS4505:-/project/rrg-kjerbi/datasets/openne
 export BIDS_ROOT_DS4504="${BIDS_ROOT_DS4504:-/project/rrg-kjerbi/datasets/openneuro/ds004504}"
 export BIDS_ROOT_DS4621="${BIDS_ROOT_DS4621:-/project/rrg-kjerbi/datasets/openneuro/ds004621}"
 
-# ── NumPy/MKL thread tuning ──
+# ── NumPy/MKL/BLAS thread tuning (R4-06) ──
+# NOTE: XLA/JAX CPU intra-op thread flags (`XLA_FLAGS` CPU parallelism) will be
+# wired through PR #12's `benchmark/comparator/runners/_threads.py` after PR #12 merges.
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 export OPENBLAS_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
@@ -57,11 +59,21 @@ RESULTS_DIR="${AMICA_RESULTS_DIR:-/scratch/$USER/amica_python_validation_v3}"
 export AMICA_RESULTS_DIR="$RESULTS_DIR"
 mkdir -p "$RESULTS_DIR"
 
-# ── Virtual environment ──
-# Default to the validated fir CUDA 12.9 venv; override via AMICA_BENCH_VENV or AMICA_VENV.
+# ── Virtual environment (R4-19: no hardcoded personal username fallback) ──
+# Resolution order: AMICA_BENCH_VENV -> AMICA_VENV -> $REPO_ROOT/.venv_fir_cuda129
+# -> ${SCRATCH:-/scratch/$USER}/jamica_opt_bench/.venv_fir_cuda129.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-VENV_PATH="${AMICA_BENCH_VENV:-${AMICA_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}}"
+_DEFAULT_SCRATCH="${SCRATCH:-/scratch/${USER:-unknown}}"
+if [ -n "${AMICA_BENCH_VENV:-}" ]; then
+    VENV_PATH="$AMICA_BENCH_VENV"
+elif [ -n "${AMICA_VENV:-}" ]; then
+    VENV_PATH="$AMICA_VENV"
+elif [ -d "$REPO_ROOT/.venv_fir_cuda129" ]; then
+    VENV_PATH="$REPO_ROOT/.venv_fir_cuda129"
+else
+    VENV_PATH="${_DEFAULT_SCRATCH}/jamica_opt_bench/.venv_fir_cuda129"
+fi
 export AMICA_BENCH_VENV="$VENV_PATH"
 export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-$VENV_PATH/bin/python}"
 
@@ -82,8 +94,7 @@ if [ -x "$VENV_PATH/bin/python" ] && \
    "$VENV_PATH/bin/python" -c "$AMICA_VENV_PROBE" >/dev/null 2>&1; then
     REINSTALL=false
 else
-    # Never silently delete a pre-provisioned external venv (such as
-    # /scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129). Only bootstrap a
+    # Never silently delete a pre-provisioned external venv. Only bootstrap a
     # repo-local venv when explicitly opted in via AMICA_ALLOW_VENV_BOOTSTRAP=1.
     if [ "${AMICA_ALLOW_VENV_BOOTSTRAP:-0}" = "1" ] && [ -n "$REPO_ROOT" ] && [ "$VENV_PATH" = "$REPO_ROOT/.venv_fir_cuda129" ]; then
         REINSTALL=true
@@ -93,7 +104,7 @@ else
         fi
     else
         echo "fir_env: FATAL — venv at $VENV_PATH is missing or incomplete ($AMICA_VENV_PROBE failed)." >&2
-        echo "         Set AMICA_BENCH_VENV to a valid CUDA 12.9 venv (default: /scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129)." >&2
+        echo "         Set AMICA_BENCH_VENV to a valid CUDA 12.9 venv (or set AMICA_ALLOW_VENV_BOOTSTRAP=1 with repo-local .venv_fir_cuda129)." >&2
         [ "$_amica_had_u" = 1 ] && set -u
         return 1 2>/dev/null || exit 1
     fi

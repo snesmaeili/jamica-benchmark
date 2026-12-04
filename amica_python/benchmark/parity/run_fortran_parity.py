@@ -101,8 +101,9 @@ def cmd_prep(args):
         n_channels=X.shape[0], n_samples=X.shape[1],
         block_size=min(int(X.shape[1]), 100000),
         do_sphere=1, do_mean=1, doPCA=1, pcakeep=X.shape[0],
+        do_opt_block=0,
         writestep=1, write_LLt=0, max_threads=1, fix_init=1,
-        use_min_dll=0, use_grad_norm=0,   # run full max_iter (no early stop) for matched-iter parity
+        use_min_dll=0, use_grad_norm=0, min_grad_norm=0.0,   # run full max_iter (no early stop) for matched-iter parity
         **hp,
     )
     meta = dict(n_channels=int(X.shape[0]), n_samples=int(X.shape[1]),
@@ -171,7 +172,7 @@ def cmd_compare(args):
     hp = hyperparams(m, meta["max_iter"], meta["do_newton"])
     # Thread the FULL shared hyperparameter set so nothing relies on an
     # AmicaConfig default that could silently differ from the Fortran .param
-    # (rholrate in particular: .param=0.01 vs AmicaConfig default 0.05).
+    # (rholrate, use_grad_norm, min_grad_norm, chunk_size, dtype; R3-04).
     cfg = AmicaConfig(num_models=1, num_mix_comps=m, max_iter=meta["max_iter"],
                       do_newton=bool(meta["do_newton"]), newt_start=hp["newt_start"],
                       newt_ramp=hp["newt_ramp"], newtrate=hp["newtrate"],
@@ -179,7 +180,8 @@ def cmd_compare(args):
                       rholrate=hp["rholrate"], rholratefact=hp["rholratefact"],
                       rho0=hp["rho0"], minrho=hp["minrho"], maxrho=hp["maxrho"],
                       minlrate=1e-8, fix_init=True,
-                      use_min_dll=False)   # run full max_iter (match Fortran, no early stop)
+                      use_min_dll=False, use_grad_norm=False, min_grad_norm=0.0,
+                      chunk_size=None, dtype="float64")   # full max_iter, full-batch float64 (match Fortran)
     solver = Amica(cfg, random_state=0)
     res = solver.fit(X, init_mean=fr["mean"], init_sphere=fr["S"])
     prov = collect_jamica_provenance(
