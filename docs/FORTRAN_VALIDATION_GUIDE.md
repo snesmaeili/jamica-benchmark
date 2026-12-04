@@ -21,7 +21,7 @@ after any code change. Written from hard-won experience during the
 | scott-huberty reference impl | `/home/sesma/refs/huberty-amica/` | third oracle |
 | BeMoBIL pipeline | `/home/sesma/refs/bemobil/` | canonical AMICA wrapper |
 | Synthetic fixture (3ch) | `tests/fixtures/` | tiny test, both impls run in seconds |
-| Sub-01 preprocessed | `validation/results/post_f1_audit/sub01_preproc.npz` | 118ch × 1.2M samples |
+| Sub-01 preprocessed | archived in tag `preprint-v1` (`c3e9dc9`) / Zenodo record (`sub01_preproc.npz` was `.gitignore`d) | 118ch × 1.2M samples |
 
 ## 2. Critical gotchas discovered during the audit
 
@@ -117,8 +117,8 @@ prevents exactly-zero responsibilities from causing 0/0 downstream.
 ### 3.1 Prepare data
 
 ```python
-# Load preprocessed data (or preprocess fresh)
-z = np.load('validation/results/post_f1_audit/sub01_preproc.npz')
+# Load preprocessed data (historical post-F1 audit artifacts archived in tag preprint-v1 (c3e9dc9))
+z = np.load('sub01_preproc.npz')
 data = z['data']  # (n_channels, n_samples) float64
 
 # Write .fdt for Fortran (CORRECT column-major layout)
@@ -229,7 +229,7 @@ the absolute W) is the comparison target.
 Run both on `sub01_preproc.npz` (via sbatch, NOT login) with
 `lrate=0.01`, `max_iter=20`. Compare iter-by-iter LL.
 
-Use `validation/validate_parity.py` as the template.
+Use `scripts/parity/run_manifest_cell.py` or `amica_python/benchmark/parity/run_fortran_parity.py` as the template (legacy `validate_parity.py` is archived in tag `preprint-v1` (`c3e9dc9`)).
 
 **Expected result:** LL agrees to ~0.01 nats at iter 0, diverges
 to ~0.5 nats by iter 20 (due to different random init), same

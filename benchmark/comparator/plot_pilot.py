@@ -1,7 +1,7 @@
 """Render comparator-pilot paper figures from the aggregator CSVs.
 
 Consumes:
-  results/comparison/comparator_pilot_bench.csv    (bench_df-shape; produced by aggregate_comparator_pilot.py)
+  results/comparison/comparator_pilot_bench.csv    (bench_df-shape; produced by benchmark/comparator/aggregate_pilot.py)
   results/comparison/comparator_pilot_parity.csv   (subject x reference x compared x matched_mean_abs_corr)
 
 Calls the in-tree figure functions:
@@ -9,7 +9,7 @@ Calls the in-tree figure functions:
   - paper_figures.plot_comparator_W_parity(parity_df, ...) - new, added in this branch
 
 Usage:
-  python scripts/comparison/plot_comparator_pilot.py \
+  python benchmark/comparator/plot_pilot.py \
       --root results/comparison [--out-dir results/comparison/paper_figures_pilot]
 """
 from __future__ import annotations
@@ -55,7 +55,7 @@ def main() -> None:
     parity_csv = root / f"{args.bench_prefix}_parity.csv"
     if not bench_csv.exists():
         raise SystemExit(
-            f"missing {bench_csv}. Run aggregate_comparator_pilot.py first."
+            f"missing {bench_csv}. Run benchmark/comparator/aggregate_pilot.py first."
         )
 
     # Ensure `from amica_python.benchmark.viz import paper_figures` works even
