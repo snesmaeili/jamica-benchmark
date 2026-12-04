@@ -1,7 +1,9 @@
 """Adapter for Fortran AMICA 1.7, including multi-model and rejection output."""
 
+from __future__ import annotations
+
+import hashlib
 import os
-import re
 import shutil
 import subprocess
 import time
@@ -10,20 +12,39 @@ from pathlib import Path
 
 import numpy as np
 
-from .base import AmicaAdapter
-
-
 from conf.paths import fortran_binary
+
+from .base import AmicaAdapter
 
 FORTRAN_BINARY = fortran_binary()
 FORTRAN_WORKDIR = Path(os.environ.get("AMICA_FORTRAN_WORKDIR", "/tmp/amica_parity"))
 
 
+def file_sha256(path: Path) -> str:
+    """Compute SHA-256 hex digest of a file."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 class FortranAdapter(AmicaAdapter):
-    def __init__(self, binary_path=None):
-        configured = binary_path or os.environ.get("AMICA_FORTRAN_BIN")
-        self._binary = Path(configured) if configured else FORTRAN_BINARY
+    def __init__(self, binary_path=None, expected_sha256: str | None = None):
+        configured = (
+            binary_path
+            or os.environ.get("AMICA17_BIN")
+            or os.environ.get("AMICA_FORTRAN_BIN")
+        )
+        raw_path = Path(configured) if configured else FORTRAN_BINARY
+        if not raw_path.exists() and len(raw_path.parts) == 1:
+            resolved = shutil.which(str(raw_path))
+            if resolved:
+                raw_path = Path(resolved)
+        self._binary = raw_path
         self._available = self._binary.exists()
+        self._expected_sha256 = expected_sha256
+        self._sha256 = file_sha256(self._binary) if self._available else None
 
     @property
     def name(self) -> str:
@@ -33,6 +54,40 @@ class FortranAdapter(AmicaAdapter):
     def available(self) -> bool:
         return self._available
 
+    @property
+    def sha256(self) -> str | None:
+        return self._sha256
+
+    def _verify_binary_sha(self) -> str:
+        if not self._available or self._sha256 is None:
+            raise FileNotFoundError(f"Fortran binary unavailable: {self._binary}")
+        expected = (
+            self._expected_sha256
+            if self._expected_sha256 is not None
+            else os.environ.get("AMICA17_SHA_EXPECTED", "")
+        )
+        expected = expected.strip().lower()
+        if not expected:
+            return self._sha256
+        if len(expected) < 16:
+            raise RuntimeError(
+                f"AMICA17_SHA_EXPECTED too short ({expected!r}; "
+                "provide full 64-hex SHA-256 or >=16 hex prefix)"
+            )
+        actual = self._sha256.lower()
+        if not (actual == expected or actual.startswith(expected)):
+            raise RuntimeError(
+                f"Fortran binary sha256 mismatch: got {actual}, expected {expected} "
+                f"(binary: {self._binary})"
+            )
+        return self._sha256
+
+    def _build_command(self, param_path: Path) -> list[str]:
+        mpirun = os.environ.get("MPIRUN_BIN", "mpirun").strip()
+        if mpirun and mpirun.lower() != "none":
+            return [mpirun, "-np", "1", str(self._binary), str(param_path)]
+        return [str(self._binary), str(param_path)]
+
     def run(
         self,
         data,
@@ -40,13 +95,15 @@ class FortranAdapter(AmicaAdapter):
         n_iters,
         shared_sphere=None,
         shared_mean=None,
-        log_det_sphere=None,
     ):
         if not self._available:
             return None
+        binary_sha = self._verify_binary_sha()
         n_channels, n_samples = data.shape
-        n_components = int(params.get("pcakeep", n_channels))
+        n_components = int(params.get("pcakeep") or n_channels)
         n_models = int(params.get("num_models", 1))
+        use_dble = bool(params.get("dble_data", True))
+        threads = int(params.get("threads", 1))
         workdir = FORTRAN_WORKDIR / uuid.uuid4().hex[:10]
         workdir.mkdir(parents=True, exist_ok=False)
         outdir = workdir / "out"
@@ -54,7 +111,10 @@ class FortranAdapter(AmicaAdapter):
         # Only its parent work directory may be prepared by the adapter.
         try:
             fdt_path = workdir / "data.fdt"
-            data.T.astype(np.float32).tofile(fdt_path)
+            if use_dble:
+                np.ascontiguousarray(data.T, dtype=np.float64).tofile(fdt_path)
+            else:
+                np.ascontiguousarray(data.T, dtype=np.float32).tofile(fdt_path)
             param_path = workdir / "run.param"
             self._write_param_file(
                 param_path,
@@ -67,11 +127,20 @@ class FortranAdapter(AmicaAdapter):
                 n_iters,
             )
             environment = os.environ.copy()
-            environment["OMP_NUM_THREADS"] = str(params.get("threads", 4))
+            for var in (
+                "OMP_NUM_THREADS",
+                "OPENBLAS_NUM_THREADS",
+                "MKL_NUM_THREADS",
+                "FLEXIBLAS_NUM_THREADS",
+                "BLIS_NUM_THREADS",
+                "VECLIB_MAXIMUM_THREADS",
+            ):
+                environment[var] = str(threads)
             environment["OMP_STACKSIZE"] = "512M"
+            cmd = self._build_command(param_path)
             started = time.perf_counter()
             completed = subprocess.run(
-                [str(self._binary), str(param_path)],
+                cmd,
                 capture_output=True,
                 text=True,
                 timeout=int(params.get("timeout_seconds", 1200)),
@@ -126,6 +195,7 @@ class FortranAdapter(AmicaAdapter):
                 outdir / "LLt", n_samples, n_models
             )
             single = n_models == 1
+            n_iter = len(ll_history)
             return {
                 "W": w_models[0] if single else w_models,
                 "A": a_models[0] if single else a_models,
@@ -138,14 +208,18 @@ class FortranAdapter(AmicaAdapter):
                 "sphere": sphere,
                 "sphere_full": sphere_full,
                 "mean": mean,
-                "log_det_sphere": 0.0,
                 "elapsed": elapsed,
-                "n_iter": len(ll_history),
+                "ms_per_iter": 1000.0 * elapsed / max(n_iter, 1),
+                "n_iter": n_iter,
                 "gm": gm,
                 "model_posteriors": model_posteriors,
                 "sample_mask": sample_mask if params.get("do_reject") else None,
                 "n_rejected": int(np.sum(~sample_mask)),
                 "comp_list": comp_list,
+                "fortran_bin": str(self._binary.resolve()),
+                "fortran_sha256": binary_sha,
+                "fortran_command": cmd,
+                "dble_data": use_dble,
             }
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
@@ -161,6 +235,17 @@ class FortranAdapter(AmicaAdapter):
         params,
         n_iters,
     ):
+        # Format min_grad_norm for Fortran read(tmparg,'(f15.12)') and
+        # minlrate for read(tmparg,'(e15.3)').
+        min_grad_norm = f"{float(params.get('min_grad_norm', 1e-7)):.10f}"
+        minlrate = f"{float(params.get('minlrate', 1e-8)):.6e}"
+        lratefact = float(params.get("lratefact", 0.5))
+        rholratefact = float(params.get("rholratefact", 0.5))
+        sphere_type = str(params.get("sphere_type", "zca")).lower()
+        do_approx_sphere = 1 if sphere_type == "zca" else 0
+        dble_data = 1 if params.get("dble_data", True) else 0
+        block_size = int(params.get("block_size", 256))
+        threads = int(params.get("threads", 1))
         path.write_text(
             f"""files {fdt_path}
 outdir {outdir}
@@ -172,17 +257,18 @@ field_dim {n_samples}
 num_samples 1
 field_blocksize 1
 pcakeep {n_components}
-max_threads {int(params.get('threads', 4))}
-block_size 256
+max_threads {threads}
+do_opt_block 0
+block_size {block_size}
 max_iter {int(n_iters)}
 writestep 1
-dble_data 0
+dble_data {dble_data}
 lrate {params['lrate']}
 use_grad_norm {1 if params.get('use_grad_norm', False) else 0}
 use_min_dll {1 if params.get('use_min_dll', False) else 0}
-min_grad_norm 0.000001
+min_grad_norm {min_grad_norm}
 min_dll {params['min_dll']}
-do_approx_sphere 1
+do_approx_sphere {do_approx_sphere}
 do_reject {1 if params.get('do_reject', False) else 0}
 rejsig {params.get('rejsig', 3.0)}
 rejstart {int(params.get('rejstart', 2))}
@@ -190,13 +276,13 @@ rejint {int(params.get('rejint', 3))}
 numrej {int(params.get('numrej', 5))}
 do_newton {1 if params.get('do_newton', True) else 0}
 newt_start {int(params['newt_start'])}
-minlrate 0.00000001
-lratefact 0.5
+minlrate {minlrate}
+lratefact {lratefact}
 rholrate {params['rholrate']}
 rho0 {params['rho0']}
 minrho {params['minrho']}
 maxrho {params['maxrho']}
-rholratefact 0.5
+rholratefact {rholratefact}
 newt_ramp {int(params['newt_ramp'])}
 newtrate {params['newtrate']}
 max_decs {int(params['max_decs'])}
@@ -220,11 +306,6 @@ write_LLt 1
 """,
             encoding="utf-8",
         )
-
-    @staticmethod
-    def _parse_ll(stdout):
-        pattern = re.compile(r"LL\s*=\s*([-+]?\d+\.?\d*(?:[eE][-+]?\d+)?)")
-        return [float(match.group(1)) for line in stdout.splitlines() if (match := pattern.search(line))]
 
     @staticmethod
     def _read_float(path, shape):
@@ -259,8 +340,9 @@ write_LLt 1
         sample_mask = ~np.all(model_log_joint == 0.0, axis=1)
         posterior = np.full((n_models, n_samples), np.nan)
         valid = model_log_joint[sample_mask]
-        valid = valid - valid.max(axis=1, keepdims=True)
-        probabilities = np.exp(valid)
-        probabilities /= probabilities.sum(axis=1, keepdims=True)
-        posterior[:, sample_mask] = probabilities.T
+        if valid.size:
+            valid = valid - valid.max(axis=1, keepdims=True)
+            probabilities = np.exp(valid)
+            probabilities /= probabilities.sum(axis=1, keepdims=True)
+            posterior[:, sample_mask] = probabilities.T
         return posterior, sample_mask

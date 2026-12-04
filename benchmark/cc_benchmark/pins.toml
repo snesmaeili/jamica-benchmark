@@ -58,13 +58,18 @@ packages = [
 
 # Fortran AMICA 1.7 reference binary (patched) — not a pip package; recorded here
 # for verification. Built FROM THE VENDORED SOURCE by fortran/build.sh (self-contained;
-# no dependency on a staged binary), on fir with gcc/12.3 + openmpi/4.1.5 + flexiblas.
-# run_fortran.py records the resolved binary path + sha256 in every result and asserts
-# this value.
+# no dependency on a staged binary), on fir (fc30555, AMD EPYC 9655) with
+# gcc/12.3 + openmpi/4.1.5 + flexiblas/3.3.1 using -O3 -march=native (Decision D2;
+# A/B parity verified against -O2 sha256 665b5771... in fir job 8452383).
+# run_fortran.py and FortranAdapter record the resolved binary path + sha256 and
+# assert this value via AMICA17_SHA_EXPECTED.
 [fortran]
 name = "amica17"
-sha256 = "665b577176553c4bb21c4681e135a3af89c65b1851b69f346dc401a8322c6efd"
-built_from = "fortran/build.sh (gcc/12.3 + openmpi/4.1.5 + flexiblas on fir)"
+sha256 = "a32f75f26dcd4e9d89e70482ef43dbec9a9ea51c0165712a5c843908b5d6589b"
+build_flags = "-cpp -DMKL -O3 -march=native -fopenmp -ffree-line-length-none -fallow-argument-mismatch"
+link_flags = "-O3 -march=native -fopenmp -lflexiblas"
+built_from = "fortran/build.sh (gcc/12.3 + openmpi/4.1.5 + flexiblas/3.3.1 on fir fc30555, -O3 -march=native)"
+baseline_o2_sha256 = "665b577176553c4bb21c4681e135a3af89c65b1851b69f346dc401a8322c6efd"
 
 # .venv_pamica (Python 3.12) — current sccn/pAMICA latest main/dev (d2edec8, 0.4.1.dev2).
 # NB: this venv is py3.12 and carries torch 2.13.0, while the competitors venv is
