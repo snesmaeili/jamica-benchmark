@@ -259,4 +259,65 @@ def test_item4_exact_knn_1d_and_runner_entropy(monkeypatch):
     assert abs(h_nats - true_nats) < 0.05, f"Got {h_nats:.4f} nats vs {true_nats:.4f}"
 
 
+def test_item5_synthetic_mir_logdet_and_subspace():
+    """Item 5: Synthetic MIR must include +log2|det W| in matched subspace coordinates without [:n_comp] slicing."""
+    from benchmark.mne_synthetic import score_ground_truth as sgt
+
+    rng = np.random.default_rng(2026)
+    n_t = 4000
+    sfreq = 250.0
+
+    # 1) Identity transform W = I => MIR == 0 exactly
+    m = 4
+    S_id = rng.laplace(size=(m, n_t))
+    I_m = np.eye(m)
+    res_id = sgt.score_one_fit(I_m, I_m, S_id, S_id, I_m, sfreq)
+    assert abs(res_id["mir_vs_truth_kbits_s"]) < 1e-12, (
+        f"Identity W=I gave MIR={res_id['mir_vs_truth_kbits_s']} (expected 0.0)"
+    )
+
+    # 2) Rectangular sensor space (n_ch=16 > n_true=6) with realistic Volt/nAm scale mismatch:
+    #    A_true in V/(A*m) (~1e6), S_true in nAm (~50), S_hat dimensionless (~1).
+    n_ch, n_true = 16, 6
+    A_true = rng.standard_normal((n_ch, n_true)) * 1e6
+    A_true -= A_true.mean(axis=0, keepdims=True)
+    S_true = rng.laplace(scale=50.0, size=(n_true, n_t))
+    W_pinv = np.linalg.pinv(A_true)  # (n_true, n_ch)
+    # Dimensionless S_hat (as MNE get_sources returns) vs Volt-scale A_true @ S_true
+    S_hat = S_true / np.std(S_true, axis=1, keepdims=True)
+
+    res_base = sgt.score_one_fit(A_true, A_true, S_true, S_hat, W_pinv, sfreq)
+    res_scaled = sgt.score_one_fit(A_true, A_true, S_true, 10.0 * S_hat, 10.0 * W_pinv, sfreq)
+    assert "mir_vs_truth_kbits_s" in res_base and "mir_vs_truth_kbits_s" in res_scaled, (
+        f"Missing MIR key: {res_base} / {res_scaled}"
+    )
+    assert np.isclose(
+        res_base["mir_vs_truth_kbits_s"], res_scaled["mir_vs_truth_kbits_s"], rtol=1e-6, atol=1e-6
+    ), (
+        f"Synthetic MIR is not scale-invariant under S_hat*=10, W_hat*=10: "
+        f"{res_base['mir_vs_truth_kbits_s']:.6f} vs {res_scaled['mir_vs_truth_kbits_s']:.6f}"
+    )
+
+    # Direct mir_kbits_per_sec scale invariance (square case with W)
+    X_mix = rng.standard_normal((m, m)) @ S_id
+    W_sq = np.linalg.inv(rng.standard_normal((m, m)) + 2.0 * np.eye(m))
+    Y_sq = W_sq @ X_mix
+    m1 = sgt.mir_kbits_per_sec(X_mix, Y_sq, sfreq, W=W_sq)
+    m2 = sgt.mir_kbits_per_sec(X_mix, 10.0 * Y_sq, sfreq, W=10.0 * W_sq)
+    assert np.isclose(m1["kbits_per_sec"], m2["kbits_per_sec"], rtol=1e-6, atol=1e-6), (
+        f"mir_kbits_per_sec not scale-invariant: {m1['kbits_per_sec']} vs {m2['kbits_per_sec']}"
+    )
+
+    # 3) Channel-permutation invariance (proves no silent [:n_true] slicing)
+    perm = rng.permutation(n_ch)
+    res_perm = sgt.score_one_fit(A_true[perm], A_true[perm], S_true, S_hat, W_pinv[:, perm], sfreq)
+    assert np.isclose(
+        res_base["mir_vs_truth_kbits_s"], res_perm["mir_vs_truth_kbits_s"], rtol=1e-6, atol=1e-6
+    ), (
+        f"Synthetic MIR changed under channel permutation: "
+        f"{res_base['mir_vs_truth_kbits_s']:.6f} vs {res_perm['mir_vs_truth_kbits_s']:.6f}"
+    )
+
+
+
 
