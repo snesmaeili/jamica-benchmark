@@ -39,14 +39,14 @@ python scripts/parity/build_fig2_evidence.py \
 ```
 
 The manifest covers:
-- 12 single-model deterministic synthetic cells (`K in {1, 3, 5}` × `{Newton, natgrad}` × `{no-reject, reject}`)
-- 6 multi-model synthetic cells (`M in {2, 3}` × 3 seeds; see `docs/backlog/parity.md` `R3-02` for `fix_init=True` symmetry-collapse tracking pending upstream `jamica` 3D warm-start support)
-- 1 independent-ZCA sphering + rectangular PCA synthetic cell (`8 ch -> pcakeep=4`)
-- 5 free-init single-model synthetic cells (`seeds 0..4`, reporting median/min/max spread)
-- 1 real-EEG rectangular PCA cell (`ds004505 sub-01`, `pcakeep=32 < n_channels`, independent ZCA sphering)
-- 1 GPU-vs-Fortran cell (`slurm/parity/parity_gpu.sbatch`, task index 26)
+- 12 single-model deterministic synthetic cells (`category=single_model`; `K in {1, 3, 5}` × `{Newton, natgrad}` × `{no-reject, reject}`)
+- 6 symmetric multi-model cells (`category=symmetric_single_model_check`; `M in {2, 3}` × 3 seeds under `fix_init=1` where EM symmetry collapses all `M` models to identical copies). `aggregate_manifest.py` reports these separately (`symmetric_single_model_check_cells=6`, `true_multimodel_parity_cells=0`). **No multi-model parity claim is made until `jamica` supports per-model initialization (`docs/backlog/parity.md:8`).**
+- 1 independent-ZCA sphering + rectangular PCA synthetic cell (`category=single_model`; `8 ch -> pcakeep=4`)
+- 5 free-init single-model synthetic cells (`category=free_init`; `seeds 0..4`, reporting median/min/max spread)
+- 1 real-EEG rectangular PCA cell (`category=single_model`; `ds004505 sub-01`, `pcakeep=32 < n_channels`, independent ZCA sphering)
+- 1 GPU-vs-Fortran cell (`category=gpu`; `slurm/parity/parity_gpu.sbatch`, task index 26)
 
-Passing cells support claims only for those explicit configurations.
+Passing cells support claims only for those explicit configurations; manuscript tables report measured numerical metrics rather than pass counts (see `docs/FORTRAN_VALIDATION_GUIDE.md` §5 for gate calibration disclosure).
 
 ## Held-out MIR
 

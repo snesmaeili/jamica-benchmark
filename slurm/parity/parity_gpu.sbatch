@@ -38,6 +38,10 @@ export JAX_COMPILATION_CACHE_DIR="${SLURM_TMPDIR:-/tmp}/amica_jax_cache"
 
 cd "$REPO_ROOT"
 
+echo "=== GPU node CPU / GPU provenance ==="
+lscpu | grep -E "Model name|Architecture" || true
+nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader || true
+
 python scripts/parity/run_manifest_cell.py \
   --manifest "$PARITY_MANIFEST" \
   --task-index "$PARITY_GPU_TASK_INDEX" \

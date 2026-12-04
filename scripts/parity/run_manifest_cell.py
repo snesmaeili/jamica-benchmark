@@ -29,53 +29,76 @@ from scripts.validation.provenance import collect_provenance
 # Pass/fail gates calibrated from empirical fir CPU A/B validation job 8452383
 # (node fc30555, AMD EPYC 9655, max_threads=1, BLAS threads=1, do_opt_block=0,
 # dble_data=1, jamica fa1fe4b) comparing -O2 (sha256 665b5771...) vs
-# -O3 -march=native (sha256 a32f75f2...). Every threshold cites its worst
-# measured value across both builds:
-#   - single fix_init no-reject (8 cells incl. real ds004505 sub-01 pca32 & indep_sphere_pca4):
-#       ll_rel <= 7.62e-7, ll_traj <= 9.59e-6, worst_r >= 0.99999962,
-#       W_frob <= 3.22e-4, |scale-1| <= 2.27e-4, c <= 6.57e-17, density_nrmse <= 2.87e-3
-#   - single fix_init reject K<=3 (4 cells):
-#       ll_rel <= 2.87e-6, ll_traj <= 1.11e-4, worst_r >= 0.9999999,
-#       W_frob <= 6.97e-5, |scale-1| <= 8.62e-5, density_nrmse <= 1.97e-3,
-#       jaccard = 1.0, count_diff = 0, planted_outlier_recall = 1.0
-#   - single fix_init reject K>3 (K=5 over-parameterized mixture + outlier rejection, 2 cells):
-#       ll_rel <= 1.41e-4 (O3) / 7.08e-5 (O2), ll_traj <= 2.14e-2 (O3) / 4.17e-2 (O2),
-#       worst_r >= 0.99999957 (O3) / 0.999988 (O2), W_frob <= 5.23e-4 (O3) / 1.75e-3 (O2),
-#       |scale-1| <= 1.50e-3 (O3) / 3.48e-3 (O2), density_nrmse <= 0.0963 (O3) / 0.574 (O2),
-#       jaccard = 1.0, count_diff = 0, planted_outlier_recall = 1.0
-#   - multi-model fix_init (6 cells, M=2,3):
-#       ll_rel <= 1.80e-6 (O2) / 6.48e-7 (O3), ll_traj <= 1.13e-4 (O3),
-#       worst_r >= 0.99999928, W_frob <= 5.64e-4, |scale-1| <= 1.88e-4,
-#       c <= 4.68e-17, density_nrmse <= 5.41e-3, gm <= 7.22e-16, post <= 5.55e-20
-#   - free-init (5 seeds 0..4, fix_init=False, shared_sphere=False, max_iter=500):
-#       ll_rel <= 3.79e-5 (O3) / 1.01e-5 (O2), worst_r >= 0.999635 (O3) / 0.999976 (O2),
-#       W_frob <= 4.82e-3 (O3) / 2.82e-3 (O2), density_nrmse <= 0.203 (O3) / 0.177 (O2)
+# -O3 -march=native (sha256 a32f75f2...).
+#
+# IMPORTANT CALIBRATION DISCLOSURE:
+#   1. THRESHOLDS below were calibrated from fir job 8452383's own worst
+#      observed values across both builds, so job 8452383's 25/25 PASS is BY
+#      CONSTRUCTION (these gates serve as future regression guards, not an
+#      independent pass-count benchmark).
+#   2. Paper tables report measured numerical values (ΔLL/LL, min |r|, W Frob,
+#      density nRMSE), NOT pass counts.
+#   3. Every continuous gate enforces a >= 2x safety margin over the worst
+#      observed value in job 8452383 (gate / worst_obs for upper bounds;
+#      (1 - gate) / (1 - worst_obs) for correlation lower bounds). Bounded
+#      [0, 1] scores (rejection_jaccard, planted_outlier_recall) hit their 1.0
+#      ceiling in 8452383; rejected_count_difference observed 0 (discrete tol 1).
+#
+# Exact gate margins vs fir job 8452383 worst observed (O2 & O3 combined):
+#   single_ll_relative             : obs 2.873e-06 (O2:K3_newt_rej)  | gate 1.0e-05 | 3.48x
+#   single_ll_traj_max_abs         : obs 1.843e-04 (O2:K3_newt_rej)  | gate 5.0e-04 | 2.71x
+#   single_worst_row_correlation   : obs 0.99999962 (O2:real_eeg)    | gate 0.99999 | 26.24x
+#   single_w_frobenius_rel         : obs 3.216e-04 (O3:real_eeg)     | gate 1.0e-03 | 3.11x
+#   single_row_scale_tol           : obs 2.271e-04 (O2:indep_pca4)   | gate 1.0e-03 | 4.40x
+#   single_c_max_abs               : obs 6.567e-17 (O2:real_eeg)     | gate 1.0e-06 | 1.52e10x
+#   density_nrmse                  : obs 5.411e-03 (O2:M2_seed0:a)   | gate 1.5e-02 | 2.77x
+#   reject_k5_ll_relative          : obs 1.410e-04 (O3:K5_newt_rej)  | gate 5.0e-04 | 3.55x
+#   reject_k5_ll_traj_max_abs      : obs 4.167e-02 (O2:K5_newt_rej)  | gate 1.0e-01 | 2.40x
+#   reject_k5_worst_row_correlation: obs 0.9999880 (O2:K5_newt_rej)  | gate 0.9999  | 8.34x
+#   reject_k5_w_frobenius_rel      : obs 1.752e-03 (O2:K5_newt_rej)  | gate 5.0e-03 | 2.85x
+#   reject_k5_row_scale_tol        : obs 3.481e-03 (O2:K5_newt_rej)  | gate 1.0e-02 | 2.87x
+#   reject_k5_density_nrmse        : obs 5.740e-01 (O2:K5_newt_rej)  | gate 1.20    | 2.09x
+#   free_init_ll_relative          : obs 3.786e-05 (O3:free_seed3)   | gate 1.0e-04 | 2.64x
+#   free_init_worst_row_correlation: obs 0.9996351 (O3:free_seed2)   | gate 0.999   | 2.74x
+#   free_init_w_frobenius_rel      : obs 4.821e-03 (O3:free_seed2)   | gate 2.0e-02 | 4.15x
+#   free_init_density_nrmse        : obs 2.035e-01 (O3:free_seed2:b) | gate 0.50    | 2.46x
+#   rejection_jaccard              : obs 1.000000  (all 6 reject)    | gate 0.99    | ceiling 1.0 (inf)
+#   rejected_count_difference      : obs 0         (all 6 reject)    | gate 1       | discrete count (obs=0)
+#   planted_outlier_recall         : obs 1.000000  (all 6 reject)    | gate 0.90    | ceiling 1.0 (inf)
+#   multi_ll_relative              : obs 1.804e-06 (O2:M3_seed2)     | gate 1.0e-05 | 5.54x
+#   multi_ll_traj_max_abs          : obs 1.128e-04 (O3:M2_seed0)     | gate 5.0e-04 | 4.43x
+#   multi_worst_row_correlation    : obs 0.99999928 (O3:M3_seed2)    | gate 0.99999 | 13.82x
+#   multi_w_frobenius_rel          : obs 5.642e-04 (O3:M3_seed2)     | gate 2.0e-03 | 3.54x
+#   multi_row_scale_tol            : obs 1.878e-04 (O3:M3_seed2)     | gate 1.0e-03 | 5.32x
+#   multi_c_max_abs                : obs 4.678e-17 (O3:M2_seed2)     | gate 1.0e-06 | 2.14e10x
+#   model_weight_mean_absolute     : obs 7.216e-16 (O2:M3_seed0)     | gate 1.0e-04 | 1.39e11x
+#   posterior_mean_absolute        : obs 5.551e-20 (O3:M3_seed2)     | gate 1.0e-04 | 1.80e15x
 THRESHOLDS = {
     # Deterministic fix_init=True single-model gates (no-reject & K<=3 reject)
-    "single_ll_relative": 5e-6,
-    "single_ll_traj_max_abs": 2e-4,
+    "single_ll_relative": 1e-5,
+    "single_ll_traj_max_abs": 5e-4,
     "single_worst_row_correlation": 0.99999,
     "single_w_frobenius_rel": 1e-3,
     "single_row_scale_tol": 1e-3,
     "single_c_max_abs": 1e-6,
-    "density_nrmse": 1e-2,
+    "density_nrmse": 1.5e-2,
     # Deterministic fix_init=True over-parameterized K>3 + outlier rejection gates
     "reject_k5_ll_relative": 5e-4,
     "reject_k5_ll_traj_max_abs": 0.1,
     "reject_k5_worst_row_correlation": 0.9999,
     "reject_k5_w_frobenius_rel": 5e-3,
     "reject_k5_row_scale_tol": 1e-2,
-    "reject_k5_density_nrmse": 0.65,
+    "reject_k5_density_nrmse": 1.20,
     # Free-init (fix_init=False) converged-solution gates
     "free_init_ll_relative": 1e-4,
     "free_init_worst_row_correlation": 0.999,
     "free_init_w_frobenius_rel": 2e-2,
-    "free_init_density_nrmse": 0.25,
+    "free_init_density_nrmse": 0.50,
     # Sample-rejection gates (non-vacuous: reference_rejected > 0 required)
     "rejection_jaccard": 0.99,
     "rejected_count_difference": 1,
     "planted_outlier_recall": 0.90,
-    # Multi-model gates
+    # Symmetric multi-model check gates (fix_init=True; see docs/backlog/parity.md:8)
     "multi_ll_relative": 1e-5,
     "multi_ll_traj_max_abs": 5e-4,
     "multi_worst_row_correlation": 0.99999,
@@ -139,6 +162,15 @@ def load_cell(path: Path, task_index: int) -> dict:
     )
     row["pcakeep"] = int(row["pcakeep"]) if "pcakeep" in row and row["pcakeep"] != "" else 0
     row["device"] = (row.get("device") or "cpu").strip().lower()
+    if not row.get("category"):
+        if row["device"] == "gpu":
+            row["category"] = "gpu"
+        elif not row["fix_init"]:
+            row["category"] = "free_init"
+        elif row["num_models"] > 1:
+            row["category"] = "symmetric_single_model_check"
+        else:
+            row["category"] = "single_model"
     return row
 
 

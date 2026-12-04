@@ -129,17 +129,48 @@ python scripts/parity/build_fig2_evidence.py \
 
 ---
 
-## 5. Known Scope Boundaries
+## 5. Pass/Fail Gate Calibration & Transparency
 
-- **Multi-model deterministic symmetry breaking (`R3-02`):** `jamica` implements
-  full multi-model AMICA (`num_models > 1`), and parity cells evaluate exact
-  final-iterate posteriors (`compute_final_posteriors`) and model weights.
-  However, `jamica` `origin/main` (`3b28134`) does not yet accept 3D per-model
-  `init_weights`/`init_params` for `num_models > 1`, so `fix_init=True`
-  multi-model cells remain symmetry-collapsed (`symmetry_collapsed=True` is
-  logged explicitly in cell JSONs). Deterministic non-degenerate multi-model
-  parity is tracked in `docs/backlog/parity.md` pending upstream `jamica` 3D
-  warm-start support.
+> **Calibration disclosure:** All regression gates in `scripts/parity/run_manifest_cell.py` (`THRESHOLDS`) were calibrated directly from `fir` CPU A/B validation job `8452383` (node `fc30555`, AMD EPYC 9655, `-O2` vs `-O3 -march=native`, `jamica fa1fe4b`). Consequently, job `8452383`'s `25/25 PASS` is **by construction**; these gates act as future regression guards rather than an independent pass-count benchmark. **Manuscript and supplementary tables report measured numerical values (ΔLL/LL, worst matched row |r|, aligned W Frobenius error, pooled density nRMSE), not pass counts.**
+
+Every continuous gate enforces at least a `2×` safety margin over the worst observed value across both `-O2` and `-O3 -march=native` in job `8452383` (`gate / worst_obs` for upper bounds; `(1 - gate) / (1 - worst_obs)` for correlation lower bounds):
+
+| Gate | Worst observed (`8452383`) | Gate | Margin | Notes |
+|---|---:|---:|---:|---|
+| `single_ll_relative` | `2.873e-06` (`O2:single_K3_newton_reject`) | `1.0e-05` | `3.48×` | Single-model `fix_init=1` (`K<=3` / no-reject) |
+| `single_ll_traj_max_abs` | `1.843e-04` (`O2:single_K3_newton_reject`) | `5.0e-04` | `2.71×` | Trajectory max abs diff |
+| `single_worst_row_correlation` | `0.99999962` (`O2:real_ds004505_sub01_pca32_newton`) | `0.99999` | `26.24×` | Margin on `1 - r` |
+| `single_w_frobenius_rel` | `3.216e-04` (`O3:real_ds004505_sub01_pca32_newton`) | `1.0e-03` | `3.11×` | Sensor-space aligned W Frobenius rel error |
+| `single_row_scale_tol` | `2.271e-04` (`O2:single_K3_newton_indep_sphere_pca4`) | `1.0e-03` | `4.40×` | `max(|row_scale - 1|)` |
+| `single_c_max_abs` | `6.567e-17` (`O2:real_ds004505_sub01_pca32_newton`) | `1.0e-06` | `1.52e10×` | Center vector max abs diff |
+| `density_nrmse` | `5.411e-03` (`O2:multi_M2_K3_newton_seed0:alpha`) | `1.5e-02` | `2.77×` | Pooled `M*C*K` `nRMSE/IQR` (`K<=3` / no-reject) |
+| `reject_k5_ll_relative` | `1.410e-04` (`O3:single_K5_newton_reject`) | `5.0e-04` | `3.55×` | Over-parameterized `K=5` + rejection |
+| `reject_k5_ll_traj_max_abs` | `4.167e-02` (`O2:single_K5_newton_reject`) | `1.0e-01` | `2.40×` | Over-parameterized `K=5` + rejection |
+| `reject_k5_worst_row_correlation` | `0.9999880` (`O2:single_K5_newton_reject`) | `0.9999` | `8.34×` | Margin on `1 - r` |
+| `reject_k5_w_frobenius_rel` | `1.752e-03` (`O2:single_K5_newton_reject`) | `5.0e-03` | `2.85×` | Aligned W Frobenius rel error |
+| `reject_k5_row_scale_tol` | `3.481e-03` (`O2:single_K5_newton_reject`) | `1.0e-02` | `2.87×` | `max(|row_scale - 1|)` |
+| `reject_k5_density_nrmse` | `0.5740` (`O2:single_K5_newton_reject:rho`; O3 `0.0963`) | `1.20` | `2.09×` | Tail-component ridge under `K=5` + rejection |
+| `free_init_ll_relative` | `3.786e-05` (`O3:free_init_K3_newton_seed3`) | `1.0e-04` | `2.64×` | Independent RNG init (5 seeds, 500 iters) |
+| `free_init_worst_row_correlation` | `0.9996351` (`O3:free_init_K3_newton_seed2`) | `0.999` | `2.74×` | Margin on `1 - r` |
+| `free_init_w_frobenius_rel` | `4.821e-03` (`O3:free_init_K3_newton_seed2`) | `2.0e-02` | `4.15×` | Aligned W Frobenius rel error |
+| `free_init_density_nrmse` | `0.2035` (`O3:free_init_K3_newton_seed2:beta`) | `0.50` | `2.46×` | Mixture-scale ridge under free init |
+| `rejection_jaccard` | `1.000000` (all 6 reject cells) | `0.99` | ceiling `1.0` | Bounded `[0, 1]` score; observed hit ceiling |
+| `rejected_count_difference` | `0` (all 6 reject cells) | `1` | `obs=0, tol=1` | Discrete integer count (±1 boundary sample) |
+| `planted_outlier_recall` | `1.000000` (all 6 reject cells) | `0.90` | ceiling `1.0` | Bounded `[0, 1]` score; observed hit ceiling |
+| `multi_ll_relative` | `1.804e-06` (`O2:multi_M3_K3_newton_seed2`) | `1.0e-05` | `5.54×` | Symmetric single-model check (`fix_init=1`) |
+| `multi_ll_traj_max_abs` | `1.128e-04` (`O3:multi_M2_K3_newton_seed0`) | `5.0e-04` | `4.43×` | Trajectory max abs diff |
+| `multi_worst_row_correlation` | `0.99999928` (`O3:multi_M3_K3_newton_seed2`) | `0.99999` | `13.82×` | Margin on `1 - r` |
+| `multi_w_frobenius_rel` | `5.642e-04` (`O3:multi_M3_K3_newton_seed2`) | `2.0e-03` | `3.54×` | Aligned W Frobenius rel error |
+| `multi_row_scale_tol` | `1.878e-04` (`O3:multi_M3_K3_newton_seed2`) | `1.0e-03` | `5.32×` | `max(|row_scale - 1|)` |
+| `multi_c_max_abs` | `4.678e-17` (`O3:multi_M2_K3_newton_seed2`) | `1.0e-06` | `2.14e10×` | Center vector max abs diff |
+| `model_weight_mean_absolute` | `7.216e-16` (`O2:multi_M3_K3_newton_seed0`) | `1.0e-04` | `1.39e11×` | Model weights `gm` |
+| `posterior_mean_absolute` | `5.551e-20` (`O3:multi_M3_K3_newton_seed2`) | `1.0e-04` | `1.80e15×` | Final-iterate recomputed posteriors |
+
+---
+
+## 6. Known Scope Boundaries
+
+- **No multi-model parity claim until `jamica` supports per-model initialization (`docs/backlog/parity.md:8`):** Although `jamica` implements multi-model AMICA (`num_models > 1`), `jamica` `origin/main` (`3b28134`) ignores `init_weights`/`init_params` when `num_models > 1`. Consequently, the 6 `fix_init=1` multi-model cells in `manifests/parity_cells.csv` are explicitly labeled `category=symmetric_single_model_check` (all 6 have `symmetry_collapsed=True`, testing `M` identical copies of the single model rather than non-degenerate multi-model separation). `aggregate_manifest.py` counts them separately (`symmetric_single_model_check_cells=6`, `true_multimodel_parity_cells=0`). **No multi-model parity claim is made until `jamica` supports per-model initialization (`docs/backlog/parity.md:8`).**
 - **Free-init convergence cells (`fix_init=False`):** Fortran and `jamica` use
   independent RNG streams, so free-init cells (5 seeds) gate on converged final
   solutions (relative LL, matched unmixing cosine similarity, aligned Frobenius

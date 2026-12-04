@@ -41,9 +41,11 @@ def test_expanded_manifest_covers_real_eeg_free_init_and_gpu_and_matches_csv():
     rows = list(manifest_rows())
     ids = [row["cell_id"] for row in rows]
     assert len(ids) == len(set(ids))
-    # Original 12 single-model + 6 multi-model deterministic synthetic cells retained
+    # Original 12 single-model + 6 symmetric multi-model check cells retained
     assert sum(row["cell_id"].startswith("single_") for row in rows) >= 12
-    assert sum(row["num_models"] > 1 for row in rows) >= 6
+    sym_rows = [row for row in rows if row.get("category") == "symmetric_single_model_check"]
+    assert len(sym_rows) == 6
+    assert all(int(row["num_models"]) > 1 and int(row["fix_init"]) == 1 for row in sym_rows)
     # R3-10 additions: real-EEG pcakeep < n_channels, >=5 free-init seeds, 1 GPU cell
     real_eeg_cells = [row for row in rows if row.get("fixture_type", "").startswith("ds004")]
     assert len(real_eeg_cells) >= 1
@@ -519,6 +521,68 @@ def test_aggregate_manifest_reads_manifest_csv_and_embeds_provenance(tmp_path):
     assert summary["provenance"]["fortran_sha256s"] == ["a" * 64]
     assert summary["provenance"]["jamica_commits"] == ["fa1fe4b"]
     assert summary["provenance"]["provenance_consistent"] is True
+
+
+def test_aggregate_manifest_separates_symmetric_checks_from_true_multimodel(tmp_path):
+    from scripts.parity import aggregate_manifest
+
+    manifest_csv = tmp_path / "mini_multi.csv"
+    manifest_csv.write_text(
+        "cell_id,category,fixture_type,num_models,num_mix,do_newton,do_reject,fix_init,shared_sphere,pcakeep,device,seed,max_iter\n"
+        "single_ok,single_model,synthetic,1,3,1,0,1,1,6,cpu,42,200\n"
+        "sym_m2,symmetric_single_model_check,synthetic,2,3,1,0,1,1,6,cpu,0,300\n"
+        "free_s0,free_init,synthetic,1,3,1,0,0,0,6,cpu,0,500\n",
+        encoding="utf-8",
+    )
+    in_dir = tmp_path / "in"
+    in_dir.mkdir()
+    out_dir = tmp_path / "out"
+
+    def _write(cid, num_models, fix_init, category, collapsed=False):
+        (in_dir / f"{cid}.json").write_text(
+            json.dumps(
+                {
+                    "cell": {
+                        "cell_id": cid,
+                        "category": category,
+                        "num_models": num_models,
+                        "num_mix": 3,
+                        "fix_init": fix_init,
+                        "seed": 0,
+                        "device": "cpu",
+                    },
+                    "metrics": {
+                        "final_ll_relative_difference": 1e-8,
+                        "worst_matched_row_correlation": 0.999999,
+                        **({"symmetry_collapsed": collapsed} if num_models > 1 else {}),
+                    },
+                    "checks": {"final_ll": True, "unmixing": True},
+                    "passed": True,
+                    "fortran_sha256": "a" * 64,
+                    "jamica_provenance": {"jamica_commit": "fa1fe4b", "jamica_version": "0.3.0"},
+                    "provenance": {"repositories": [{"commit": "d13100a"}]},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    _write("single_ok", 1, True, "single_model")
+    _write("sym_m2", 2, True, "symmetric_single_model_check", collapsed=True)
+    _write("free_s0", 1, False, "free_init")
+
+    aggregate_manifest.main(
+        ["--manifest", str(manifest_csv), "--input-dir", str(in_dir), "--output-dir", str(out_dir)]
+    )
+    summary = json.loads((out_dir / "parity_summary.json").read_text())
+    assert summary["expected_cells"] == 3
+    assert summary["single_model_cells"] == 1
+    assert summary["symmetric_single_model_check_cells"] == 1
+    assert summary["true_multimodel_parity_cells"] == 0
+    assert summary["free_init_cells"] == 1
+    assert summary["gpu_cells"] == 0
+    assert summary["symmetry_collapsed_count"] == 1
+    assert "No true multi-model parity claim" in summary["multimodel_parity_note"]
+
 
 
 # ---------------------------------------------------------------------------
