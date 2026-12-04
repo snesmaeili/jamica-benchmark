@@ -5,8 +5,9 @@ map, fit a single equivalent dipole with `mne.fit_dipole` against a spherical
 4-shell BEM head model and report ``residual_variance_percent = 100 - GOF``.
 
 This is the **true** dipolarity (not ICLabel-proxy). Frank 2022 uses
-radii 71/72/79/85 mm and conductances 0.33/0.0042/1/0.33 S/m for the
-4-shell sphere; those are the defaults below.
+radii 71/72/79/85 mm and conductances 0.33/1.0/0.0042/0.33 S/m
+(brain/CSF/skull/scalp, inside-out) for the 4-shell sphere; those are
+the defaults below.
 
 Usage (Python)::
 
@@ -31,7 +32,7 @@ SPHERE_FRANK_2022 = dict(
     r0=(0.0, 0.0, 0.0),
     head_radius=0.085,                  # outer scalp radius in metres (85 mm)
     relative_radii=(71/85, 72/85, 79/85, 1.0),
-    sigmas=(0.33, 0.0042, 1.0, 0.33),   # brain / skull / CSF / scalp (S/m)
+    sigmas=(0.33, 1.0, 0.0042, 0.33),   # brain / CSF / skull / scalp (S/m)
 )
 
 

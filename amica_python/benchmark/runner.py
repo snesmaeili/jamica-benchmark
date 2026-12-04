@@ -977,7 +977,7 @@ def compute_v3_artifacts(ica, raw):
                 "dipole_x": _json_safe_array(rv_df["dipole_x"].tolist()),
                 "dipole_y": _json_safe_array(rv_df["dipole_y"].tolist()),
                 "dipole_z": _json_safe_array(rv_df["dipole_z"].tolist()),
-                "method": "mne.fit_dipole with Frank 2022 4-shell sphere (r=71/72/79/85 mm, σ=0.33/0.0042/1/0.33)",
+                "method": "mne.fit_dipole with Frank 2022 4-shell sphere (r=71/72/79/85 mm, σ=0.33/1.0/0.0042/0.33)",
                 **summarize_near_dipolar(rv_df, thresholds=(5.0, 10.0)),
             }
         except Exception as exc:
