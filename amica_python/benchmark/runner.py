@@ -1023,7 +1023,7 @@ def compute_v3_artifacts(ica, raw):
             **cmir.to_dict(),
             "definition": "Frank 2022 eq. (5): Σh(X_pca_i) - Σh(Y_i) + log2|det W|",
             "computed_in": "retained_pca_rank_space",
-            "estimator": "100-bin histogram, ±5 sd clip, no z-score (raw amplitudes in retained-rank space)",
+            "estimator": "100-bin unclipped histogram in bits with Miller-Madow bias correction (D11; no ±5 SD clip, no z-score)",
         }
     except Exception as exc:
         artifacts["complete_mir"] = {

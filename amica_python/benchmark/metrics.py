@@ -58,19 +58,47 @@ def _zscore_rows(arr: np.ndarray) -> np.ndarray:
     return (arr - mu) / sd
 
 
-def entropy_histogram(x: np.ndarray, n_bins: int = 100, clip_sd: float | None = 5.0) -> float:
-    """1D differential entropy from a histogram, in bits.
+def _miller_madow_entropy_bias_bits(k_nonzero: int, n_samples: float) -> float:
+    """First-order Miller-Madow entropy bias correction in bits: (K_nz - 1) / (2 * N * ln 2).
 
-    Returns h(X) = -sum_k p_k * log2(p_k) + log2(bin_width).
-    The +log2(bin_width) term reintroduces the continuous reference so
-    sum_i h(x_i) - sum_i h(y_i) + log2|det W| is dimensionally correct.
+    Reference: Miller (1955), "Note on the bias of information estimates";
+    Paninski (2003), "Estimation of Entropy and Mutual Information",
+    Neural Computation 15(6):1191-1253.
+    """
+    if n_samples <= 0 or k_nonzero <= 1:
+        return 0.0
+    return float(k_nonzero - 1) / (2.0 * float(n_samples) * float(np.log(2.0)))
 
-    Scale invariance: for any s != 0, ``h(s * x) == h(x) + log2(|s|)`` holds
-    identically with ``clip_sd`` enabled (bounds scale linearly with ``sd``) or
-    disabled. Note (R5-09): ``clip_sd=5.0`` prevents isolated extreme artifact
-    spikes from collapsing bin resolution across the core distribution, at the
-    cost of slightly underestimating extreme heavy-tail entropy beyond +-5 SD;
-    pass ``clip_sd=None`` for unclipped sensitivity checks.
+
+def entropy_histogram(
+    x: np.ndarray,
+    n_bins: int = 100,
+    clip_sd: float | None = None,
+    *,
+    bias_correction: str = "miller_madow",
+) -> float:
+    """1D differential entropy from an unclipped histogram, in **bits** (base-2 log).
+
+    Shared D11 estimator used by ``complete_mir``, ``complete_mir_from_ica``,
+    and ``scripts/heldout/core.py::complete_mir_from_fitted_ica``:
+
+        h_MM_bits(X) = -sum_{p_k > 0} p_k * log2(p_k)
+                       + (K_nonzero - 1) / (2 * N * ln 2)
+                       + log2(bin_width)
+
+    Design (D11 / R4-05 / R5-09):
+      * Base-2 logarithm (``np.log2``) directly in bits.
+      * No ``±5 SD`` clipping: bins span ``[min(x), max(x)]`` so heavy-tailed
+        ICA sources are not piled into boundary bins. The ``clip_sd`` parameter
+        is retained only for call-signature backwards compatibility (e.g.
+        ``scripts/heldout/core.py``) and is ignored.
+      * Miller-Madow first-order bias correction (Miller 1955; Paninski 2003)
+        by default (``bias_correction="miller_madow"``; pass ``"none"`` for
+        raw plug-in MLE).
+      * Exact scale invariance: for any ``s != 0``,
+        ``h(s * x) == h(x) + log2(|s|)`` holds identically because ``[min, max]``
+        and ``bin_width`` scale by ``|s|`` while bin probabilities and
+        ``K_nonzero`` are unchanged.
 
     Parameters
     ----------
@@ -79,34 +107,37 @@ def entropy_histogram(x: np.ndarray, n_bins: int = 100, clip_sd: float | None = 
     n_bins : int
         Number of histogram bins (default 100).
     clip_sd : float, optional
-        Clip values to +- clip_sd standard deviations before binning. None to
-        disable. Default 5.0 (matches Frank 2022 and held-out CV evaluator).
+        Deprecated / ignored per D11 (no ``±5 SD`` clipping). Kept for
+        call-signature compatibility.
+    bias_correction : {'miller_madow', 'none'}, default 'miller_madow'
+        Apply Miller-Madow entropy bias correction in bits.
     """
+    if bias_correction not in ("miller_madow", "none"):
+        raise ValueError(
+            f"Unknown bias_correction {bias_correction!r}; expected 'miller_madow' or 'none'"
+        )
+    del clip_sd  # D11: no +-5 SD clipping; kept in signature for caller compatibility
     x = np.asarray(x, dtype=float).ravel()
+    x = x[np.isfinite(x)]
     if x.size < 2:
         return float("nan")
-    mu = float(np.nanmean(x))
-    sd = float(np.nanstd(x))
-    if sd <= 0:
+    lo, hi = float(x.min()), float(x.max())
+    if hi <= lo:
         return float("nan")
-    if clip_sd is None:
-        lo, hi = float(np.nanmin(x)), float(np.nanmax(x))
-    else:
-        lo, hi = mu - clip_sd * sd, mu + clip_sd * sd
-        x = np.clip(x, lo, hi)
-    edges = np.linspace(lo, hi, n_bins + 1)
+    edges = np.linspace(lo, hi, int(n_bins) + 1)
     counts, _ = np.histogram(x, bins=edges)
     total = float(counts.sum())
     if total <= 0:
         return float("nan")
     p = counts.astype(float) / total
-    bin_width = (hi - lo) / n_bins
+    bin_width = (hi - lo) / float(n_bins)
     if bin_width <= 0:
         return float("nan")
-    log2 = np.log(2.0)
     nz = p > 0
-    h_disc = -float(np.sum(p[nz] * np.log(p[nz]))) / log2  # in bits
-    return h_disc + np.log2(bin_width)
+    h_disc = -float(np.sum(p[nz] * np.log2(p[nz])))  # in bits
+    if bias_correction == "miller_madow":
+        h_disc += _miller_madow_entropy_bias_bits(int(np.count_nonzero(nz)), total)
+    return h_disc + float(np.log2(bin_width))
 
 
 def knn_1d_distances(x: np.ndarray, k: int = 5) -> np.ndarray:
@@ -263,7 +294,6 @@ def pairwise_mi_matrix(
         _bin_edges_1d(X[i], n_bins, binning=binning, clip_sd=clip_sd)
         for i in range(n)
     ]
-    ln2 = float(np.log(2.0))
     pmi = np.zeros((n, n), dtype=float)
     for i in range(n - 1):
         ei = row_edges[i]
@@ -283,7 +313,13 @@ def pairwise_mi_matrix(
                 k_xy_nz = int(np.count_nonzero(hist))
                 k_x_nz = int(np.count_nonzero(px))
                 k_y_nz = int(np.count_nonzero(py))
-                mm_bias_bits = (k_xy_nz - k_x_nz - k_y_nz + 1) / (2.0 * total * ln2)
+                # I_MM = H_MM(X) + H_MM(Y) - H_MM(X, Y)
+                #      = I_MLE - (K_xy_nz - K_x_nz - K_y_nz + 1) / (2 * N * ln 2)
+                mm_bias_bits = (
+                    _miller_madow_entropy_bias_bits(k_xy_nz, total)
+                    - _miller_madow_entropy_bias_bits(k_x_nz, total)
+                    - _miller_madow_entropy_bias_bits(k_y_nz, total)
+                )
                 mi_bits -= mm_bias_bits
             pmi[i, j] = pmi[j, i] = mi_bits
     return pmi
@@ -368,7 +404,7 @@ def complete_mir(
     sfreq_hz: float,
     *,
     n_bins: int = 100,
-    clip_sd: float | None = 5.0,
+    clip_sd: float | None = None,
     max_samples: int | None = 20_000,
     rng_seed: int = 42,
     subspace_mode: bool = False,
@@ -609,7 +645,7 @@ def complete_mir_from_ica(
     ica,
     *,
     n_bins: int = 100,
-    clip_sd: float | None = 5.0,
+    clip_sd: float | None = None,
     max_samples: int | None = 20_000,
     rng_seed: int = 42,
 ) -> CompleteMIR:
