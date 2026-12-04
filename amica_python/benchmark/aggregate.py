@@ -127,7 +127,7 @@ def discover_runs(results_dir: Path):
 
         run_id = _content_run_id(data_block.get("subject", "?"), tag, payload, data_block)
         method_label = METHOD_DISPLAY.get(tag, payload.get("method") or tag)
-        hardware = payload.get("hostname") or run_block.get("hostname")
+        hardware = _resolve_hardware(device, payload, run_block)
         yield RunPayload(
             dataset=data_block.get("dataset", "?"),
             subject=data_block.get("subject", "?"),
@@ -152,6 +152,32 @@ def _safe_get(d, *keys, default=None):
             return default
         cur = cur[k]
     return cur
+
+
+def _resolve_hardware(device: str | None, payload: dict, run_block: dict) -> str | None:
+    """Resolve compute hardware (GPU model or CPU model) instead of cluster hostname (R4-13)."""
+    dev_lower = str(device or "").strip().lower()
+    prov = run_block.get("provenance") if isinstance(run_block, dict) else None
+    if dev_lower in ("gpu", "cuda", "rocm"):
+        for cand in (
+            payload.get("runtime_device"),
+            _safe_get(prov, "device"),
+            _safe_get(prov, "gpu_slice"),
+        ):
+            if cand and str(cand).strip().lower() not in ("gpu", "cuda"):
+                return str(cand)
+    else:
+        for cand in (
+            _safe_get(prov, "cpu_model"),
+            run_block.get("cpu_model") if isinstance(run_block, dict) else None,
+            payload.get("cpu_model"),
+            payload.get("runtime_device"),
+            _safe_get(prov, "device"),
+        ):
+            if cand and str(cand).strip().lower() not in ("cpu", "tfrt_cpu_0"):
+                return str(cand)
+    # Fallback for legacy JSONs lacking device/CPU model strings
+    return payload.get("hostname") or (run_block.get("hostname") if isinstance(run_block, dict) else None)
 
 
 def _git_commit(cwd: Path) -> str | None:
@@ -224,7 +250,12 @@ def _impl_identity(run: RunPayload):
     return None, None, None
 
 
-def benchmark_row(run: RunPayload, agg_meta: dict | None = None) -> dict:
+def benchmark_row(
+    run: RunPayload,
+    agg_meta: dict | None = None,
+    *,
+    n_subjects: int = 1,
+) -> dict:
     p = run.payload
     d = run.data_block
     if agg_meta is None:
@@ -263,10 +294,10 @@ def benchmark_row(run: RunPayload, agg_meta: dict | None = None) -> dict:
         "rank": p.get("rank") or d.get("rank"),
         "kappa_channels": d.get("kappa_channels"),
         "kappa_effective": d.get("kappa_effective"),
-        "highpass": p.get("highpass_hz") or d.get("hp_freq"),
-        "lowpass": p.get("lowpass_hz"),
-        "notch": p.get("notch_hz"),
-        "reference": p.get("reference"),
+        "highpass": p.get("highpass_hz") or d.get("highpass_hz") or d.get("hp_freq"),
+        "lowpass": p.get("lowpass_hz") if p.get("lowpass_hz") is not None else d.get("lowpass_hz"),
+        "notch": p.get("notch_hz") if p.get("notch_hz") is not None else d.get("notch_hz"),
+        "reference": p.get("reference") or d.get("reference"),
         "random_seed": seed,
         "n_iter_requested": p.get("max_iter") or p.get("n_iter"),
         "n_iter_actual": p.get("actual_n_iter") or p.get("n_iter"),
@@ -274,7 +305,7 @@ def benchmark_row(run: RunPayload, agg_meta: dict | None = None) -> dict:
         "tol": p.get("tol") if p.get("tol") is not None else p.get("w_change"),
         "converged_before_cap": p.get("converged_before_cap"),
         "fit_runtime_s": p.get("runtime_s"),
-        "total_runtime_s": p.get("runtime_s"),
+        "total_runtime_s": p.get("total_runtime_s"),
         "jit_compile_s": p.get("jit_compile_s"),
         "steady_iter_s": p.get("steady_iter_s"),
         "dtype": p.get("dtype"),
@@ -306,26 +337,33 @@ def benchmark_row(run: RunPayload, agg_meta: dict | None = None) -> dict:
         # somewhere resolvable (the committed paper CSVs had broken Windows paths).
         "result_path": run.json_path.as_posix(),
         "figure_status": "ok",
-        "claims_allowed": _claims_for_one_row(d, p),
+        "claims_allowed": _claims_for_one_row(d, p, n_subjects=n_subjects),
         "notes": "",
     }
 
 
-def _claims_for_one_row(data_block: dict, payload: dict) -> str:
-    """Per-row claims verdict; whole-cohort verdict is recomputed downstream
-    in `viz._run_mode_label` based on the full DataFrame.
-    """
+def _claims_for_one_row(data_block: dict, payload: dict, *, n_subjects: int = 1) -> str:
+    """Claims verdict using the dataset's aggregated subject count (R4-13)."""
     from .schema import claims_allowed_for
     k_ch = data_block.get("kappa_channels")
-    return claims_allowed_for(k_ch, n_subjects=1)
+    return claims_allowed_for(k_ch, n_subjects=int(n_subjects))
 
 
 def component_rows(run: RunPayload):
+    """Per-component rows for ``component_metrics.csv``.
+
+    When ``iclabel.class_probs`` is recorded (full 7-class probability matrix),
+    ``iclabel_brain`` / ``iclabel_muscle`` / ``iclabel_eye`` carry the true
+    per-component probability for every component (R4-13). For legacy JSONs
+    recording only 1-D argmax ``probs``, non-argmax classes are ``None`` and
+    ``notes`` explicitly records ``iclabel_argmax_only``.
+    """
     p = run.payload
     iclabel = p.get("iclabel") if isinstance(p.get("iclabel"), dict) else {}
     has_icl = isinstance(iclabel, dict) and "error" not in iclabel
     labels = iclabel.get("labels") if has_icl else None
     probs = iclabel.get("probs") if has_icl else None
+    class_probs = iclabel.get("class_probs") if (has_icl and isinstance(iclabel.get("class_probs"), dict)) else None
     kurt_vals = _safe_get(p, "kurtosis", "kurtosis_values")
     dipolarity = p.get("dipolarity") if isinstance(p.get("dipolarity"), dict) else {}
     rho_per_ic = dipolarity.get("rho_per_ic") if isinstance(dipolarity, dict) and "error" not in dipolarity else None
@@ -334,6 +372,17 @@ def component_rows(run: RunPayload):
     dipole_z_arr = dipolarity.get("dipole_z") if isinstance(dipolarity, dict) else None
     n_comp = int(p.get("n_components") or 0)
     rows = []
+
+    def _cls_prob(cls_key: str, aliases: tuple[str, ...], idx: int, label_i, prob_i):
+        if class_probs is not None:
+            arr = class_probs.get(cls_key)
+            if arr is not None and idx < len(arr) and arr[idx] is not None:
+                return float(arr[idx])
+        if label_i in aliases and prob_i is not None:
+            return float(prob_i)
+        return None
+
+    row_note = "" if (not has_icl or class_probs is not None) else "iclabel_argmax_only"
     for i in range(n_comp):
         label_i = (labels[i] if labels and i < len(labels) else None)
         prob_i = (probs[i] if probs and i < len(probs) else None)
@@ -347,29 +396,45 @@ def component_rows(run: RunPayload):
             "dipole_x": float(dipole_x_arr[i]) if dipole_x_arr and i < len(dipole_x_arr) and dipole_x_arr[i] is not None else None,
             "dipole_y": float(dipole_y_arr[i]) if dipole_y_arr and i < len(dipole_y_arr) and dipole_y_arr[i] is not None else None,
             "dipole_z": float(dipole_z_arr[i]) if dipole_z_arr and i < len(dipole_z_arr) and dipole_z_arr[i] is not None else None,
-            "iclabel_brain": float(prob_i) if (label_i == "brain" and prob_i is not None) else None,
-            "iclabel_muscle": float(prob_i) if (label_i in ("muscle", "muscle artifact") and prob_i is not None) else None,
-            "iclabel_eye": float(prob_i) if (label_i in ("eye", "eye blink") and prob_i is not None) else None,
+            "iclabel_brain": _cls_prob("brain", ("brain",), i, label_i, prob_i),
+            "iclabel_muscle": _cls_prob("muscle", ("muscle", "muscle artifact"), i, label_i, prob_i),
+            "iclabel_eye": _cls_prob("eye", ("eye", "eye blink"), i, label_i, prob_i),
             "kurtosis": float(kurt_vals[i]) if (kurt_vals and i < len(kurt_vals) and kurt_vals[i] is not None) else None,
             "variance_explained": None,
             "topomap_path": None,
-            "notes": "",
+            "notes": row_note,
         })
     return rows
 
 
 def iteration_trace_rows(run: RunPayload):
-    """AMICA per-iteration log-likelihood + (when available) per-iter MIR/PMI.
+    """AMICA per-iteration log-likelihood + cumulative elapsed_s (R4-13).
 
-    Currently only `log_likelihood` is persisted per iter by AMICA-Python's wrapper;
-    the other columns are filled with NaN for now. Bumping this to write live MIR
-    per iteration requires hooking AMICA's fit loop.
+    Uses ``convergence.elapsed_times`` when available; otherwise computes
+    cumulative sums of ``convergence.iteration_times`` so ``elapsed_s`` is
+    always monotonic cumulative wall time rather than per-step durations.
     """
     conv = run.payload.get("convergence")
     if not isinstance(conv, dict):
         return []
     ll = conv.get("log_likelihood") or []
+    elapsed_times = conv.get("elapsed_times") or []
     iter_times = conv.get("iteration_times") or []
+
+    cum_elapsed: list[float | None] = []
+    if elapsed_times and len(elapsed_times) >= len(ll):
+        cum_elapsed = [float(x) if x is not None else None for x in elapsed_times[: len(ll)]]
+    elif iter_times:
+        running = 0.0
+        for idx in range(len(ll)):
+            if idx < len(iter_times) and iter_times[idx] is not None:
+                running += float(iter_times[idx])
+                cum_elapsed.append(running)
+            else:
+                cum_elapsed.append(None)
+    else:
+        cum_elapsed = [None] * len(ll)
+
     rows = []
     for i, ll_i in enumerate(ll):
         rows.append({
@@ -383,7 +448,7 @@ def iteration_trace_rows(run: RunPayload):
             "remnant_pmi_percent": None,
             "step_size": None,
             "gradient_norm": None,
-            "elapsed_s": float(iter_times[i]) if i < len(iter_times) and iter_times[i] is not None else None,
+            "elapsed_s": cum_elapsed[i] if i < len(cum_elapsed) else None,
         })
     return rows
 
@@ -428,7 +493,7 @@ def summary_table(results_dir, subject=None, *, prefer_fixed=True):
             continue
         data = doc.get("_data", {}) or {}
         sub = data.get("subject")
-        if subject is not None and sub != f"sub-{int(subject):02d}":
+        if subject is not None and sub not in (f"sub-{int(subject):02d}", f"sub-{int(subject):03d}"):
             continue
         method_key = next(
             (k for k in ("amica", "picard", "fastica", "infomax") if k in doc),
@@ -547,12 +612,14 @@ def kappa_subsampling_table(
                 "mir_kbits_s": cm.get("kbits_per_sec", float("nan")) if "error" not in cm else float("nan"),
                 "remnant_pmi_percent": pmi.get("remnant_PMI_percent", float("nan")) if "error" not in pmi else float("nan"),
             }
-            # Near-dipolar % at each requested RV cutoff (None-safe).
+            # Near-dipolar % at each requested RV cutoff, counting failed/None fits
+            # as non-dipolar in the denominator (R4-08).
             if rho_per_ic:
+                n_total_ic = len(rho_per_ic)
                 rv = np.asarray([r for r in rho_per_ic if r is not None], dtype=float)
                 for c in nd_cutoffs:
                     key = f"nd_{int(c) if float(c).is_integer() else c}_percent"
-                    row[key] = float(100.0 * (rv <= c).mean()) if rv.size else float("nan")
+                    row[key] = float(100.0 * int((rv <= c).sum()) / n_total_ic) if n_total_ic else float("nan")
             else:
                 for c in nd_cutoffs:
                     key = f"nd_{int(c) if float(c).is_integer() else c}_percent"
@@ -562,6 +629,45 @@ def kappa_subsampling_table(
     if not df.empty:
         df = df.sort_values(["subject", "duration_sec"]).reset_index(drop=True)
     return df
+
+
+def aggregate_runs(runs, agg_meta: dict | None = None):
+    """Aggregate a list/iterable of RunPayload into (bench_df, comp_df, iter_df).
+
+    Computes dataset-level subject counts so ``claims_allowed`` emits
+    ``paper_grade`` whenever ``kappa_channels >= 50`` and ``n_subjects >= 2``
+    for that dataset (R4-13).
+    """
+    run_list = list(runs)
+    if agg_meta is None:
+        agg_meta = aggregator_meta()
+    subjects_by_dataset: dict[str, set[str]] = {}
+    for run in run_list:
+        subjects_by_dataset.setdefault(run.dataset, set()).add(run.subject)
+
+    bench_rows = []
+    comp_rows = []
+    iter_rows = []
+    seen_run_ids: dict = {}
+    for run in run_list:
+        # A content-derived run_id should be unique per artifact. A collision means
+        # two files describe the same identity (dataset/subject/seed/iters/…) — a
+        # genuine duplicate that would silently mix in the CSVs. Surface it loudly.
+        prior = seen_run_ids.get(run.run_id)
+        if prior is not None:
+            print(f"WARN: duplicate run_id {run.run_id}: {run.json_path.name} "
+                  f"collides with {prior} — both kept; de-duplicate the inputs.")
+        else:
+            seen_run_ids[run.run_id] = run.json_path.name
+        n_subj = len(subjects_by_dataset.get(run.dataset, ()))
+        bench_rows.append(benchmark_row(run, agg_meta, n_subjects=n_subj))
+        comp_rows.extend(component_rows(run))
+        iter_rows.extend(iteration_trace_rows(run))
+
+    bench_df = pd.DataFrame(bench_rows, columns=BENCHMARK_RESULTS_COLUMNS)
+    comp_df = pd.DataFrame(comp_rows, columns=COMPONENT_METRICS_COLUMNS)
+    iter_df = pd.DataFrame(iter_rows, columns=ITERATION_TRACE_COLUMNS)
+    return bench_df, comp_df, iter_df
 
 
 def main():
@@ -574,27 +680,7 @@ def main():
     # Stamp one aggregation timestamp + aggregator commit onto every row so a
     # later reader can tell which aggregator vintage produced this CSV.
     agg_meta = aggregator_meta()
-    bench_rows = []
-    comp_rows = []
-    iter_rows = []
-    seen_run_ids: dict = {}
-    for run in discover_runs(args.results_dir):
-        # A content-derived run_id should be unique per artifact. A collision means
-        # two files describe the same identity (dataset/subject/seed/iters/…) — a
-        # genuine duplicate that would silently mix in the CSVs. Surface it loudly.
-        prior = seen_run_ids.get(run.run_id)
-        if prior is not None:
-            print(f"WARN: duplicate run_id {run.run_id}: {run.json_path.name} "
-                  f"collides with {prior} — both kept; de-duplicate the inputs.")
-        else:
-            seen_run_ids[run.run_id] = run.json_path.name
-        bench_rows.append(benchmark_row(run, agg_meta))
-        comp_rows.extend(component_rows(run))
-        iter_rows.extend(iteration_trace_rows(run))
-
-    bench_df = pd.DataFrame(bench_rows, columns=BENCHMARK_RESULTS_COLUMNS)
-    comp_df = pd.DataFrame(comp_rows, columns=COMPONENT_METRICS_COLUMNS)
-    iter_df = pd.DataFrame(iter_rows, columns=ITERATION_TRACE_COLUMNS)
+    bench_df, comp_df, iter_df = aggregate_runs(discover_runs(args.results_dir), agg_meta=agg_meta)
 
     bench_path = args.output_dir / "benchmark_results.csv"
     comp_path = args.output_dir / "component_metrics.csv"

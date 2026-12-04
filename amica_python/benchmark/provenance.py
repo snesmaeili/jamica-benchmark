@@ -217,6 +217,81 @@ def detect_harness_commit() -> str | None:
     return _git_head(repo_root)
 
 
+def detect_cpu_model() -> str | None:
+    """Return a human-readable CPU model string (Linux /proc/cpuinfo, macOS sysctl, or platform)."""
+    try:
+        cpuinfo = Path("/proc/cpuinfo")
+        if cpuinfo.exists():
+            for line in cpuinfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.lower().startswith("model name") and ":" in line:
+                    val = line.split(":", 1)[1].strip()
+                    if val:
+                        return val
+    except Exception:
+        pass
+    if sys.platform == "darwin":
+        try:
+            cp = subprocess.run(
+                ["sysctl", "-n", "machdep.cpu.brand_string"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if cp.returncode == 0 and cp.stdout.strip():
+                return cp.stdout.strip()
+        except Exception:
+            pass
+    proc = platform.processor() or platform.machine()
+    return str(proc).strip() or None
+
+
+def detect_slurm_metadata() -> dict[str, str | None]:
+    """Capture standard Slurm environment variables for run traceability (R1-19)."""
+    return {
+        "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+        "slurm_array_job_id": os.environ.get("SLURM_ARRAY_JOB_ID"),
+        "slurm_array_task_id": os.environ.get("SLURM_ARRAY_TASK_ID"),
+        "slurm_cpus_per_task": os.environ.get("SLURM_CPUS_PER_TASK"),
+        "slurm_job_partition": os.environ.get("SLURM_JOB_PARTITION"),
+        "slurm_nodelist": os.environ.get("SLURM_NODELIST"),
+    }
+
+
+def file_sha256(path: str | Path | None, *, chunk_bytes: int = 1024 * 1024) -> str | None:
+    """Return the hex SHA-256 digest of *path*, or ``None`` if absent/unreadable."""
+    if not path:
+        return None
+    p = Path(path)
+    if not p.is_file():
+        return None
+    try:
+        h = hashlib.sha256()
+        with p.open("rb") as fh:
+            while True:
+                buf = fh.read(chunk_bytes)
+                if not buf:
+                    break
+                h.update(buf)
+        return h.hexdigest()
+    except Exception:
+        return None
+
+
+def array_sha256(arr: Any) -> str:
+    """Return the hex SHA-256 digest of a C-contiguous NumPy array view (R1-19)."""
+    import numpy as np
+
+    a = np.ascontiguousarray(arr)
+    h = hashlib.sha256()
+    h.update(str(a.dtype).encode("utf-8"))
+    h.update(b":")
+    h.update(str(a.shape).encode("utf-8"))
+    h.update(b":")
+    h.update(a.tobytes())
+    return h.hexdigest()
+
+
 def _normalize_expected_backend(
     requested_backend: str | None = None,
     requested_device: str | None = None,
@@ -487,6 +562,9 @@ def collect_jamica_provenance(
         "jamica_file": jamica_file,
         "jamica_tree_digest": digest,
         "harness_commit": detect_harness_commit(),
+        "hostname": platform.node(),
+        "cpu_model": detect_cpu_model(),
+        "slurm": detect_slurm_metadata(),
         "jax_version": jax_version,
         "actual_backend": actual_backend,
         "device": device,
@@ -497,7 +575,19 @@ def collect_jamica_provenance(
     }
 
 
-def stack_versions(names: tuple[str, ...] = ("jax", "jaxlib", "numpy", "scipy", "mne")) -> dict[str, str]:
+def stack_versions(
+    names: tuple[str, ...] = (
+        "jax",
+        "jaxlib",
+        "numpy",
+        "scipy",
+        "mne",
+        "python-picard",
+        "scikit-learn",
+        "mne-icalabel",
+        "onnxruntime",
+    )
+) -> dict[str, str]:
     """Return installed versions for the named packages without importing them."""
     out: dict[str, str] = {}
     for name in names:

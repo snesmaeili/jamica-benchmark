@@ -11,10 +11,10 @@ Usage:
 import argparse
 import csv
 import json
+import logging
 import os
 import platform
 import time
-import tracemalloc
 import sys
 from collections import Counter
 from datetime import datetime, timezone
@@ -22,6 +22,68 @@ from pathlib import Path
 
 import mne
 import numpy as np
+
+_logger = logging.getLogger(__name__)
+
+
+def format_subject_id(dataset: str, subject: int) -> str:
+    """Format BIDS subject ID preserving 3-digit padding for ds004504 (R4-17)."""
+    if str(dataset) == "ds004504":
+        return f"sub-{int(subject):03d}"
+    return f"sub-{int(subject):02d}"
+
+
+def peak_process_rss_gb() -> float | None:
+    """Return platform-correct process peak RSS in GiB (bytes on macOS, KiB on Linux)."""
+    try:
+        import resource
+
+        ru = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+        scale = 1.0 if sys.platform == "darwin" else 1024.0
+        return ru * scale / (1024.0 ** 3)
+    except Exception:
+        return None
+
+
+def select_eeg_channels_with_positions(raw) -> dict:
+    """Pick only EEG channels that carry valid finite non-zero 3-D coordinates (R4-07).
+
+    Modifies *raw* in place and returns provenance counts/lists of dropped
+    non-EEG and missing-position channels. Needed for datasets like ds004621
+    where BrainVision recordings may contain auxiliary channels or channels
+    unmatched by ``set_montage(..., on_missing='warn')`` that otherwise cause
+    ICLabel and dipole fitting to fail.
+    """
+    n_loaded = int(len(raw.ch_names))
+    ch_types = raw.get_channel_types()
+    non_eeg = [ch for ch, ctype in zip(raw.ch_names, ch_types) if ctype != "eeg"]
+    eeg_chs = [ch for ch, ctype in zip(raw.ch_names, ch_types) if ctype == "eeg"]
+
+    chs_info = raw.info["chs"]
+    name_to_ch = {ch["ch_name"]: ch for ch in chs_info}
+    valid_eeg = []
+    missing_pos = []
+    for ch_name in eeg_chs:
+        ch = name_to_ch.get(ch_name)
+        loc = ch.get("loc") if isinstance(ch, dict) else getattr(ch, "loc", None)
+        if loc is not None:
+            xyz = np.asarray(loc, dtype=float)[:3]
+            if np.all(np.isfinite(xyz)) and np.any(xyz != 0.0):
+                valid_eeg.append(ch_name)
+                continue
+        missing_pos.append(ch_name)
+
+    if not valid_eeg:
+        raise RuntimeError(
+            "No EEG channels with finite non-zero 3-D positions remain after montage assignment."
+        )
+    raw.pick(valid_eeg)
+    return {
+        "n_loaded_channels": n_loaded,
+        "n_amica_input_channels": int(len(valid_eeg)),
+        "dropped_non_eeg_channels": non_eeg,
+        "dropped_missing_position_channels": missing_pos,
+    }
 
 
 DS004505_CHANNEL_SELECTION = "scalp_eeg_only_excluding_noise_emg_imu_none"
@@ -344,6 +406,10 @@ def build_input_metadata(raw, input_metadata=None):
     except Exception:
         rank_val = None
     metadata.setdefault("rank", rank_val)
+    if "input_file_sha256" not in metadata and metadata.get("input_file"):
+        from .provenance import file_sha256
+
+        metadata["input_file_sha256"] = file_sha256(metadata.get("input_file"))
     return metadata
 
 
@@ -385,11 +451,12 @@ def output_filename(dataset, subject, backend, device, schema_version="legacy",
     For v3, the filename carries the run identity (seed/iters/components/chunk/
     dtype) so distinct variants cannot silently overwrite one another.
     """
+    sub_tag = format_subject_id(dataset, subject)
     if schema_version == "v3":
         ident = _run_ident(seed, n_iter, n_components, chunk_size, dtype)
         suffix = f"_{ident}" if ident else ""
-        return f"benchmark_sub-{subject:02d}_hp{float(hp_freq):.1f}hz{suffix}_{backend}_{device}.json"
-    return f"{dataset}_sub-{subject:02d}_{backend}_{device}.json"
+        return f"benchmark_{sub_tag}_hp{float(hp_freq):.1f}hz{suffix}_{backend}_{device}.json"
+    return f"{dataset}_{sub_tag}_{backend}_{device}.json"
 
 
 def channel_positions_3d(raw):
@@ -494,15 +561,28 @@ def build_v3_document(
     #   kappa_effective = samples / n_components^2 (relevant when PCA-reduced)
     kappa_channels = float(n_samples_used) / float(n_channels_used ** 2) if n_channels_used > 0 else None
     kappa_effective = float(n_samples_used) / float(n_components_used ** 2) if n_components_used > 0 else None
+    from .provenance import detect_cpu_model, detect_slurm_metadata
+
     data = {
         "dataset": dataset,
-        "subject": f"sub-{subject:02d}",
+        "subject": format_subject_id(dataset, subject),
         "hp_freq": float(hp_freq),
+        "highpass_hz": input_metadata.get("highpass_hz", float(hp_freq)),
+        "lowpass_hz": input_metadata.get("lowpass_hz"),
+        "notch_hz": input_metadata.get("notch_hz", input_metadata.get("line_freq")),
+        "reference": input_metadata.get("reference"),
+        "custom_ref_applied": input_metadata.get("custom_ref_applied"),
+        "bad_channels": list(input_metadata.get("bad_channels", [])),
+        "annotations_excluded": list(input_metadata.get("annotations_excluded", [])),
+        "rank": input_metadata.get("rank"),
         "input_file": input_metadata.get("input_file"),
+        "input_file_sha256": input_metadata.get("input_file_sha256"),
         "input_level": input_metadata.get("input_level"),
         "loaded_sfreq": input_metadata.get("loaded_sfreq"),
         "analysis_sfreq": float(raw.info["sfreq"]),
         "n_channels": n_channels_used,
+        "n_channels_input": input_metadata.get("n_channels_input", input_metadata.get("n_loaded_channels", n_channels_used)),
+        "n_channels_ica": input_metadata.get("n_channels_ica", n_channels_used),
         "n_samples": n_samples_used,
         "duration_s": raw_duration_s(raw),
         "filtering": input_metadata.get("filtering", FILTERING_DESCRIPTION),
@@ -511,7 +591,7 @@ def build_v3_document(
         "excluded_channels": excluded_channels,
         "channel_names": list(raw.ch_names),
         "channel_positions_3d": channel_positions_3d(raw),
-        "montage": "standard_1005",
+        "montage": input_metadata.get("montage"),
         "kappa_channels": kappa_channels,
         "kappa_effective": kappa_effective,
         "kappa_target_minimum": 30,
@@ -525,6 +605,8 @@ def build_v3_document(
         "trial_type_counts",
         "condition_counts",
         "event_value_counts",
+        "dropped_non_eeg_channels",
+        "dropped_missing_position_channels",
     ):
         if key in input_metadata:
             data[key] = input_metadata[key]
@@ -532,8 +614,10 @@ def build_v3_document(
     run_block = {
         "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "hostname": platform.node(),
+        "cpu_model": detect_cpu_model(),
         "slurm_job_id": os.environ.get("SLURM_JOB_ID", "local"),
         "slurm_array_task_id": os.environ.get("SLURM_ARRAY_TASK_ID"),
+        "slurm": detect_slurm_metadata(),
         "pipeline_script": Path(__file__).name,
         "python_version": platform.python_version(),
         "harness_commit": _harness_commit(),
@@ -541,8 +625,8 @@ def build_v3_document(
     # Stamp the amica build ONLY on an actual amica document. build_v3_document is
     # reused by the MNE comparators (comparators.py) for Picard/FastICA/Infomax
     # rows; stamping amica provenance there would make the aggregator label those
-    # rows with the amica package's version/commit. Their own library_versions
-    # (mne/sklearn/picard) already ride in the method payload.
+    # rows with the amica package's version/commit. For comparator rows, attach
+    # their own package versions in `_run.comparator_versions`.
     if method_metrics.get("method") == "amica":
         run_block["provenance"] = (
             dict(method_metrics["provenance"])
@@ -552,6 +636,8 @@ def build_v3_document(
                 effective_chunk_size=method_metrics.get("effective_chunk_size"),
             )
         )
+    elif isinstance(method_metrics.get("library_versions"), dict):
+        run_block["comparator_versions"] = dict(method_metrics["library_versions"])
 
     return {
         "_schema_version": "3.0",
@@ -591,6 +677,7 @@ def load_data(dataset_name, subject_id, task=None, input_level="auto", return_me
             "input_level": "mne_sample_raw",
             "loaded_sfreq": float(raw.info["sfreq"]),
             "channel_selection": "mne_sample_eeg_only",
+            "montage": "mne_sample_dig",
             "n_loaded_channels": int(len(raw.ch_names)),
             "n_amica_input_channels": int(len(raw.ch_names)),
         }
@@ -614,6 +701,7 @@ def load_data(dataset_name, subject_id, task=None, input_level="auto", return_me
             "input_file": str(target_set_file),
             "input_level": ds004505_input_level_label(target_set_file),
             "loaded_sfreq": float(raw.info["sfreq"]),
+            "montage": "eeglab_chanlocs",
         }
         metadata.update(ds004505_event_metadata(raw, bids_root, subject_id))
         metadata.update(select_ds004505_scalp_eeg(raw, set_path=target_set_file))
@@ -642,6 +730,7 @@ def load_data(dataset_name, subject_id, task=None, input_level="auto", return_me
             "input_level": "raw_eyesclosed",
             "loaded_sfreq": float(raw.info["sfreq"]),
             "channel_selection": "all_eeg_1020",
+            "montage": "standard_1020",
             "n_loaded_channels": int(len(raw.ch_names)),
             "n_amica_input_channels": int(len(raw.ch_names)),
         }
@@ -662,13 +751,14 @@ def load_data(dataset_name, subject_id, task=None, input_level="auto", return_me
         print(f"Loading ds004621 resting file: {vhdr}", file=sys.stderr)
         raw = mne.io.read_raw_brainvision(vhdr, preload=False)
         raw.set_montage("standard_1005", match_case=False, on_missing="warn")
+        sel_meta = select_eeg_channels_with_positions(raw)
         metadata = {
             "input_file": str(vhdr),
             "input_level": "raw_rest_brainvision",
             "loaded_sfreq": float(raw.info["sfreq"]),
-            "channel_selection": "all_eeg_1005",
-            "n_loaded_channels": int(len(raw.ch_names)),
-            "n_amica_input_channels": int(len(raw.ch_names)),
+            "channel_selection": "valid_3d_eeg_1005",
+            "montage": "standard_1005",
+            **sel_meta,
         }
     else:
         raise ValueError(f"Unknown dataset: {dataset_name}")
@@ -700,16 +790,20 @@ def compute_v3_artifacts(ica, raw):
     """Compute JSON-resident metrics and figure arrays for a fitted ICA."""
     artifacts = {}
 
+    # ICLabel requires Common Average Reference (Pion-Tonachini et al. 2019).
+    # Run on a CAR copy without mutating `raw` and WITHOUT silencing warnings (R4-07).
+    # Prefer `iclabel_label_components` to retain the full (n_comp, 7) class
+    # probability matrix (R4-13), falling back to `label_components` if absent.
     try:
-        import warnings
-        from mne_icalabel import label_components
-
-        with warnings.catch_warnings():
-            warnings.filterwarnings("ignore", category=RuntimeWarning, message=".*ICLabel.*")
-            labels = label_components(raw, ica, method="iclabel")
-        # mne-icalabel returns class names like "muscle artifact", "channel noise",
-        # "eye blink", "line noise", "heart beat" — normalise to the canonical
-        # single-token names we use in the JSON / downstream figures.
+        ICLABEL_CLASSES_ORDER = (
+            "brain",
+            "muscle",
+            "eye",
+            "heart",
+            "line_noise",
+            "channel_noise",
+            "other",
+        )
         ICLABEL_CANONICAL = {
             "brain": "brain",
             "muscle artifact": "muscle",
@@ -724,30 +818,69 @@ def compute_v3_artifacts(ica, raw):
             "channel_noise": "channel_noise",
             "other": "other",
         }
-        label_names = [ICLABEL_CANONICAL.get(str(x).lower(), "other") for x in labels["labels"]]
-        probs = np.asarray(labels["y_pred_proba"], dtype=float)
+
+        raw_car = raw.copy()
+        ensure_preloaded(raw_car)
+        raw_car.set_eeg_reference("average", projection=False, verbose="ERROR")
+
+        class_probs_dict = None
+        class_mean_probs = None
+        prob_schema = "argmax_only"
+        try:
+            from mne_icalabel.iclabel import iclabel_label_components
+
+            proba_matrix = np.asarray(
+                iclabel_label_components(raw_car, ica, inplace=False), dtype=float
+            )
+            if proba_matrix.ndim == 2 and proba_matrix.shape[1] == len(ICLABEL_CLASSES_ORDER):
+                argmax_idx = np.argmax(proba_matrix, axis=1)
+                label_names = [ICLABEL_CLASSES_ORDER[int(idx)] for idx in argmax_idx]
+                probs = proba_matrix[np.arange(proba_matrix.shape[0]), argmax_idx]
+                class_probs_dict = {
+                    cls: _json_safe_array(proba_matrix[:, idx])
+                    for idx, cls in enumerate(ICLABEL_CLASSES_ORDER)
+                }
+                class_mean_probs = {
+                    cls: float(np.nanmean(proba_matrix[:, idx]))
+                    for idx, cls in enumerate(ICLABEL_CLASSES_ORDER)
+                }
+                prob_schema = "full_class_probs"
+            else:
+                raise RuntimeError(f"Unexpected iclabel_label_components shape: {proba_matrix.shape}")
+        except ImportError:
+            from mne_icalabel import label_components
+
+            labels = label_components(raw_car, ica, method="iclabel")
+            label_names = [ICLABEL_CANONICAL.get(str(x).lower(), "other") for x in labels["labels"]]
+            probs = np.asarray(labels["y_pred_proba"], dtype=float)
+            class_mean_probs = {
+                cls: float(np.nanmean(probs[np.asarray([lbl == cls for lbl in label_names])]))
+                for cls in ICLABEL_CLASSES_ORDER
+                if any(lbl == cls for lbl in label_names)
+            }
+
         counts = {
             cls: int(sum(1 for label in label_names if label == cls))
-            for cls in (
-                "brain",
-                "muscle",
-                "eye",
-                "heart",
-                "line_noise",
-                "channel_noise",
-                "other",
-            )
+            for cls in ICLABEL_CLASSES_ORDER
         }
         brain_mask = np.asarray([label == "brain" for label in label_names])
         counts["brain_50pct"] = int(np.sum(brain_mask & (probs > 0.5)))
         counts["brain_70pct"] = int(np.sum(brain_mask & (probs > 0.7)))
         counts["brain_80pct"] = int(np.sum(brain_mask & (probs > 0.8)))
-        artifacts["iclabel"] = {
+        icl_block = {
             **counts,
             "labels": label_names,
             "probs": _json_safe_array(probs),
+            "prob_schema": prob_schema,
+            "reference_for_iclabel": "average",
         }
+        if class_probs_dict is not None:
+            icl_block["class_probs"] = class_probs_dict
+        if class_mean_probs is not None:
+            icl_block["class_mean_probs"] = class_mean_probs
+        artifacts["iclabel"] = icl_block
     except Exception as exc:
+        _logger.warning("ICLabel classification failed: %s", exc)
         artifacts["iclabel"] = {"error": str(exc)}
 
     sources = ica.get_sources(raw).get_data()
@@ -831,7 +964,20 @@ def compute_v3_artifacts(ica, raw):
                 return row - mu
             return (row - mu) / sd
 
-        original = raw.get_data()[: sources.shape[0]]
+        # Use retained PCA inputs (which pick `ica.ch_names` and are invariant to
+        # channel ordering and excluded bad channels) when available; otherwise
+        # fall back to `raw.get_data(picks=ica.ch_names)` (R4-08).
+        ica_picks = getattr(ica, "ch_names", None)
+        if hasattr(ica, "pca_components_") and hasattr(ica, "unmixing_matrix_"):
+            from .metrics import pca_inputs_from_ica
+
+            original, _ = pca_inputs_from_ica(ica, raw)
+        else:
+            original = (
+                raw.get_data(picks=list(ica_picks))[: sources.shape[0]]
+                if ica_picks
+                else raw.get_data()[: sources.shape[0]]
+            )
         n_sub = min(50_000, sources.shape[1])
         rng = np.random.default_rng(42)
         idx = rng.choice(sources.shape[1], n_sub, replace=False)
@@ -886,68 +1032,53 @@ def compute_v3_artifacts(ica, raw):
         }
 
     # ------------------------------------------------------------------
-    # Pairwise MI metrics (32-bin 2D histogram on z-scored, clipped data)
+    # Pairwise MI metrics (unified in metrics.py: bits, quantile bins,
+    # no +-5 SD clipping, Miller-Madow bias correction; D11 / R4-05)
     # ------------------------------------------------------------------
-    # scalp_PMI_mean: mean MI between channel pairs (before ICA)
-    # source_PMI_mean: mean MI between source pairs (after ICA)
-    # remnant_PMI_percent: 100 × source / scalp -- lower is better.
     try:
-        def _zscore_rows(arr):
-            arr = np.asarray(arr, dtype=float)
-            arr = arr - np.nanmean(arr, axis=1, keepdims=True)
-            scale = np.nanstd(arr, axis=1, keepdims=True)
-            scale[scale == 0] = 1.0
-            return arr / scale
+        from .metrics import remnant_pmi
 
-        def _pairwise_mi_histogram(rows, sample_idx, bins=32, clip=5.0):
-            z = _zscore_rows(rows)[:, sample_idx]
-            z = np.clip(z, -clip, clip)
-            edges = np.linspace(-clip, clip, bins + 1)
-            mis = []
-            n_rows = z.shape[0]
-            for i in range(n_rows - 1):
-                xi = z[i]
-                for j in range(i + 1, n_rows):
-                    hist, _, _ = np.histogram2d(xi, z[j], bins=(edges, edges))
-                    total = float(hist.sum())
-                    if total <= 0:
-                        continue
-                    pxy = hist / total
-                    px = pxy.sum(axis=1, keepdims=True)
-                    py = pxy.sum(axis=0, keepdims=True)
-                    denom = px * py
-                    mask = (pxy > 0) & (denom > 0)
-                    mis.append(float(np.sum(pxy[mask] * np.log(pxy[mask] / denom[mask]))))
-            arr = np.asarray(mis, dtype=float)
-            return float(np.nanmean(arr)) if arr.size else float("nan"), int(arr.size)
-
-        max_samples = min(20_000, sources.shape[1])
-        rng2 = np.random.default_rng(42)
-        sample_idx = np.sort(rng2.choice(sources.shape[1], max_samples, replace=False))
         ica_picks = getattr(ica, "ch_names", None)
-        scalp_data = raw.get_data(picks=ica_picks) if ica_picks else raw.get_data()
-        scalp_mean, scalp_n_pairs = _pairwise_mi_histogram(scalp_data, sample_idx)
-        src_mean, src_n_pairs = _pairwise_mi_histogram(sources, sample_idx)
-        remnant_pct = 100.0 * src_mean / scalp_mean if scalp_mean and np.isfinite(scalp_mean) and scalp_mean > 0 else float("nan")
+        scalp_data = raw.get_data(picks=list(ica_picks)) if ica_picks else raw.get_data()
+        pmi_res = remnant_pmi(
+            scalp_data,
+            sources,
+            n_bins=32,
+            clip_sd=None,
+            max_samples=20_000,
+            rng_seed=42,
+            binning="quantile",
+            bias_correction="miller_madow",
+        )
         artifacts["pmi"] = {
-            "scalp_PMI_mean": float(scalp_mean),
-            "source_PMI_mean": float(src_mean),
-            "remnant_PMI_percent": float(remnant_pct),
-            "n_pairs": int(scalp_n_pairs),
-            "n_source_pairs": int(src_n_pairs),
+            "scalp_PMI_mean": float(pmi_res["pmi_input_mean_bits"]),
+            "source_PMI_mean": float(pmi_res["pmi_source_mean_bits"]),
+            "remnant_PMI_percent": float(pmi_res["remnant_pmi_percent"]),
+            "n_pairs": int(pmi_res["n_pairs"]),
+            "n_source_pairs": int(pmi_res["n_source_pairs"]),
             "n_scalp_channels": int(scalp_data.shape[0]),
             "n_components": int(sources.shape[0]),
-            "n_samples_used": int(max_samples),
-            "estimator": "32-bin 2D histogram on per-row z-scored channels/sources clipped to +-5 sd",
-            "note": "Lower remnant_PMI_percent = better; sensitive to histogram bias at small n_samples_used.",
+            "n_samples_used": int(pmi_res["n_samples_used"]),
+            "n_bins": int(pmi_res["n_bins"]),
+            "binning": pmi_res["binning"],
+            "bias_correction": pmi_res["bias_correction"],
+            "clip_sd": pmi_res["clip_sd"],
+            "units": "bits",
+            "estimator": "32-bin quantile 2D histogram in bits with Miller-Madow bias correction (no +-5 SD clip)",
+            "note": "Lower remnant_PMI_percent = better; Miller-Madow corrected in bits (Miller 1955; Paninski 2003).",
         }
     except Exception as exc:
         artifacts["pmi"] = {"error": str(exc)}
 
     try:
-        data = raw.get_data()
-        recon = ica.apply(raw.copy(), verbose=False).get_data()
-        artifacts["reconstruction_error"] = float(np.linalg.norm(data - recon) / np.linalg.norm(data))
+        ica_picks = getattr(ica, "ch_names", None)
+        data = raw.get_data(picks=list(ica_picks)) if ica_picks else raw.get_data()
+        recon_raw = ica.apply(raw.copy(), verbose=False)
+        recon = recon_raw.get_data(picks=list(ica_picks)) if ica_picks else recon_raw.get_data()
+        denom = float(np.linalg.norm(data))
+        artifacts["reconstruction_error"] = (
+            float(np.linalg.norm(data - recon) / denom) if denom > 0 else float("nan")
+        )
     except Exception as exc:
         artifacts["reconstruction_error"] = None
         artifacts["reconstruction_error_error"] = str(exc)
@@ -1068,21 +1199,24 @@ def reaggregate_from_ica(json_path, ica_path, raw, *,
 
 
 def _measure_peak_memory(backend, device, fn, /, *args, **kwargs):
-    """Call fn(*args, **kwargs) and capture peak CPU RAM and GPU VRAM.
+    """Call fn(*args, **kwargs) and capture wall time, peak RSS, and GPU VRAM.
+
+    Note (R4-12): ``tracemalloc`` is intentionally NOT enabled during timed
+    runs because Python allocator tracing adds asymmetric runtime overhead to
+    AMICA compared to MNE comparators. Both AMICA and comparators measure host
+    memory via :func:`peak_process_rss_gb` (platform-correct ``ru_maxrss``).
 
     Returns
     -------
     dict with keys:
         result          — return value of fn
-        duration_s      — wall-clock seconds
-        peak_cpu_ram_gb — Python-level peak (tracemalloc); accurate for NumPy,
-                          undercounts for JAX (XLA bypasses Python allocator)
-        peak_rss_gb     — process maximum resident set size (getrusage ru_maxrss,
-                          whole process incl. XLA buffers); None where unavailable
+        duration_s      — wall-clock seconds (monotonic perf_counter, JAX-synced)
+        peak_cpu_ram_gb — process maximum RSS in GiB (same as peak_rss_gb)
+        peak_rss_gb     — process maximum resident set size (ru_maxrss)
         peak_vram_gb    — GPU peak from XLA memory_stats(); None on CPU/non-JAX
-        peak_memory_gb  — peak_vram_gb if available, else peak_rss_gb, else
-                          peak_cpu_ram_gb; convenience field for aggregation
+        peak_memory_gb  — peak_vram_gb if available, else peak_rss_gb
     """
+    use_jax = (backend == "jax")
     use_jax_gpu = (backend == "jax" and device == "gpu")
 
     # Snapshot XLA GPU allocator state before run
@@ -1096,25 +1230,22 @@ def _measure_peak_memory(backend, device, fn, /, *args, **kwargs):
         except Exception:
             pass
 
-    tracemalloc.start()
     start_time = time.perf_counter()
     result = fn(*args, **kwargs)
+    if use_jax and "jax" in sys.modules:
+        try:
+            import jax
+            amica_res = getattr(result, "amica_result_", None)
+            if amica_res is not None:
+                for attr in ("unmixing_matrix_white_", "W_", "log_likelihood"):
+                    val = getattr(amica_res, attr, None)
+                    if val is not None:
+                        jax.block_until_ready(val)
+        except Exception:
+            pass
     duration = time.perf_counter() - start_time
-    _, peak_bytes = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
 
-    peak_cpu_ram_gb = float(peak_bytes) / (1024 ** 3)
-
-    # Whole-process high-water mark (what the published scaling/memory figures plot).
-    # ru_maxrss is KiB on Linux and bytes on macOS; unavailable on Windows.
-    peak_rss_gb = None
-    try:
-        import resource
-        ru = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        scale = 1.0 if sys.platform == "darwin" else 1024.0
-        peak_rss_gb = float(ru) * scale / (1024 ** 3)
-    except Exception:
-        pass
+    peak_rss_gb = peak_process_rss_gb()
 
     peak_vram_gb = None
     if jax_dev is not None:
@@ -1128,12 +1259,10 @@ def _measure_peak_memory(backend, device, fn, /, *args, **kwargs):
     return {
         "result": result,
         "duration_s": duration,
-        "peak_cpu_ram_gb": peak_cpu_ram_gb,
+        "peak_cpu_ram_gb": peak_rss_gb,
         "peak_rss_gb": peak_rss_gb,
         "peak_vram_gb": peak_vram_gb,
-        "peak_memory_gb": (peak_vram_gb if peak_vram_gb is not None
-                           else peak_rss_gb if peak_rss_gb is not None
-                           else peak_cpu_ram_gb),
+        "peak_memory_gb": (peak_vram_gb if peak_vram_gb is not None else peak_rss_gb),
     }
 
 
@@ -1296,23 +1425,16 @@ def run_benchmark(raw, backend="jax", device="cpu", n_iter=500, *,
     metrics["jit_compile_s"] = jit_compile_s
     metrics["steady_iter_s"] = steady_iter_s
 
-    # Try ICLabel if available. Wrap broadly so any failure (missing onnxruntime,
-    # missing channel positions, etc.) doesn't kill the run after a successful fit.
-    # The authoritative ICLabel block lives in compute_v3_artifacts() and records
-    # its own errors; this is the legacy decoration with iclabel_*_mean_prob keys.
-    try:
-        import warnings
-        from mne_icalabel import label_components
-        with warnings.catch_warnings():
-            warnings.filterwarnings("ignore", category=RuntimeWarning, message=".*ICLabel.*")
-            labels = label_components(raw, ica, method="iclabel")
-        for label, prob in zip(labels["labels"], labels["y_pred_proba"]):
-            metrics[f"iclabel_{label}_mean_prob"] = float(np.mean(prob))
-    except Exception as exc:
-        metrics["iclabel_legacy_error"] = str(exc)
-
+    # Compute post-fit v3 artifacts once (R4-09: duplicate ICLabel call removed)
+    # and record true total_runtime_s = fit_runtime_s + artifacts_runtime_s (R4-13).
     if include_artifacts:
+        t_art0 = time.perf_counter()
         metrics.update(compute_v3_artifacts(ica, raw))
+        artifacts_s = float(time.perf_counter() - t_art0)
+        metrics["artifacts_runtime_s"] = artifacts_s
+        metrics["total_runtime_s"] = float(duration) + artifacts_s
+    else:
+        metrics["total_runtime_s"] = float(duration)
 
     if return_ica:
         return metrics, ica
@@ -1433,7 +1555,7 @@ def main():
         )
         metrics["dataset"] = args.dataset
         metrics["random_state"] = int(args.random_state)
-        metrics["subject"] = f"sub-{args.subject:02d}"
+        metrics["subject"] = format_subject_id(args.dataset, args.subject)
         metrics.update(input_metadata)
 
         if args.schema_version == "v3":
