@@ -13,7 +13,7 @@ real EEG, and to generate every figure and table in the preprint.
 
 | If you want to… | Go to |
 |---|---|
-| Compare `jamica` against **other AMICA implementations** | `scripts/comparison/runners/` — one runner each for pyAMICA, neuromechanist/pyAMICA, Scott Huberty's amica-python, and `jamica`; `benchmark/comparator/runners/` adds the Fortran runner |
+| Compare `jamica` against **other AMICA implementations** | `benchmark/comparator/runners/` — one runner each for pyAMICA, pAMICA, neuromechanist/pyAMICA, Scott Huberty's amica-python, Fortran AMICA 1.7, and `jamica` |
 | Compare against **Picard / Infomax / FastICA** | `benchmark/cc_benchmark/submit_{picard,infomax,fastica}_cpu_v3.sh` |
 | Check **Fortran AMICA 1.7 parity** | `scripts/parity/` — adapters for Fortran, pyAMICA and `jamica`, plus metrics and the run manifest. The patched reference source and its Docker build are in `fortran/` |
 | **Regenerate a manuscript figure or table** | `scripts/paper/figures/` — see its README |
