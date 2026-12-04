@@ -2,7 +2,8 @@
 #SBATCH --account=def-kjerbi_gpu
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
-#SBATCH --gres=gpu:1
+# GPU allocation: full H100 for uncontended paper timing (smoke jobs use 3g.40gb MIG slice).
+#SBATCH --gres=gpu:h100:1
 #SBATCH --time=03:00:00
 #SBATCH --output=logs/%x-%j.out
 #SBATCH --error=logs/%x-%j.err

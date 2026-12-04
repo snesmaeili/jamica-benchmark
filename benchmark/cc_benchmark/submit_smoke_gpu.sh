@@ -2,7 +2,8 @@
 #SBATCH --job-name=jamica_smoke_gpu
 #SBATCH --account=def-kjerbi_gpu
 #SBATCH --partition=gpubase_bygpu_b1
-#SBATCH --gres=gpu:h100:1
+# GPU allocation: 3g.40gb MIG slice for quick smoke testing (paper timing jobs use full H100).
+#SBATCH --gres=gpu:nvidia_h100_80gb_hbm3_3g.40gb:1
 #SBATCH --time=00:30:00
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16G
@@ -30,8 +31,15 @@ print("jax", jax.__version__, "devices", devs, "| jamica", jamica.__version__, j
 sys.exit(0 if any(getattr(d, "platform", "") in ("gpu", "cuda", "rocm") for d in devs) else 1)
 PY
 
-python run_one_subject.py --subject 1 --dataset mne --backend jax --device gpu \
-    --n-iter 50 --schema-version v3 --output-dir "$AMICA_RESULTS_DIR" || exit 1
+SMOKE_DATASET="${AMICA_SMOKE_DATASET:-mne}"
+SMOKE_SUBJECT="${AMICA_SMOKE_SUBJECT:-1}"
+SMOKE_N_ITER="${AMICA_SMOKE_N_ITER:-50}"
+SMOKE_EXTRA_ARGS=()
+[ -n "${AMICA_SMOKE_DURATION_SEC:-}" ] && SMOKE_EXTRA_ARGS+=(--duration-sec "$AMICA_SMOKE_DURATION_SEC")
+[ -n "${AMICA_SMOKE_N_COMPONENTS:-}" ] && SMOKE_EXTRA_ARGS+=(--n-components "$AMICA_SMOKE_N_COMPONENTS")
+python run_one_subject.py --subject "$SMOKE_SUBJECT" --dataset "$SMOKE_DATASET" \
+    --backend jax --device gpu --n-iter "$SMOKE_N_ITER" --schema-version v3 \
+    --output-dir "$AMICA_RESULTS_DIR" --force "${SMOKE_EXTRA_ARGS[@]}" || exit 1
 
 export AMICA_PINNED_VERSION="$(python check_env.py pin --venv fir --name jamica --field version)"
 python - <<'PY'

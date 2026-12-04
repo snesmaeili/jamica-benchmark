@@ -42,6 +42,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"          # scripts/multimod
 REPO_ROOT="$(cd "$HERE/../../.." && pwd)"
 CC="$REPO_ROOT/benchmark/cc_benchmark"
 [ -f "$CC/env.local" ] && source "$CC/env.local"
+# GPU allocation: full H100 for uncontended paper timing (smoke jobs use 3g.40gb MIG slice).
 GPU_OPTS="${AMICA_GPU_SBATCH_OPTS:---account=def-kjerbi_gpu --partition=gpubase_bygpu_b1 --gres=gpu:h100:1 --mem=24G --cpus-per-task=4}"
 OUT="${MM_RESULTS_DIR:-/scratch/$USER/jamica_v030/multimodel}/$OUTSUB"
 mkdir -p "$OUT" "$HERE/logs"

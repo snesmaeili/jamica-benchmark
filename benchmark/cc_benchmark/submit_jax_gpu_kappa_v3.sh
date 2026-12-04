@@ -6,6 +6,7 @@
 #SBATCH --time=01:30:00
 #SBATCH --mem=32G
 #SBATCH --cpus-per-task=4
+# GPU allocation: full H100 for uncontended paper timing (smoke jobs use 3g.40gb MIG slice).
 #SBATCH --gres=gpu:h100:1
 #SBATCH --output=logs/v3_jax_gpu_kappa_%a_%j.out
 #SBATCH --error=logs/v3_jax_gpu_kappa_%a_%j.err

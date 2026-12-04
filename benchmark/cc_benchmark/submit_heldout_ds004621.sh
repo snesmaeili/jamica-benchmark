@@ -6,6 +6,7 @@
 #SBATCH --time=02:00:00
 #SBATCH --mem=32G
 #SBATCH --cpus-per-task=6
+# GPU allocation: full H100 for uncontended paper timing (smoke jobs use 3g.40gb MIG slice).
 #SBATCH --gres=gpu:h100:1
 #SBATCH --output=logs/heldout_ds004621_%a_%j.out
 #SBATCH --error=logs/heldout_ds004621_%a_%j.err

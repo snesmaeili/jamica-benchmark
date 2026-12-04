@@ -5,7 +5,8 @@
 #SBATCH --time=00:30:00
 #SBATCH --mem=32G
 #SBATCH --cpus-per-task=4
-#SBATCH --gres=gpu:h100:1
+# GPU allocation: 3g.40gb MIG slice for quick smoke testing (paper timing jobs use full H100).
+#SBATCH --gres=gpu:nvidia_h100_80gb_hbm3_3g.40gb:1
 #SBATCH --output=logs/synth_validate_%j.out
 #SBATCH --error=logs/synth_validate_%j.err
 

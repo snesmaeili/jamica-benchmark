@@ -13,7 +13,9 @@ mkdir -p "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$PIP_CACHE_DIR"
 
 module purge && module load StdEnv/2023 python/3.11 "${AMICA_CUDA_MODULE:-cuda/12.9}"
 
-if [ -n "${CUDA_HOME:-}" ]; then
+if [ -n "${EBROOTCUDA:-}" ]; then
+    export XLA_FLAGS="--xla_gpu_cuda_data_dir=${EBROOTCUDA}"
+elif [ -n "${CUDA_HOME:-}" ]; then
     export XLA_FLAGS="--xla_gpu_cuda_data_dir=$CUDA_HOME"
 fi
 

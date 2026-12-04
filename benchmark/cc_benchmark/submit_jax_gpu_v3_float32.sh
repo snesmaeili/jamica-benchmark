@@ -5,6 +5,7 @@
 #SBATCH --job-name=amica_v3_float32
 #SBATCH --account=def-kjerbi_gpu
 #SBATCH --partition=gpubase_bygpu_b1
+# GPU allocation: full H100 for uncontended paper timing (smoke jobs use 3g.40gb MIG slice).
 #SBATCH --gres=gpu:h100:1
 #SBATCH --array=1-25%8
 #SBATCH --time=01:30:00

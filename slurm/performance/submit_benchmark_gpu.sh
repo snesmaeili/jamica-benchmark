@@ -4,11 +4,13 @@
 #SBATCH --time=02:00:00
 #SBATCH --mem=32G
 #SBATCH --cpus-per-task=8
-#SBATCH --gres=gpu:1
+# GPU allocation: full H100 for uncontended paper timing (smoke jobs use 3g.40gb MIG slice).
+#SBATCH --gres=gpu:h100:1
 #SBATCH --output=%x-%j.out
 #SBATCH --error=%x-%j.err
 
 module purge && module load StdEnv/2023 python/3.11 cuda/12.9
+export XLA_FLAGS="--xla_gpu_cuda_data_dir=${EBROOTCUDA}"
 source "${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}/bin/activate"
 
 export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK

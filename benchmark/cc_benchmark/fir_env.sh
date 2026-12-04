@@ -35,8 +35,10 @@ if [ "${AMICA_LOAD_SCIPY_STACK:-0}" = "1" ]; then
     module load scipy-stack/2026a || true
 fi
 
-# Export path for XLA to find CUDA
-if [ -n "${CUDA_HOME:-}" ]; then
+# Export path for XLA to find CUDA (prefer EBROOTCUDA from cuda/12.9 module)
+if [ -n "${EBROOTCUDA:-}" ]; then
+    export XLA_FLAGS="--xla_gpu_cuda_data_dir=${EBROOTCUDA}"
+elif [ -n "${CUDA_HOME:-}" ]; then
     export XLA_FLAGS="--xla_gpu_cuda_data_dir=$CUDA_HOME"
 fi
 

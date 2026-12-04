@@ -16,7 +16,8 @@
 #
 #SBATCH --job-name=jamica_sweep_gpu
 #SBATCH --account=def-kjerbi_gpu
-#SBATCH --gpus-per-node=1
+# GPU allocation: full H100 for uncontended paper timing (smoke jobs use 3g.40gb MIG slice).
+#SBATCH --gres=gpu:h100:1
 #SBATCH --cpus-per-task=24
 #SBATCH --time=02:30:00
 #SBATCH --array=1-25%8

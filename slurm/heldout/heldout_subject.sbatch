@@ -2,6 +2,7 @@
 # Resources, partition, and array may be overridden explicitly at sbatch time.
 #SBATCH --job-name=heldout-mir
 #SBATCH --account=def-kjerbi_gpu
+# GPU allocation: full H100 for uncontended paper timing (smoke jobs use 3g.40gb MIG slice).
 #SBATCH --gres=gpu:h100:1
 #SBATCH --output=heldout_%A_%a.out
 #SBATCH --error=heldout_%A_%a.err
@@ -28,7 +29,7 @@ export JAX_PLATFORMS=cuda
 export JAX_PLATFORM_NAME=gpu
 export JAX_ENABLE_X64=1
 export XLA_PYTHON_CLIENT_PREALLOCATE=false
-export XLA_FLAGS="--xla_gpu_cuda_data_dir=${CUDA_HOME:-$CUDA_ROOT}"
+export XLA_FLAGS="--xla_gpu_cuda_data_dir=${EBROOTCUDA:-${CUDA_HOME:-$CUDA_ROOT}}"
 
 python scripts/heldout/run_heldout_cv.py \
   --dataset "$HELDOUT_DATASET" \

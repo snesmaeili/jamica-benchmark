@@ -5,6 +5,7 @@
 #SBATCH --time=02:00:00
 #SBATCH --mem=32G
 #SBATCH --cpus-per-task=6
+# GPU allocation: full H100 for uncontended paper timing (smoke jobs use 3g.40gb MIG slice).
 #SBATCH --gres=gpu:h100:1
 #SBATCH --output=logs/cells/%x_%A_%a.out
 #SBATCH --error=logs/cells/%x_%A_%a.err
@@ -30,7 +31,7 @@ export BIDS_ROOT_DS4505="${BIDS_ROOT_DS4505:-/project/rrg-kjerbi/datasets/openne
 OUT="${AMICA_BENCH_SCRATCH:-/scratch/$USER}/schl_diag/cells"; mkdir -p "$OUT"
 
 module purge && module load StdEnv/2023 python/3.11 "${AMICA_CUDA_MODULE:-cuda/12.9}"
-[ -n "${CUDA_HOME:-}" ] && export XLA_FLAGS="--xla_gpu_cuda_data_dir=$CUDA_HOME"
+[ -n "${EBROOTCUDA:-${CUDA_HOME:-}}" ] && export XLA_FLAGS="--xla_gpu_cuda_data_dir=${EBROOTCUDA:-$CUDA_HOME}"
 export XDG_CACHE_HOME="/scratch/$USER/.cache"; mkdir -p "$XDG_CACHE_HOME"
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 source "$VENV/bin/activate"
