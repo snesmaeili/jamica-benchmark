@@ -726,7 +726,7 @@ def test_item9_comparator_runners_record_version_and_commit(tmp_path, monkeypatc
 
 
 
-def test_item8_metrics_docstring_no_false_bias_claim():
+def test_metrics_docstring_no_false_bias_claim():
     """Metrics docstring cleanup: remove false claim that bias is reported alongside point estimate."""
     from amica_python.benchmark import metrics
 
