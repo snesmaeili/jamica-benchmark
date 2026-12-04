@@ -101,7 +101,6 @@ def _debounce(z: np.ndarray, min_len: int) -> np.ndarray:
     if min_len <= 1:
         return np.asarray(z)
     out = np.asarray(z).copy()
-    i = 0
     runs = list(_runs(out))
     pos = 0
     prev_val = runs[0][0] if runs else 0
@@ -127,9 +126,17 @@ def switching_rate(z: np.ndarray, sfreq: float, min_dwell_s: float = 0.0) -> flo
     return n_switch / dur_s if dur_s > 0 else 0.0
 
 
-def mean_dwell_time(z: np.ndarray, sfreq: float) -> float:
-    """Mean duration (s) the dominant model persists. Long ⇒ stable regimes."""
-    lengths = [length for _v, length in _runs(np.asarray(z))]
+def mean_dwell_time(z: np.ndarray, sfreq: float, min_dwell_s: float = 0.0) -> float:
+    """Mean duration (s) the dominant model persists (optionally debounced by ``min_dwell_s``).
+
+    Long ⇒ stable regimes. Passing the same ``min_dwell_s`` as
+    :func:`switching_rate` ensures ``switching_rate_hz`` and ``mean_dwell_s``
+    refer to the identical debounced state trajectory (R5-07).
+    """
+    z = np.asarray(z)
+    if min_dwell_s > 0:
+        z = _debounce(z, int(round(min_dwell_s * sfreq)))
+    lengths = [length for _v, length in _runs(z)]
     if not lengths:
         return 0.0
     return float(np.mean(lengths) / sfreq)
@@ -166,7 +173,8 @@ def stationarity_summary(gm, v, sfreq, min_dwell_s=0.25) -> dict:
         "posterior_entropy_mean": float(np.mean(posterior_entropy_timecourse(v))),
         "committed_fraction": committed_fraction(v),
         "switching_rate_hz": switching_rate(z, sfreq, min_dwell_s),
-        "mean_dwell_s": mean_dwell_time(z, sfreq),
+        "mean_dwell_s": mean_dwell_time(z, sfreq, min_dwell_s=min_dwell_s),
+        "mean_dwell_raw_s": mean_dwell_time(z, sfreq, min_dwell_s=0.0),
         "transition_diag_mean": trans_diag,
     }
 
@@ -221,7 +229,7 @@ def classify_trial_type(
     the confusion matrix and normalized MI between the argmax model and the label.
     Returns None if there are too few labeled trials / classes.
     """
-    from sklearn.model_selection import StratifiedKFold, cross_val_score
+    from sklearn.model_selection import StratifiedKFold, cross_val_predict, cross_val_score
     from sklearn.naive_bayes import GaussianNB
     from sklearn.metrics import confusion_matrix
 
@@ -232,11 +240,15 @@ def classify_trial_type(
     classes = sorted(set(y.tolist()))
     y_idx = np.array([classes.index(t) for t in y])
 
+    # Guard against minority classes smaller than n_splits (R5-08)
+    _, counts = np.unique(y_idx, return_counts=True)
+    if int(counts.min()) < int(n_splits):
+        return None
+
     skf = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
     acc = float(np.mean(cross_val_score(GaussianNB(), X, y_idx, cv=skf)))
 
     # majority-class chance
-    _, counts = np.unique(y_idx, return_counts=True)
     chance = float(counts.max() / counts.sum())
 
     # permutation null
@@ -247,12 +259,9 @@ def classify_trial_type(
         perm[p] = float(np.mean(cross_val_score(GaussianNB(), X, yp, cv=skf)))
     perm_p = float((np.sum(perm >= acc) + 1) / (n_perm + 1))
 
-    # confusion (single stratified split for display) + MI(argmax-model; label)
-    from sklearn.model_selection import StratifiedShuffleSplit
-    sss = StratifiedShuffleSplit(n_splits=1, test_size=0.3, random_state=random_state)
-    tr, te = next(sss.split(X, y_idx))
-    clf = GaussianNB().fit(X[tr], y_idx[tr])
-    cm = confusion_matrix(y_idx[te], clf.predict(X[te]), labels=list(range(len(classes))))
+    # Out-of-fold confusion matrix matching the exact CV splitter used for accuracy
+    y_pred_oof = cross_val_predict(GaussianNB(), X, y_idx, cv=skf)
+    cm = confusion_matrix(y_idx, y_pred_oof, labels=list(range(len(classes))))
 
     z_trial = X.argmax(axis=1)  # dominant model per trial
     mi = mi_argmax_vs_label(z_trial, y_idx)
@@ -269,15 +278,20 @@ def mi_argmax_vs_label(z: np.ndarray, labels: np.ndarray) -> float:
     y = np.asarray(labels)
     zs = sorted(set(z.tolist()))
     ys = sorted(set(y.tolist()))
-    if len(ys) < 2:
+    if len(ys) < 2 or z.size == 0:
         return 0.0
     joint = np.zeros((len(zs), len(ys)), dtype=float)
     for zi, yi in zip(z, y):
         joint[zs.index(zi), ys.index(yi)] += 1.0
-    joint /= joint.sum()
+    total = float(joint.sum())
+    if total <= 0:
+        return 0.0
+    joint /= total
     pz = joint.sum(axis=1, keepdims=True)
     py = joint.sum(axis=0, keepdims=True)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        mi = np.nansum(joint * np.log(joint / (pz @ py) + _EPS))
-    h_y = -np.sum(py * np.log(py + _EPS))
-    return float(mi / h_y) if h_y > _EPS else 0.0
+    denom = pz @ py
+    nz = (joint > 0) & (denom > 0)
+    mi = float(np.sum(joint[nz] * np.log(joint[nz] / denom[nz])))
+    py_nz = py[py > 0]
+    h_y = -float(np.sum(py_nz * np.log(py_nz)))
+    return float(np.clip(mi / h_y, 0.0, 1.0)) if h_y > _EPS else 0.0

@@ -81,14 +81,16 @@ packages = [
 # .venv_fir_cuda129 (Python 3.11, CUDA 12.9) — `jamica`, the package under test,
 # pinned PROVISIONALLY to snesmaeili/jamica:main commit fa1fe4b for smoke testing
 # (bump to main after jamica Tasks 1-3 merge, before any campaign run).
-# fir_env.sh activates /scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129 (overridable
-# via AMICA_BENCH_VENV) with `module purge && module load StdEnv/2023 python/3.11 cuda/12.9`,
-# and check_env.py verify asserts the installed commit on every job.
+# fir_env.sh activates AMICA_BENCH_VENV (default: $REPO_ROOT/.venv_fir_cuda129 or
+# $SCRATCH/jamica_opt_bench/.venv_fir_cuda129) with `module purge && module load
+# StdEnv/2023 python/3.11 cuda/12.9`, and check_env.py verify asserts the installed
+# commit on every job. Real-EEG comparator & ICLabel packages (python-picard,
+# scikit-learn, mne-icalabel, onnxruntime) are pinned in `stack` below (R4-17).
 [[venv]]
 name = "fir"
 python = "3.11"
 modules = { StdEnv = "2023", python = "3.11", cuda = "12.9" }
-stack = { jax = "0.10.2", jaxlib = "0.10.2", numpy = "2.4.2", scipy = "1.17.0", mne = "1.12.1", mne-bids = "0.19.0" }
+stack = { jax = "0.10.2", jaxlib = "0.10.2", numpy = "2.4.2", scipy = "1.17.0", mne = "1.12.1", mne-bids = "0.19.0", python-picard = "0.8.2", scikit-learn = "1.8.0", mne-icalabel = "0.10.0", onnxruntime = "1.20.1" }
 packages = [
   { name = "jamica", module = "jamica", version = "0.3.0", install = "git", url = "https://github.com/snesmaeili/jamica.git", commit = "fa1fe4b46f2b223207204e2db7855163606c76b2", provisional = true, provisional_note = "bump to main after jamica Tasks 1-3 merge, before any campaign run" },
 ]

@@ -58,12 +58,47 @@ def _zscore_rows(arr: np.ndarray) -> np.ndarray:
     return (arr - mu) / sd
 
 
-def entropy_histogram(x: np.ndarray, n_bins: int = 100, clip_sd: float | None = 5.0) -> float:
-    """1D differential entropy from a histogram, in bits.
+def _miller_madow_entropy_bias_bits(k_nonzero: int, n_samples: float) -> float:
+    """First-order Miller-Madow entropy bias correction in bits: (K_nz - 1) / (2 * N * ln 2).
 
-    Returns h(X) = -sum_k p_k * log2(p_k) + log2(bin_width).
-    The +log2(bin_width) term reintroduces the continuous reference so
-    sum_i h(x_i) - sum_i h(y_i) + log2|det W| is dimensionally correct.
+    Reference: Miller (1955), "Note on the bias of information estimates";
+    Paninski (2003), "Estimation of Entropy and Mutual Information",
+    Neural Computation 15(6):1191-1253.
+    """
+    if n_samples <= 0 or k_nonzero <= 1:
+        return 0.0
+    return float(k_nonzero - 1) / (2.0 * float(n_samples) * float(np.log(2.0)))
+
+
+def entropy_histogram(
+    x: np.ndarray,
+    n_bins: int = 100,
+    clip_sd: float | None = None,
+    *,
+    bias_correction: str = "miller_madow",
+) -> float:
+    """1D differential entropy from an unclipped histogram, in **bits** (base-2 log).
+
+    Shared D11 estimator used by ``complete_mir``, ``complete_mir_from_ica``,
+    and ``scripts/heldout/core.py::complete_mir_from_fitted_ica``:
+
+        h_MM_bits(X) = -sum_{p_k > 0} p_k * log2(p_k)
+                       + (K_nonzero - 1) / (2 * N * ln 2)
+                       + log2(bin_width)
+
+    Design (D11 / R4-05 / R5-09):
+      * Base-2 logarithm (``np.log2``) directly in bits.
+      * No ``±5 SD`` clipping: bins span ``[min(x), max(x)]`` so heavy-tailed
+        ICA sources are not piled into boundary bins. The ``clip_sd`` parameter
+        is retained only for call-signature backwards compatibility (e.g.
+        ``scripts/heldout/core.py``) and is ignored.
+      * Miller-Madow first-order bias correction (Miller 1955; Paninski 2003)
+        by default (``bias_correction="miller_madow"``; pass ``"none"`` for
+        raw plug-in MLE).
+      * Exact scale invariance: for any ``s != 0``,
+        ``h(s * x) == h(x) + log2(|s|)`` holds identically because ``[min, max]``
+        and ``bin_width`` scale by ``|s|`` while bin probabilities and
+        ``K_nonzero`` are unchanged.
 
     Parameters
     ----------
@@ -72,34 +107,37 @@ def entropy_histogram(x: np.ndarray, n_bins: int = 100, clip_sd: float | None = 
     n_bins : int
         Number of histogram bins (default 100).
     clip_sd : float, optional
-        Clip values to +- clip_sd standard deviations before binning. None to
-        disable. Default 5.0 (matches Frank 2022's PMI estimator).
+        Deprecated / ignored per D11 (no ``±5 SD`` clipping). Kept for
+        call-signature compatibility.
+    bias_correction : {'miller_madow', 'none'}, default 'miller_madow'
+        Apply Miller-Madow entropy bias correction in bits.
     """
+    if bias_correction not in ("miller_madow", "none"):
+        raise ValueError(
+            f"Unknown bias_correction {bias_correction!r}; expected 'miller_madow' or 'none'"
+        )
+    del clip_sd  # D11: no +-5 SD clipping; kept in signature for caller compatibility
     x = np.asarray(x, dtype=float).ravel()
+    x = x[np.isfinite(x)]
     if x.size < 2:
         return float("nan")
-    mu = float(np.nanmean(x))
-    sd = float(np.nanstd(x))
-    if sd <= 0:
+    lo, hi = float(x.min()), float(x.max())
+    if hi <= lo:
         return float("nan")
-    if clip_sd is None:
-        lo, hi = float(np.nanmin(x)), float(np.nanmax(x))
-    else:
-        lo, hi = mu - clip_sd * sd, mu + clip_sd * sd
-        x = np.clip(x, lo, hi)
-    edges = np.linspace(lo, hi, n_bins + 1)
+    edges = np.linspace(lo, hi, int(n_bins) + 1)
     counts, _ = np.histogram(x, bins=edges)
     total = float(counts.sum())
     if total <= 0:
         return float("nan")
     p = counts.astype(float) / total
-    bin_width = (hi - lo) / n_bins
+    bin_width = (hi - lo) / float(n_bins)
     if bin_width <= 0:
         return float("nan")
-    log2 = np.log(2.0)
     nz = p > 0
-    h_disc = -float(np.sum(p[nz] * np.log(p[nz]))) / log2  # in bits
-    return h_disc + np.log2(bin_width)
+    h_disc = -float(np.sum(p[nz] * np.log2(p[nz])))  # in bits
+    if bias_correction == "miller_madow":
+        h_disc += _miller_madow_entropy_bias_bits(int(np.count_nonzero(nz)), total)
+    return h_disc + float(np.log2(bin_width))
 
 
 def knn_1d_distances(x: np.ndarray, k: int = 5) -> np.ndarray:
@@ -174,24 +212,73 @@ def knn_1d_entropy(
     return h_nats
 
 
+def _bin_edges_1d(
+    row: np.ndarray,
+    n_bins: int,
+    *,
+    binning: str = "quantile",
+    clip_sd: float | None = None,
+) -> np.ndarray:
+    """Build strictly increasing 1-D histogram edges for one row."""
+    if clip_sd is not None:
+        return np.linspace(-float(clip_sd), float(clip_sd), n_bins + 1)
+    finite = row[np.isfinite(row)]
+    if finite.size == 0:
+        return np.linspace(0.0, 1.0, 2)
+    lo, hi = float(finite.min()), float(finite.max())
+    if hi <= lo:
+        return np.array([lo - 0.5, hi + 0.5], dtype=float)
+    if binning == "quantile":
+        edges = np.quantile(finite, np.linspace(0.0, 1.0, n_bins + 1))
+        edges = np.unique(edges)
+        if edges.size < 2:
+            return np.array([lo - 0.5, hi + 0.5], dtype=float)
+        return edges
+    if binning == "uniform":
+        return np.linspace(lo, hi, n_bins + 1)
+    raise ValueError(f"Unknown binning mode {binning!r}; expected 'quantile' or 'uniform'")
+
+
 def pairwise_mi_matrix(
     X: np.ndarray,
-    n_bins: int = 100,
-    clip_sd: float | None = 5.0,
+    n_bins: int = 32,
+    clip_sd: float | None = None,
     zscore: bool = True,
     max_samples: int | None = 20_000,
     rng_seed: int = 42,
+    *,
+    binning: str = "quantile",
+    bias_correction: str = "miller_madow",
 ) -> np.ndarray:
-    """Pairwise mutual information matrix in **bits**.
+    """Pairwise mutual information matrix in **bits** (base-2 log).
 
-    `X[i, t]` is the i-th component / channel time series. Returns an `(n, n)`
-    symmetric matrix with zero diagonal. Off-diagonal entries are 2D-histogram
-    estimates of `I(x_i; x_j) = h(x_i) + h(x_j) - h(x_i, x_j)`.
+    ``X[i, t]`` is the i-th component / channel time series. Returns an
+    ``(n, n)`` symmetric matrix with zero diagonal. Off-diagonal entries are
+    2D-histogram estimates of ``I(x_i; x_j) = H(x_i) + H(x_j) - H(x_i, x_j)``
+    computed in bits (``np.log2``).
 
-    `zscore=True` standardizes each row before binning -- the natural choice
-    when comparing channels (volts) to sources (unit-variance), since the
-    determinant of the per-row scaling cancels in PMI.
+    Design (D11 / R4-05):
+      * No ``+-5 SD`` clipping by default (``clip_sd=None``), preventing
+        heavy-tailed ICA sources from piling into corner bins.
+      * Equal-frequency (quantile) per-row bin edges (``binning="quantile"``,
+        ``n_bins=32``) by default. Mutual information is invariant to monotone
+        marginal transforms, and with ``n_bins=32`` at ``N=20,000`` each joint
+        cell has expected count ``N / 32^2 ~= 19.5 >> 1`` under independence,
+        placing Miller-Madow in its asymptotically exact well-sampled regime.
+      * Miller-Madow first-order bias correction (Miller 1955; Paninski 2003,
+        *Neural Computation* 15(6):1191-1253):
+
+            H_MM_bits(Z) = H_MLE_bits(Z) + (K_nz - 1) / (2 * N * ln 2)
+            I_MM_bits(X; Y) = I_MLE_bits(X; Y)
+                              - (K_xy_nz - K_x_nz - K_y_nz + 1) / (2 * N * ln 2)
+
+        where ``K_*_nz`` is the count of non-empty bins in the joint/marginal
+        histograms. Pass ``bias_correction="none"`` to recover raw plug-in MLE.
     """
+    if bias_correction not in ("miller_madow", "none"):
+        raise ValueError(
+            f"Unknown bias_correction {bias_correction!r}; expected 'miller_madow' or 'none'"
+        )
     X = np.asarray(X, dtype=float)
     if zscore:
         X = _zscore_rows(X)
@@ -201,16 +288,18 @@ def pairwise_mi_matrix(
         idx = np.sort(rng.choice(n_t, max_samples, replace=False))
         X = X[:, idx]
     if clip_sd is not None:
-        X = np.clip(X, -clip_sd, clip_sd)
-        edges = np.linspace(-clip_sd, clip_sd, n_bins + 1)
-    else:
-        lo, hi = float(np.nanmin(X)), float(np.nanmax(X))
-        edges = np.linspace(lo, hi, n_bins + 1)
-    log2 = np.log(2.0)
+        X = np.clip(X, -float(clip_sd), float(clip_sd))
+
+    row_edges = [
+        _bin_edges_1d(X[i], n_bins, binning=binning, clip_sd=clip_sd)
+        for i in range(n)
+    ]
     pmi = np.zeros((n, n), dtype=float)
     for i in range(n - 1):
+        ei = row_edges[i]
+        xi = X[i]
         for j in range(i + 1, n):
-            hist, _, _ = np.histogram2d(X[i], X[j], bins=(edges, edges))
+            hist, _, _ = np.histogram2d(xi, X[j], bins=(ei, row_edges[j]))
             total = float(hist.sum())
             if total <= 0:
                 continue
@@ -219,8 +308,19 @@ def pairwise_mi_matrix(
             py = pxy.sum(axis=0, keepdims=True)
             denom = px * py
             mask = (pxy > 0) & (denom > 0)
-            mi_nat = float(np.sum(pxy[mask] * np.log(pxy[mask] / denom[mask])))
-            mi_bits = mi_nat / log2
+            mi_bits = float(np.sum(pxy[mask] * np.log2(pxy[mask] / denom[mask])))
+            if bias_correction == "miller_madow":
+                k_xy_nz = int(np.count_nonzero(hist))
+                k_x_nz = int(np.count_nonzero(px))
+                k_y_nz = int(np.count_nonzero(py))
+                # I_MM = H_MM(X) + H_MM(Y) - H_MM(X, Y)
+                #      = I_MLE - (K_xy_nz - K_x_nz - K_y_nz + 1) / (2 * N * ln 2)
+                mm_bias_bits = (
+                    _miller_madow_entropy_bias_bits(k_xy_nz, total)
+                    - _miller_madow_entropy_bias_bits(k_x_nz, total)
+                    - _miller_madow_entropy_bias_bits(k_y_nz, total)
+                )
+                mi_bits -= mm_bias_bits
             pmi[i, j] = pmi[j, i] = mi_bits
     return pmi
 
@@ -304,7 +404,7 @@ def complete_mir(
     sfreq_hz: float,
     *,
     n_bins: int = 100,
-    clip_sd: float | None = 5.0,
+    clip_sd: float | None = None,
     max_samples: int | None = 20_000,
     rng_seed: int = 42,
     subspace_mode: bool = False,
@@ -405,34 +505,60 @@ def remnant_pmi(
     X_input: np.ndarray,
     Y_sources: np.ndarray,
     *,
-    n_bins: int = 100,
-    clip_sd: float | None = 5.0,
+    n_bins: int = 32,
+    clip_sd: float | None = None,
     max_samples: int | None = 20_000,
     rng_seed: int = 42,
+    binning: str = "quantile",
+    bias_correction: str = "miller_madow",
 ) -> dict:
     """remnant_PMI_% = 100 * mean off-diag PMI(sources) / mean off-diag PMI(input).
 
-    Lower is better. Always non-negative (mean PMI >= 0).
-    Returns a dict with both means and the ratio for downstream tables.
+    Lower is better. Computed in bits via :func:`pairwise_mi_matrix` with
+    Miller-Madow bias correction and no +-5 SD clipping (D11 / R4-05).
+    Returns a dict with both means, pair/sample counts, and estimator metadata.
     """
+    X_arr = np.asarray(X_input, dtype=float)
+    Y_arr = np.asarray(Y_sources, dtype=float)
+    n_t = min(X_arr.shape[1], Y_arr.shape[1])
+    if max_samples and n_t > max_samples:
+        rng = np.random.default_rng(rng_seed)
+        idx = np.sort(rng.choice(n_t, max_samples, replace=False))
+        X_sub = X_arr[:, idx]
+        Y_sub = Y_arr[:, idx]
+    else:
+        X_sub = X_arr[:, :n_t]
+        Y_sub = Y_arr[:, :n_t]
+
     pmi_input = mean_pairwise_mi(
-        X_input, n_bins=n_bins, clip_sd=clip_sd, zscore=True,
-        max_samples=max_samples, rng_seed=rng_seed,
+        X_sub, n_bins=n_bins, clip_sd=clip_sd, zscore=True,
+        max_samples=None, rng_seed=rng_seed,
+        binning=binning, bias_correction=bias_correction,
     )
     pmi_source = mean_pairwise_mi(
-        Y_sources, n_bins=n_bins, clip_sd=clip_sd, zscore=True,
-        max_samples=max_samples, rng_seed=rng_seed,
+        Y_sub, n_bins=n_bins, clip_sd=clip_sd, zscore=True,
+        max_samples=None, rng_seed=rng_seed,
+        binning=binning, bias_correction=bias_correction,
     )
     if not np.isfinite(pmi_input) or pmi_input <= 0:
         ratio = float("nan")
     else:
         ratio = 100.0 * pmi_source / pmi_input
+    n_in = int(X_sub.shape[0])
+    n_src = int(Y_sub.shape[0])
     return {
         "pmi_input_mean_bits": float(pmi_input),
         "pmi_source_mean_bits": float(pmi_source),
         "remnant_pmi_percent": float(ratio),
         "n_bins": int(n_bins),
         "max_samples": int(max_samples) if max_samples else None,
+        "n_samples_used": int(X_sub.shape[1]),
+        "n_pairs": int(n_in * (n_in - 1) // 2),
+        "n_source_pairs": int(n_src * (n_src - 1) // 2),
+        "binning": str(binning),
+        "bias_correction": str(bias_correction),
+        "clip_sd": clip_sd,
+        "units": "bits",
     }
 
 
@@ -489,7 +615,11 @@ def pca_inputs_from_ica(ica, raw):
             "Run with n_components == n_pca, or compute MIR in a smaller retained rank."
         )
 
-    data = np.asarray(raw.get_data(), dtype=float)
+    ica_picks = getattr(ica, "ch_names", None)
+    if ica_picks:
+        data = np.asarray(raw.get_data(picks=list(ica_picks)), dtype=float)
+    else:
+        data = np.asarray(raw.get_data(), dtype=float)
     # MNE applies channel-wise pre-whitening (std rescaling) then PCA projection.
     pre_whitener = getattr(ica, "pre_whitener_", None)
     if pre_whitener is not None:
@@ -515,7 +645,7 @@ def complete_mir_from_ica(
     ica,
     *,
     n_bins: int = 100,
-    clip_sd: float | None = 5.0,
+    clip_sd: float | None = None,
     max_samples: int | None = 20_000,
     rng_seed: int = 42,
 ) -> CompleteMIR:
