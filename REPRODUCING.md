@@ -18,7 +18,7 @@ data figures on a laptop with no GPU/cluster** (Steps 6–7 below). To re-run th
 6-method × 25-subject benchmark on a cluster and regenerate those CSVs:
 
 ```bash
-pip install -e ".[jax-gpu,amica]"                # JAX (CUDA 12) backend + the amica algorithm
+pip install -e ".[jax-gpu,jamica]"                # JAX (CUDA 12) backend + the amica algorithm
 cd benchmark/cc_benchmark
 cp env.template env.local                        # edit: your allocation, GPU, data path
 module load git-annex && bash download_ds004505.sh   # ~10 GB public OpenNeuro data
@@ -111,7 +111,7 @@ repository** because of size; the committed figures were rendered from the
 
 | Resource | Required for |
 |----------|-------------|
-| Python ≥ 3.10, this repo (`amica-benchmark`) + the `amica` algorithm package | Everything |
+| Python ≥ 3.10, this repo (`jamica-benchmark`) + the `jamica` algorithm package | Everything |
 | graphviz (`dot` command) | Fig 2 only |
 | GPU with JAX/CUDA (paper used NVIDIA H100) | Paper-exact GPU results; CPU path is ~200× slower |
 | ds004505 OpenNeuro dataset (~10 GB, 25 subjects) | Figs 5–8, S1–S2 |
@@ -123,37 +123,37 @@ repository** because of size; the committed figures were rendered from the
 ## Step 0 — Install
 
 Two repositories are involved, and they are not the same thing:
-
-- **`snesmaeili/amica-benchmark`** (this repo) — the benchmark harness: the
+- **`snesmaeili/jamica-benchmark`** (this repo) — the benchmark harness: the
   `amica_python/benchmark/` package, the figure scripts, and the cluster setup
   scripts. Everything below is run from a checkout of this repo.
-- **`snesmaeili/amica`** — the AMICA *algorithm* under test, which installs as the
-  `amica` package. It is pulled in by this repo's `amica` extra (or, on the
-  cluster, by `benchmark/cc_benchmark/setup_*.sh`, which pin it by commit).
+- **`snesmaeili/jamica`** — the AMICA *algorithm* under test, which installs as the
+  `jamica` package (PyPI `jamica`). It is pulled in by this repo's `jamica` extra (or,
+  on the cluster, by `benchmark/cc_benchmark/fir_env.sh`, which pins the release in
+  `pins.toml`).
 
 ```bash
-git clone https://github.com/snesmaeili/amica-benchmark.git
-cd amica-benchmark
+git clone https://github.com/snesmaeili/jamica-benchmark.git
+cd jamica-benchmark
 
 # Rendering the committed CSVs into figures (Steps 6–7) needs only the base deps:
 pip install -e .
 
 # To re-RUN fits on CPU (figures 2 and 4), add the JAX-CPU backend + the algorithm:
-pip install -e ".[jax-cpu,amica]"
+pip install -e ".[jax-cpu,jamica]"
 
 # GPU (paper-exact AMICA runs; requires CUDA 12):
-pip install -e ".[jax-gpu,amica]"
+pip install -e ".[jax-gpu,jamica]"
 ```
 
-The real extras are `jax-cpu`, `jax-gpu`, and `amica` (see `pyproject.toml`);
-there is no `[all]` extra. On a cluster, prefer the pinned `setup_*.sh` scripts
-over `pip install -e ".[amica]"` so the algorithm and competitors install by
-commit (see `benchmark/cc_benchmark/pins.toml`).
+The real extras are `jax-cpu`, `jax-gpu`, and `jamica` (see `pyproject.toml`);
+there is no `[all]` extra. On a cluster, prefer `fir_env.sh` and the pinned
+`setup_*.sh` scripts over `pip install -e ".[jamica]"` so the algorithm installs at
+the pinned release and the competitors by commit (see `benchmark/cc_benchmark/pins.toml`).
 
 Verify (from the repo root, so the in-tree `amica_python` package is importable):
 
 ```bash
-python -c "import amica; print('amica algorithm:', amica.__file__)"
+python -c "import jamica; print('jamica', jamica.__version__, jamica.__file__)"
 python -c "from amica_python import benchmark; print('benchmark harness OK')"
 python -c "import jax; print(jax.devices())"   # should show a gpu device on the GPU install
 ```

@@ -36,8 +36,10 @@ from pathlib import Path
 import numpy as np
 
 THIS_DIR = Path(__file__).resolve().parent
-if str(THIS_DIR) not in sys.path:
-    sys.path.insert(0, str(THIS_DIR))
+REPO_ROOT = THIS_DIR.parents[1]
+for _p in (str(THIS_DIR), str(REPO_ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 from generate_synthetic_raw import generate, load_config, cache_paths  # noqa: E402
 from score_ground_truth import score_one_fit  # noqa: E402
@@ -47,18 +49,27 @@ from score_ground_truth import score_one_fit  # noqa: E402
 
 def fit_amica(raw, *, backend: str, device: str, n_components: int,
               max_iter: int, random_state: int = 42):
-    """Fit amica-python on the given Raw, mirroring runner.run_benchmark."""
-    os.environ["AMICA_NO_JAX"] = "1" if backend == "numpy" else "0"
-    os.environ["JAX_PLATFORM_NAME"] = "gpu" if device == "gpu" else "cpu"
-    import importlib
-    import amica_python.backend
-    importlib.reload(amica_python.backend)
-    from amica_python import fit_ica
+    """Fit jamica on the given Raw, mirroring runner.run_benchmark."""
+    from amica_python.benchmark.provenance import (
+        capture_effective_chunk_size,
+        collect_jamica_provenance,
+        configure_and_verify_backend,
+    )
 
-    t0 = time.perf_counter()
-    ica = fit_ica(raw, n_components=int(n_components), max_iter=int(max_iter),
-                  random_state=int(random_state))
-    elapsed = time.perf_counter() - t0
+    actual_backend, runtime_device = configure_and_verify_backend(backend, device)
+    from jamica import fit_ica
+
+    with capture_effective_chunk_size() as cs:
+        t0 = time.perf_counter()
+        ica = fit_ica(raw, n_components=int(n_components), max_iter=int(max_iter),
+                      random_state=int(random_state))
+        elapsed = time.perf_counter() - t0
+    prov = collect_jamica_provenance(
+        requested_chunk_size=cs["requested_chunk_size"],
+        effective_chunk_size=cs["effective_chunk_size"],
+        expected_backend=backend,
+        expected_device=device,
+    )
     amica_result = getattr(ica, "amica_result_", None)
     converged_flag = bool(getattr(amica_result, "converged", False)) if amica_result is not None else False
     return {
@@ -68,7 +79,15 @@ def fit_amica(raw, *, backend: str, device: str, n_components: int,
         "max_iter": int(max_iter),
         "converged_before_cap": bool(
             converged_flag and int(getattr(ica, "n_iter_", 0)) < int(max_iter)),
-        "fit_params": {"backend": backend, "device": device},
+        "fit_params": {
+            "backend": backend,
+            "actual_backend": actual_backend,
+            "device": device,
+            "runtime_device": runtime_device,
+            "requested_chunk_size": prov["requested_chunk_size"],
+            "effective_chunk_size": prov["effective_chunk_size"],
+        },
+        "provenance": prov,
     }
 
 
@@ -206,6 +225,9 @@ def build_document(*, raw, gt_bundle, condition_id, seed, method_tag,
         "fit_params": dict(fit_summary.get("fit_params") or {}),
         "ground_truth": ground_truth_block,
     }
+    if "provenance" in fit_summary:
+        doc["_run"]["provenance"] = fit_summary["provenance"]
+        method_payload["provenance"] = fit_summary["provenance"]
     doc[method_tag] = method_payload
     return doc
 

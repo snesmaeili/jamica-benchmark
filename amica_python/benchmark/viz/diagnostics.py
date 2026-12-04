@@ -237,14 +237,10 @@ def estimate_events_to_merged_offset(raw, rows: list[dict]) -> float | None:
 
 
 def fit_amica(raw, n_components: int, max_iter: int, random_state: int):
-    os.environ["AMICA_NO_JAX"] = "1"
-    os.environ["JAX_PLATFORM_NAME"] = "cpu"
+    from ..provenance import configure_and_verify_backend
 
-    # Installed amica package, not the vendored algorithm copy - see runner.py.
-    import amica.backend
-
-    importlib.reload(amica.backend)
-    from amica import fit_ica
+    configure_and_verify_backend("numpy", "cpu")
+    from jamica import fit_ica
 
     start = time.perf_counter()
     ica = fit_ica(raw, n_components=n_components, max_iter=max_iter, random_state=random_state)

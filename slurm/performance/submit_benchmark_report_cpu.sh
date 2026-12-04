@@ -1,14 +1,13 @@
 #!/bin/bash
 #SBATCH --job-name=bench-cpu
-#SBATCH --account=def-kjerbi_gpu
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --time=02:00:00
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
 #SBATCH --output=logs/bench-cpu-%j.out
 #SBATCH --error=logs/bench-cpu-%j.err
-#SBATCH --chdir=/home/sesma/amica-benchmark
 
-source /home/sesma/envs/amica/bin/activate
+source "${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}/bin/activate"
 export JAX_PLATFORMS=cpu
 export OMP_NUM_THREADS=4
 

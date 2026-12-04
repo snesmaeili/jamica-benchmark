@@ -1,6 +1,5 @@
 """Quick 200-iter run to visually inspect topoplots before full batch."""
 import sys, os
-sys.path.insert(0, '/home/sesma/amica-python')
 
 import numpy as np
 import mne
@@ -16,7 +15,7 @@ import matplotlib.pyplot as plt
 
 from pathlib import Path
 
-DS_PATH = Path(os.environ.get("DS_PATH", "/home/sesma/scratch/ds004505"))
+DS_PATH = Path(os.environ.get("DS_PATH") or os.environ.get("BIDS_ROOT_DS4505") or Path(os.environ.get("AMICA_BENCH_DATA", ".")) / "datasets" / "ds004505")
 FIGURES_DIR = Path(__file__).parent / "results" / "figures"
 FIGURES_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -68,7 +67,7 @@ from mne_icalabel import label_components
 
 # 1. AMICA standalone
 print("AMICA standalone...")
-from amica_python import Amica, AmicaConfig
+from jamica import Amica, AmicaConfig
 t0 = time.time()
 config = AmicaConfig(max_iter=200, num_mix_comps=3, do_newton=True,
                      do_mean=True, do_sphere=True, pcakeep=N)
@@ -80,7 +79,7 @@ plot_ica_grid(ica_sa, lab_sa, f'AMICA standalone (200 iter) — {dt_sa:.0f}s', '
 
 # 2. AMICA via MNE
 print("AMICA via MNE...")
-from amica_python import fit_ica
+from jamica import fit_ica
 t0 = time.time()
 ica_mne = fit_ica(raw, n_components=N, max_iter=200, num_mix=3, random_state=42,
                   fit_params={"do_newton": True})

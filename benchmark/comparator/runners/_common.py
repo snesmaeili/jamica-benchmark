@@ -43,9 +43,17 @@ RESULT_KEYS = (
 # Distributions whose *identity* (version + VCS commit) we care about — the
 # implementations under comparison. Only those actually installed in the runner's
 # venv end up in the block, so this one list is safe to probe from every runner.
-# (scott-huberty and Sina's amica both install under the "amica" dist name, but
-# they live in separate venvs, so whichever is present is the right one.)
-_PROVENANCE_DISTS = ("pamica", "pyamica", "amica", "amica_python", "pyAMICA")
+# (Sina's package is `jamica` from v0.2.0; before the rename it and scott-huberty's
+# amica-python both installed under the "amica" dist name. They live in separate
+# venvs, so whichever is present is the right one.)
+_PROVENANCE_DISTS = ("jamica", "pamica", "pyamica", "amica-python", "amica", "amica_python", "pyAMICA")
+_DIST_TO_MODULE = {
+    "jamica": "jamica",
+    "pamica": "pamica",
+    "pyamica": "pyamica",
+    "amica-python": "amica",
+    "amica": "amica",
+}
 # Numerical stack: recorded so pamica-vs-pyamica time/memory deltas can be
 # decomposed from torch/jax/numpy version deltas (the two venvs carry different
 # torch builds). importlib.metadata.version() reports the installed version
@@ -102,7 +110,7 @@ def _apply_amica_src(packages: dict) -> None:
     src = os.environ.get("AMICA_SRC")
     if not src:
         return
-    key = next((k for k in packages if _canonical_dist_key(k) == "amica"), None)
+    key = next((k for k in packages if _canonical_dist_key(k) in ("jamica", "amica")), None)
     if key is None:
         return
     entry = packages[key]
@@ -120,13 +128,100 @@ def _apply_amica_src(packages: dict) -> None:
         entry["src_git_error"] = str(exc)[:200]
 
 
+def _detect_harness_commit() -> str | None:
+    """Return full git commit SHA of the jamica-benchmark checkout, or None."""
+    try:
+        import subprocess
+        repo_root = Path(__file__).resolve().parents[3]
+        cp = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        sha = cp.stdout.strip()
+        return sha if cp.returncode == 0 and sha else None
+    except Exception:
+        return None
+
+
+def _detect_gpu_slice() -> str | None:
+    """Return GPU model / MIG slice string from nvidia-smi + Slurm env, or None."""
+    import subprocess
+    parts: list[str] = []
+    try:
+        cp = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        if cp.returncode == 0:
+            lines = [ln.strip() for ln in cp.stdout.splitlines() if ln.strip()]
+            if lines:
+                parts.append(lines[0])
+    except Exception:
+        pass
+    try:
+        cp_l = subprocess.run(
+            ["nvidia-smi", "-L"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        if cp_l.returncode == 0:
+            mig_lines = [ln.strip() for ln in cp_l.stdout.splitlines() if "MIG" in ln]
+            if mig_lines:
+                parts.append(mig_lines[0])
+    except Exception:
+        pass
+    if not parts:
+        slurm_gpu = (
+            os.environ.get("SLURM_JOB_GPUS")
+            or os.environ.get("SLURM_GPUS_ON_NODE")
+            or os.environ.get("CUDA_VISIBLE_DEVICES")
+        )
+        if slurm_gpu:
+            parts.append(f"env:{slurm_gpu}")
+    return " | ".join(parts) if parts else None
+
+
+def _detect_ptxas_version() -> str | None:
+    """Return single-line ``ptxas --version`` summary, or None if unavailable."""
+    try:
+        import subprocess
+        cp = subprocess.run(
+            ["ptxas", "--version"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        if cp.returncode != 0:
+            return None
+        lines = [ln.strip() for ln in (cp.stdout or cp.stderr or "").splitlines() if ln.strip()]
+        for ln in lines:
+            if "release" in ln.lower() or "v" in ln.lower():
+                return ln
+        return lines[-1] if lines else None
+    except Exception:
+        return None
+
+
+def _module_origin(norm_dist: str) -> str | None:
+    """Resolve package ``__file__`` without importing the package."""
+    mod_name = _DIST_TO_MODULE.get(norm_dist)
+    if not mod_name:
+        return None
+    try:
+        import importlib.util
+        spec = importlib.util.find_spec(mod_name)
+        if spec and spec.origin:
+            return str(Path(spec.origin).resolve())
+    except Exception:
+        pass
+    return None
+
+
 def stack_provenance(*dist_names: str) -> dict:
     """Self-describing build/env block for a result JSON.
 
     For each installed distribution in `dist_names` (default: every competitor
-    implementation) records its `importlib.metadata.version()` and, for git
-    installs, the PEP 610 `direct_url.json` commit SHA. Also records the Python
-    version, interpreter path, and the numerical-stack versions
+    implementation) records its `importlib.metadata.version()`, resolved module
+    path, and for git installs the PEP 610 `direct_url.json` commit SHA. Also
+    records the Python version, interpreter path, benchmark harness git commit,
+    GPU slice, `ptxas --version`, and the numerical-stack versions
     (torch/jax/jaxlib/numpy/scipy/mne) that are installed. Wired into
     write_result() so every runner emits it uniformly and for free.
 
@@ -150,6 +245,9 @@ def stack_provenance(*dist_names: str) -> dict:
             seen.add(norm)
             entry: dict = {"version": dist.version}
             entry.update(_dist_vcs(name))  # url + commit, when git-installed
+            origin = _module_origin(norm)
+            if origin:
+                entry["file"] = origin
             packages[canonical] = entry
         except Exception:
             continue  # not installed, or unreadable metadata
@@ -163,6 +261,9 @@ def stack_provenance(*dist_names: str) -> dict:
     block: dict = {
         "python": platform.python_version(),
         "executable": sys.executable,
+        "harness_commit": _detect_harness_commit(),
+        "gpu_slice": _detect_gpu_slice(),
+        "ptxas_version": _detect_ptxas_version(),
         "packages": packages,
         "stack": stack,
     }

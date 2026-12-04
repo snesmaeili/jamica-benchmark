@@ -27,7 +27,7 @@ RESULTS_DIR.mkdir(exist_ok=True)
 def run_python_amica(data, max_iter=200, num_mix=3, do_newton=True,
                      do_reject=False, seed=42):
     """Run amica-python on data."""
-    from amica_python import Amica, AmicaConfig
+    from jamica import Amica, AmicaConfig
 
     config = AmicaConfig(
         max_iter=max_iter,

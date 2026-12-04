@@ -247,8 +247,9 @@ def main() -> int:
     snap_root = args.out_dir / "snapshots"
     snap_root.mkdir(exist_ok=True)
 
-    from amica_python import Amica, AmicaConfig
-    import amica_python as amica_pkg
+    from amica_python.benchmark.provenance import collect_jamica_provenance
+    from jamica import Amica, AmicaConfig
+    import jamica as amica_pkg
 
     print(f"[trajectory] package={getattr(amica_pkg, '__file__', '?')}")
     print(f"[trajectory] max_iter={args.max_iter} writestep={args.writestep}")
@@ -283,6 +284,7 @@ def main() -> int:
     started = time.perf_counter()
     result = solver.fit(x_white, init_weights=fixture["w0"])
     fit_seconds = time.perf_counter() - started
+    jamica_prov = collect_jamica_provenance(solver=solver)
     print(f"[trajectory] fit done in {fit_seconds:.1f}s over "
           f"{int(result.n_iter)} iterations; {len(written)} snapshots")
 
@@ -412,6 +414,7 @@ def main() -> int:
             },
             "fitted_object_score": fitted_score,
             "log2_abs_det_fitted": logdet_fitted,
+            "provenance": jamica_prov,
             "note": "Checkpoints come from one uninterrupted fit; the solver was "
                     "never restarted, so the learning-rate ramp and Newton state "
                     "carry across checkpoints.",

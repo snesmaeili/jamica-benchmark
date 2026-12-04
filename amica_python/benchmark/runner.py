@@ -362,9 +362,18 @@ def _run_ident(seed, n_iter, n_components, chunk_size, dtype) -> str:
         parts.append(f"it{n_iter}")
     parts.append(f"c{'def' if n_components is None else n_components}")
     if chunk_size not in (None, ""):
-        parts.append(f"chunk{'auto' if str(chunk_size) == 'auto' else chunk_size}")
+        _cs = str(chunk_size).strip().lower()
+        if _cs in ("none", "null", "full", "fullbatch"):
+            parts.append("chunknone")
+        else:
+            parts.append(f"chunk{'auto' if _cs == 'auto' else chunk_size}")
     if dtype:
-        parts.append("f32" if dtype == "float32" else "f64")
+        if dtype == "float32":
+            parts.append("f32")
+        elif dtype == "mixed":
+            parts.append("mixed")
+        else:
+            parts.append("f64")
     return "_".join(parts)
 
 
@@ -419,82 +428,22 @@ def _json_safe_array(value):
     return arr.tolist()
 
 
-def _amica_provenance() -> dict:
-    """Build/env identity of the measured `amica` package, for the `_run` block.
+def _amica_provenance(
+    *,
+    requested_chunk_size=None,
+    effective_chunk_size=None,
+    expected_backend: str | None = None,
+    expected_device: str | None = None,
+) -> dict:
+    """Build/env identity of the measured ``jamica`` package, for the ``_run`` block."""
+    from .provenance import full_run_provenance
 
-    The native runner imports the *installed* `amica` (not the vendored
-    `amica_python/` copy), and `AMICA_SRC` can redirect it to an arbitrary source
-    checkout via PYTHONPATH — so record which build actually produced the row:
-      * `amica` version + commit — from `AMICA_SRC`'s `git rev-parse HEAD` when
-        that env var is set (that is what PYTHONPATH resolves to), else the
-        installed distribution's PEP 610 `direct_url.json` commit.
-      * jax/jaxlib/numpy/mne versions (importlib.metadata, no import needed).
-    Mirrors benchmark/comparator/runners/_common.py:stack_provenance().
-    """
-    from importlib import metadata as _im
-
-    stack: dict = {}
-    for name in ("jax", "jaxlib", "numpy", "scipy", "mne"):
-        try:
-            stack[name] = _im.version(name)
-        except Exception:
-            pass
-    amica: dict = {}
-    try:
-        amica["version"] = _im.version("amica")
-    except Exception:
-        pass
-    # commit_source makes it explicit which build the commit describes: when
-    # AMICA_SRC is set the measured code is that checkout (on PYTHONPATH), so its
-    # git HEAD wins — but only if `git rev-parse` actually succeeds; a silent
-    # fallback to the installed dist's commit while running source is exactly the
-    # mislabel we are trying to avoid. NB: `version` is still the installed dist's
-    # (AMICA_SRC has no reliable version), so version and commit can describe
-    # different builds — commit_source flags that.
-    commit = None
-    commit_source = None
-    src = os.environ.get("AMICA_SRC")
-    if src:
-        amica["src"] = src  # record that AMICA_SRC was in effect, even if git fails
-        try:
-            import subprocess
-            out = subprocess.run(
-                ["git", "-C", src, "rev-parse", "HEAD"],
-                capture_output=True, text=True,
-            )
-            if out.returncode == 0 and out.stdout.strip():
-                commit, commit_source = out.stdout.strip(), "amica_src"
-            else:
-                amica["src_git_error"] = (
-                    (out.stderr or "").strip()[:200] or f"rev-parse rc={out.returncode}")
-        except Exception as exc:
-            amica["src_git_error"] = str(exc)[:200]
-    try:
-        raw = _im.distribution("amica").read_text("direct_url.json")
-        if raw:
-            info = json.loads(raw)
-            url = info.get("url")
-            if url:
-                amica["url"] = url[4:] if url.startswith("git+") else url
-            # Only adopt the installed dist's commit when AMICA_SRC is NOT in
-            # effect. Under AMICA_SRC the measured code is the checkout; if its
-            # git lookup failed, leave commit null (src_git_error explains why)
-            # rather than stamping the installed wheel's commit as if measured.
-            if not commit and not src:
-                c = (info.get("vcs_info") or {}).get("commit_id")
-                if c:
-                    commit, commit_source = c, "direct_url"
-    except Exception:
-        pass
-    if commit:
-        amica["commit"] = commit
-        amica["commit_source"] = commit_source
-    return {
-        "python": platform.python_version(),
-        "executable": sys.executable,
-        "packages": {"amica": amica} if amica else {},
-        "stack": stack,
-    }
+    return full_run_provenance(
+        requested_chunk_size=requested_chunk_size,
+        effective_chunk_size=effective_chunk_size,
+        expected_backend=expected_backend,
+        expected_device=expected_device,
+    )
 
 
 def _harness_commit() -> str | None:
@@ -595,7 +544,14 @@ def build_v3_document(
     # rows with the amica package's version/commit. Their own library_versions
     # (mne/sklearn/picard) already ride in the method payload.
     if method_metrics.get("method") == "amica":
-        run_block["provenance"] = _amica_provenance()
+        run_block["provenance"] = (
+            dict(method_metrics["provenance"])
+            if isinstance(method_metrics.get("provenance"), dict)
+            else _amica_provenance(
+                requested_chunk_size=method_metrics.get("requested_chunk_size"),
+                effective_chunk_size=method_metrics.get("effective_chunk_size"),
+            )
+        )
 
     return {
         "_schema_version": "3.0",
@@ -641,8 +597,8 @@ def load_data(dataset_name, subject_id, task=None, input_level="auto", return_me
 
     elif dataset_name == "ds004505":
         # Use BIDS processed EEGLAB .set files as frozen benchmark inputs
-        default_root = "/project/rrg-kjerbi/datasets/openneuro/ds004505/raw_bids"
-        bids_root = Path(os.environ.get("BIDS_ROOT_DS4505", default_root))
+        from conf.paths import dataset_root
+        bids_root = dataset_root("ds004505")
 
         if not bids_root.exists():
             raise FileNotFoundError(f"ds004505 not found at {bids_root}.")
@@ -666,8 +622,8 @@ def load_data(dataset_name, subject_id, task=None, input_level="auto", return_me
         # 19-channel eyes-closed resting EEG (Miltiadous et al. 2023, MDPI Data 8:95;
         # AD/FTD/HC cohort — we use the healthy-control subjects sub-037..sub-065, 3-digit
         # BIDS ids). One continuous EEGLAB .set per subject, no events; 500 Hz, 10-20.
-        default_root = "/scratch/sesma/datasets/ds004504"
-        bids_root = Path(os.environ.get("BIDS_ROOT_DS4504", default_root))
+        from conf.paths import dataset_root
+        bids_root = dataset_root("ds004504")
         if not bids_root.exists():
             raise FileNotFoundError(f"ds004504 not found at {bids_root}.")
         sub = f"sub-{subject_id:03d}"
@@ -695,8 +651,8 @@ def load_data(dataset_name, subject_id, task=None, input_level="auto", return_me
         # GigaScience 11:giac015; healthy young adults sub-01..sub-42). One task-rest
         # recording per subject; 127 stored channels (FCz online ref) on a 10-5 layout,
         # 1000 Hz (resampled to 250). PCA-reduced downstream via --n-components.
-        default_root = "/scratch/sesma/datasets/ds004621"
-        bids_root = Path(os.environ.get("BIDS_ROOT_DS4621", default_root))
+        from conf.paths import dataset_root
+        bids_root = dataset_root("ds004621")
         if not bids_root.exists():
             raise FileNotFoundError(f"ds004621 not found at {bids_root}.")
         sub = f"sub-{subject_id:02d}"
@@ -1127,9 +1083,11 @@ def _measure_peak_memory(backend, device, fn, /, *args, **kwargs):
         duration_s      — wall-clock seconds
         peak_cpu_ram_gb — Python-level peak (tracemalloc); accurate for NumPy,
                           undercounts for JAX (XLA bypasses Python allocator)
+        peak_rss_gb     — process maximum resident set size (getrusage ru_maxrss,
+                          whole process incl. XLA buffers); None where unavailable
         peak_vram_gb    — GPU peak from XLA memory_stats(); None on CPU/non-JAX
-        peak_memory_gb  — peak_vram_gb if available, else peak_cpu_ram_gb;
-                          convenience field for downstream aggregation
+        peak_memory_gb  — peak_vram_gb if available, else peak_rss_gb, else
+                          peak_cpu_ram_gb; convenience field for aggregation
     """
     use_jax_gpu = (backend == "jax" and device == "gpu")
 
@@ -1153,6 +1111,17 @@ def _measure_peak_memory(backend, device, fn, /, *args, **kwargs):
 
     peak_cpu_ram_gb = float(peak_bytes) / (1024 ** 3)
 
+    # Whole-process high-water mark (what the published scaling/memory figures plot).
+    # ru_maxrss is KiB on Linux and bytes on macOS; unavailable on Windows.
+    peak_rss_gb = None
+    try:
+        import resource
+        ru = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        scale = 1.0 if sys.platform == "darwin" else 1024.0
+        peak_rss_gb = float(ru) * scale / (1024 ** 3)
+    except Exception:
+        pass
+
     peak_vram_gb = None
     if jax_dev is not None:
         try:
@@ -1166,13 +1135,31 @@ def _measure_peak_memory(backend, device, fn, /, *args, **kwargs):
         "result": result,
         "duration_s": duration,
         "peak_cpu_ram_gb": peak_cpu_ram_gb,
+        "peak_rss_gb": peak_rss_gb,
         "peak_vram_gb": peak_vram_gb,
-        "peak_memory_gb": peak_vram_gb if peak_vram_gb is not None else peak_cpu_ram_gb,
+        "peak_memory_gb": (peak_vram_gb if peak_vram_gb is not None
+                           else peak_rss_gb if peak_rss_gb is not None
+                           else peak_cpu_ram_gb),
     }
 
 
+class _Unset:
+    """Sentinel: the caller did not specify a block size.
+
+    Distinct from ``None``, which is an explicit request for full batch. Without
+    the distinction a full-batch request sends no key at all and the package
+    applies its own default, which is "auto" in the release measured here.
+    """
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return "UNSET"
+
+
+UNSET = _Unset()
+
+
 def run_benchmark(raw, backend="jax", device="cpu", n_iter=500, *,
-                  n_components: int | None = None, chunk_size=None,
+                  n_components: int | None = None, chunk_size=UNSET,
                   dtype: str = "float64", random_state: int = 42,
                   include_artifacts=False, return_ica=False):
     """Run AMICA and record metrics.
@@ -1195,42 +1182,59 @@ def run_benchmark(raw, backend="jax", device="cpu", n_iter=500, *,
     `ica.fif` sidecar next to the JSON for downstream notebook/figure use.
 
     Note: per-iteration MIR / PMI trace (Frank 2023-style convergence curves)
-    requires an upstream callback hook in ``amica_python.solver.Amica.fit``
+    requires an upstream callback hook in ``jamica.solver.Amica.fit``
     that is not yet implemented. ``iteration_trace.csv`` currently records
     per-iter log-likelihood only; MIR / PMI columns are filled with NaN by
-    the aggregator. See plan Step 5.
+    the aggregator.
     """
     if n_components is None:
         n_components = min(64, len(raw.ch_names))
     else:
         n_components = int(min(n_components, len(raw.ch_names)))
 
-    # Set environment variables for backend and device
-    os.environ["AMICA_NO_JAX"] = "1" if backend == "numpy" else "0"
-    os.environ["JAX_PLATFORM_NAME"] = "gpu" if device == "gpu" else "cpu"
+    # Configure JAMICA_NO_JAX / JAX_PLATFORMS before importing jamica and
+    # fail loudly if the active backend disagrees with the requested arm.
+    from .provenance import (
+        capture_effective_chunk_size,
+        configure_and_verify_backend,
+        full_run_provenance,
+    )
 
-    # Force reload of amica.backend to apply env vars.
-    # Import the *installed* amica package, not the algorithm copy vendored
-    # alongside this harness: the benchmark must exercise the released code.
-    import importlib
-    import amica.backend
-    importlib.reload(amica.backend)
-
-    from amica import fit_ica
+    actual_backend, runtime_device = configure_and_verify_backend(backend, device)
+    from jamica import fit_ica
 
     fit_params = {}
-    if chunk_size is not None:
+    if not isinstance(chunk_size, _Unset):
+        # None included: it is the explicit request for full batch.
         fit_params["chunk_size"] = chunk_size
+    # what the manifest reports: the request as sent, or the package default
+    _chunk_record = "package-default" if isinstance(chunk_size, _Unset) else chunk_size
     if dtype and dtype != "float64":
         fit_params["dtype"] = dtype
 
-    mem = _measure_peak_memory(backend, device, fit_ica,
-                               raw, n_components=n_components,
-                               max_iter=n_iter, random_state=random_state,
-                               fit_params=fit_params or None)
+    with capture_effective_chunk_size() as chunk_capture:
+        mem = _measure_peak_memory(
+            backend,
+            device,
+            fit_ica,
+            raw,
+            n_components=n_components,
+            max_iter=n_iter,
+            random_state=random_state,
+            fit_params=fit_params or None,
+        )
     ica = mem["result"]
     duration = mem["duration_s"]
     peak_memory_gb = mem["peak_memory_gb"]
+
+    requested_chunk_size = chunk_capture["requested_chunk_size"]
+    effective_chunk_size = chunk_capture["effective_chunk_size"]
+    provenance_block = full_run_provenance(
+        requested_chunk_size=requested_chunk_size,
+        effective_chunk_size=effective_chunk_size,
+        expected_backend=backend,
+        expected_device=device,
+    )
 
     n_iter_actual = int(ica.n_iter_)
     amica_result_obj = getattr(ica, "amica_result_", None)
@@ -1238,7 +1242,9 @@ def run_benchmark(raw, backend="jax", device="cpu", n_iter=500, *,
     metrics = {
         "method": "amica",
         "backend": backend,
+        "actual_backend": actual_backend,
         "device": device,
+        "runtime_device": runtime_device,
         "dtype": dtype,
         "runtime_s": float(duration),
         "time": float(duration),
@@ -1249,19 +1255,25 @@ def run_benchmark(raw, backend="jax", device="cpu", n_iter=500, *,
         # chunk_size distinguishes full-batch (None) from chunked/auto runs of
         # otherwise-identical config; the aggregator's content run_id reads it, so
         # it MUST be in the payload or full-batch and chunked collide on one run_id.
-        "chunk_size": chunk_size,
+        "chunk_size": _chunk_record,
+        "requested_chunk_size": requested_chunk_size,
+        "effective_chunk_size": effective_chunk_size,
         "fit_params": {
             "backend": backend,
             "device": device,
-            "chunk_size": chunk_size,
+            "chunk_size": _chunk_record,
+            "requested_chunk_size": requested_chunk_size,
+            "effective_chunk_size": effective_chunk_size,
             "dtype": dtype,
         },
+        "provenance": provenance_block,
         # AMICA stops when the iteration budget runs out, not on a tolerance.
         # `converged_before_cap` is True only if the underlying AmicaResult
         # also flagged converged (LL-plateau check from the algorithm itself).
         "converged_before_cap": bool(converged_amica_flag and n_iter_actual < int(n_iter)),
         "peak_memory_gb": peak_memory_gb,
         "peak_cpu_ram_gb": mem["peak_cpu_ram_gb"],
+        "peak_rss_gb": mem.get("peak_rss_gb"),
         "peak_vram_gb": mem["peak_vram_gb"],
         "n_components": int(n_components),
         "n_channels": int(len(raw.ch_names)),
@@ -1317,7 +1329,7 @@ def main():
     parser = argparse.ArgumentParser(description="AMICA single-subject benchmark")
     parser.add_argument("--subject", type=int, default=1)
     parser.add_argument("--dataset", type=str, default="mne",
-                        choices=["mne", "ds004505"])
+                        choices=["mne", "ds004505", "ds004504", "ds004621"])
     parser.add_argument("--device", type=str, choices=["cpu", "gpu"], default="cpu")
     parser.add_argument("--backend", type=str, choices=["jax", "numpy"], default="jax")
     parser.add_argument("--task", type=str, default=None,
@@ -1327,13 +1339,14 @@ def main():
                         help="Number of ICA components (default: min(64, n_channels)). "
                              "Reduce to lower GPU VRAM use on consumer GPUs.")
     parser.add_argument("--chunk-size", default=None,
-                        help="E-step chunk size in samples: int, 'auto', or omit for "
-                             "full-batch. 'auto' sizes against GPU VRAM on gpu / system "
-                             "RAM on cpu. Use e.g. 10000 to cap GPU memory explicitly.")
-    parser.add_argument("--dtype", choices=["float64", "float32"], default="float64",
+                        help="E-step block size in samples: an integer, 'auto', or "
+                             "'none' for full batch. Omit to use the package default. "
+                             "'auto' sizes the block against VRAM on gpu / system RAM "
+                             "on cpu; 'none' processes every sample in one pass.")
+    parser.add_argument("--dtype", choices=["float64", "float32", "mixed"], default="float64",
                         help="Compute precision. float64 (default) is the reference/"
-                             "parity mode; float32 is a faster, lower-memory mode for "
-                             "consumer GPUs (validate against float64, not a reference).")
+                             "parity mode; mixed evaluates the E-step in float32 with "
+                             "float64 accumulation/M-step; float32 is a fast lower-memory mode.")
     parser.add_argument("--duration-sec", type=float, default=None,
                         help="Crop to the first N seconds before filtering/fitting")
     parser.add_argument("--resample", type=float, default=None,
@@ -1352,13 +1365,16 @@ def main():
                              "refuses to clobber a prior artifact for the same run identity.")
     args = parser.parse_args()
 
-    # Parse --chunk-size: accept int string or "auto"
-    chunk_size = None
-    if args.chunk_size is not None:
-        if args.chunk_size == "auto":
-            chunk_size = "auto"
-        else:
-            chunk_size = int(args.chunk_size)
+    # Parse --chunk-size three ways: omitted means the package default, "none" is an
+    # explicit full-batch request, and "auto" or an integer pass through as given.
+    if args.chunk_size is None:
+        chunk_size = UNSET
+    elif str(args.chunk_size).strip().lower() in ("none", "null", "full", "fullbatch"):
+        chunk_size = None
+    elif str(args.chunk_size).strip().lower() == "auto":
+        chunk_size = "auto"
+    else:
+        chunk_size = int(args.chunk_size)
 
     # Resolve output directory
     output_dir = args.output_dir or os.environ.get("AMICA_RESULTS_DIR", "results")

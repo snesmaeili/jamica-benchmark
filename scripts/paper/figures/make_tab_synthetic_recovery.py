@@ -26,10 +26,10 @@ _HERE = Path(__file__).resolve().parent
 DEST = out("tab_synthetic_recovery.tex")
 
 ROOTS = {
-    ("Laplacian", "3k"): "figdata/synth/amica_python_synthetic_v1",
-    ("Laplacian", "10k"): "figdata/synth/amica_python_synthetic_v1_lap_amica10k",
-    ("Mixture", "3k"): "figdata/synth/amica_python_synthetic_v1_mixed",
-    ("Mixture", "10k"): "figdata/synth/amica_python_synthetic_v1_mixed_amica10k",
+    ("Laplacian", "3k"): "results/v030/agg/synth/amica_python_synthetic_v1",
+    ("Laplacian", "10k"): "results/v030/agg/synth/amica_python_synthetic_v1_lap_amica10k",
+    ("Mixture", "3k"): "results/v030/agg/synth/amica_python_synthetic_v1_mixed",
+    ("Mixture", "10k"): "results/v030/agg/synth/amica_python_synthetic_v1_mixed_amica10k",
 }
 CONDITIONS = [("clean", "clean"), ("noise", "noise"), ("noise_eog", "noise+EOG"),
               ("noise_ecg", "noise+ECG"), ("full", "full")]
@@ -93,13 +93,20 @@ def main() -> None:
     add(r"\centering")
     add(r"\caption{\textbf{Known-source recovery in simulation, ten seeds.} Medians")
     add(r"with interquartile range in parentheses, recomputed from the archived")
-    add(r"per-seed fits. \texttt{amica} appears at both iteration caps and the")
+    add(r"per-seed fits. \texttt{jamica} appears at both iteration caps and the")
     add(r"comparators at their default budgets. The topographic and Amari-distance")
     add(r"rankings agree with each other, but the matched source time-course")
     add(r"correlation is markedly more favourable to the decorrelation-based")
-    add(r"estimators once noise is added, and the planted-source MIR does not")
-    add(r"separate \texttt{amica} from FastICA. All conditions are reported because")
-    add(r"the ordering between methods depends on which property is scored.}")
+    add(r"estimators once noise is added. The planted-source MIR column should not")
+    add(r"be read as a recovery measure at all: it separates the methods by only")
+    add(r"$2.3$--$3.0$~kbits/s on a level near $109$, and it is not monotone in")
+    add(r"recovery. Under Laplacian noise, extended Infomax scores $111.9$ with a")
+    add(r"matched topography of $0.847$ while FastICA scores $109.0$ with $0.969$,")
+    add(r"ranking the poorer reconstruction higher; \texttt{jamica} at 3,000 and")
+    add(r"10,000 iterations differs by under $0.02$~kbits/s while its topography")
+    add(r"moves from $0.730$ to $0.793$. At the one decimal printed here those")
+    add(r"differences are invisible. All conditions are reported because the")
+    add(r"ordering between methods depends on which property is scored.}")
     add(r"\label{tab:synthetic-recovery}")
     add(r"\scriptsize")
     add(r"\setlength{\tabcolsep}{3.5pt}")

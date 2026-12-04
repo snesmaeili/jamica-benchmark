@@ -1,13 +1,12 @@
 #!/bin/bash
 #SBATCH --job-name=eeglab-topoplots
-#SBATCH --account=def-kjerbi_gpu
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --time=00:10:00
 #SBATCH --cpus-per-task=2
 #SBATCH --mem=8G
 #SBATCH --output=logs/eeglab-topoplots-%j.out
 #SBATCH --error=logs/eeglab-topoplots-%j.err
-#SBATCH --chdir=/home/sesma/amica-benchmark
-source /home/sesma/envs/amica/bin/activate
+source "${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}/bin/activate"
 export JAX_PLATFORMS=cpu
 
 python -u -c "

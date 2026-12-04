@@ -16,7 +16,7 @@ import matplotlib.pyplot as plt
 
 os.environ["JAX_PLATFORMS"] = "cpu"
 import mne
-from amica_python import fit_ica
+from jamica import fit_ica
 
 OUT = 'results/mne_chunking'
 os.makedirs(OUT, exist_ok=True)

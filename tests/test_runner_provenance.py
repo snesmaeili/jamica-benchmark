@@ -177,7 +177,9 @@ def test_write_result_injects_provenance(monkeypatch, tmp_path):
     })
     doc = json.loads(out.read_text())
     assert "provenance" in doc
-    assert set(doc["provenance"]) == {"python", "executable", "packages", "stack"}
+    assert set(doc["provenance"]) == {
+        "python", "executable", "harness_commit", "gpu_slice", "ptxas_version", "packages", "stack",
+    }
 
 
 def test_write_result_respects_preexisting_provenance(monkeypatch, tmp_path):

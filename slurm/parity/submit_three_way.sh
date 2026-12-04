@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=3way-parity
-#SBATCH --account=def-kjerbi
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16G
 #SBATCH --time=02:00:00
@@ -28,7 +28,7 @@ L5_ITERS="${2:-200}"
 
 echo "=== $(date) === Job $SLURM_JOB_ID on $(hostname) ==="
 echo "Dataset: $DATASET, L5 iters: $L5_ITERS"
-echo "Fortran binary: /home/sesma/refs/sccn-amica/amica17_narval"
+echo "Fortran binary: "${AMICA17_BIN:-amica17}""
 
 python -u scripts/parity/three_way_parity.py \
     --dataset "$DATASET" \

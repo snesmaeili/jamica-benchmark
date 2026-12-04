@@ -1,9 +1,9 @@
 #!/bin/bash
 #SBATCH --job-name=amica_v3_jax_cpu
-#SBATCH --account=def-kjerbi_cpu
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --partition=cpubase_bycore_b2
 #SBATCH --array=1-25
-#SBATCH --time=06:00:00
+#SBATCH --time=10:00:00
 #SBATCH --mem=48G
 #SBATCH --cpus-per-task=8
 #SBATCH --output=%x-%A_%a.out
@@ -27,4 +27,5 @@ python run_one_subject.py \
     --device cpu \
     --n-iter "$AMICA_N_ITER" \
     --input-level "${AMICA_INPUT_LEVEL:-bids}" \
-    --schema-version v3
+    --schema-version v3 \
+    --chunk-size "${AMICA_CHUNK_SIZE:-auto}"

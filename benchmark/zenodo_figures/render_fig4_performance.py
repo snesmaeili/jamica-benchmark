@@ -8,7 +8,14 @@ are NOT on a common axis. Reads committed CSVs; full T/C scaling -> Supp S4. No 
 """
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+from conf.paths import DATA_ROOT
 
 import matplotlib
 matplotlib.use("Agg")
@@ -20,7 +27,7 @@ import style
 
 HERE = Path(__file__).resolve().parent
 BENCH = HERE.parent / "cc_benchmark" / "results" / "v3_paper_stage1_cluster" / "benchmark_results.csv"
-MEM = Path("D:/amica-validation-workspace/results/mem_compare/mem_comparison_table.csv")
+MEM = Path(os.environ.get("AMICA_MEM_TABLE", str(DATA_ROOT / "results" / "mem_compare" / "mem_comparison_table.csv")))
 
 # benchmark method -> (colour, marker, open?, label)
 MSTYLE = {

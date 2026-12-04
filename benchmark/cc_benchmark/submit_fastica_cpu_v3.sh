@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=amica_v3_fastica
-#SBATCH --account=def-kjerbi_cpu
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --partition=cpubase_bycore_b2
 #SBATCH --array=1-25
 #SBATCH --time=01:00:00

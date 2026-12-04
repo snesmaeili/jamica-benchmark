@@ -5,9 +5,10 @@
 #SBATCH --time=00:30:00
 #SBATCH --mem=32G
 #SBATCH --cpus-per-task=4
-#SBATCH --gres=gpu:h100:1
-#SBATCH --output=/home/sesma/scratch/synth_validate_%j.out
-#SBATCH --error=/home/sesma/scratch/synth_validate_%j.err
+# GPU allocation: 3g.40gb MIG slice for quick smoke testing (paper timing jobs use full H100).
+#SBATCH --gres=gpu:nvidia_h100_80gb_hbm3_3g.40gb:1
+#SBATCH --output=logs/synth_validate_%j.out
+#SBATCH --error=logs/synth_validate_%j.err
 
 # End-to-end validation: ONE jax_gpu task on (clean, 101) with --max-iter 200.
 # Tests every layer (env script, all imports, JAX GPU detect, generate Raw,
@@ -23,7 +24,7 @@ echo "=== Step 1: import sanity check ==="
 python -c "import nibabel; print('  nibabel:', nibabel.__version__)"
 python -c "import picard; print('  python-picard imported OK')"
 python -c "import mne; print('  mne:', mne.__version__)"
-python -c "import amica_python; print('  amica_python imported OK')"
+python -c "import jamica; print('  jamica', jamica.__version__, 'imported OK from', jamica.__file__)"
 python -c "import jax; print('  jax:', jax.__version__); print('  devices:', jax.devices())"
 
 echo ""

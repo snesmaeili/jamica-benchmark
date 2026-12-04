@@ -19,7 +19,7 @@ from matplotlib.patches import Patch
 from pathlib import Path
 
 # ── Config ──
-DS_PATH = Path(os.environ.get("DS_PATH", "/home/sesma/scratch/ds004505"))
+DS_PATH = Path(os.environ.get("DS_PATH") or os.environ.get("BIDS_ROOT_DS4505") or Path(os.environ.get("AMICA_BENCH_DATA", ".")) / "datasets" / "ds004505")
 RESULTS_DIR = Path(__file__).resolve().parents[2] / "results"
 FIGURES_DIR = RESULTS_DIR / "figures"
 FIGURES_DIR.mkdir(parents=True, exist_ok=True)
@@ -71,7 +71,7 @@ def run_all_methods(raw, n_comp):
         print(f"{'='*50}")
 
         if method == "amica":
-            from amica_python import Amica, AmicaConfig
+            from jamica import Amica, AmicaConfig
             data = raw.get_data()
             t0 = time.time()
             config = AmicaConfig(
@@ -306,7 +306,7 @@ def fig_multimetric(results):
 
 def fig_amica_specific(amica_result, raw):
     """Fig: AMICA-specific visualizations (convergence, source densities, etc.)."""
-    from amica_python.viz import plot_parameter_summary
+    from jamica.viz import plot_parameter_summary
 
     # plot_parameter_summary expects raw channel data; it whitens and unmixes internally.
     data = raw.get_data()
@@ -320,7 +320,7 @@ def fig_amica_specific(amica_result, raw):
 
 def fig_convergence(amica_result):
     """Fig: AMICA convergence curve."""
-    from amica_python.viz import plot_convergence
+    from jamica.viz import plot_convergence
 
     fig, ax = plt.subplots(figsize=(7, 4))
     plot_convergence(amica_result, ax=ax, show=False)

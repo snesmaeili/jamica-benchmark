@@ -1,6 +1,6 @@
 #!/bin/bash
 #SBATCH --job-name=amica-parity
-#SBATCH --account=def-kjerbi_cpu
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --partition=cpubase_bycore_b2
 #SBATCH --time=02:00:00
 #SBATCH --mem=16G
@@ -18,7 +18,7 @@ module load gcc/12.3 openmpi/4.1.5 flexiblas/3.3.1
 : "${AMICA_ENV:?set AMICA_ENV to the paper virtual environment}"
 : "${PARITY_MANIFEST:?set PARITY_MANIFEST}"
 : "${PARITY_OUTPUT_DIR:?set PARITY_OUTPUT_DIR}"
-: "${AMICA_FORTRAN_BIN:=/scratch/sesma/fortran_parity/amica17_build/amica17}"
+: "${AMICA_FORTRAN_BIN:=${AMICA17_BIN:-${AMICA_BENCH_SCRATCH:-/scratch/$USER}/fortran_parity/amica17_build/amica17}}"
 
 source "$AMICA_ENV/bin/activate"
 cd "$AMICA_BENCHMARK_ROOT"

@@ -20,7 +20,16 @@ p.add_argument("--max_iter", type=int, default=20)
 p.add_argument("--n_comp", type=int, default=30)
 args = p.parse_args()
 
-os.environ["JAX_PLATFORMS"] = "cuda" if args.device == "gpu" else "cpu"
+import sys
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+from amica_python.benchmark.provenance import (
+    collect_jamica_provenance,
+    configure_and_verify_backend,
+)
+
+configure_and_verify_backend("jax", args.device)
 chunk_size = args.chunk_size if args.chunk_size > 0 else None
 
 OUT = Path("results/benchmark_report")
@@ -29,7 +38,7 @@ tag = f"{args.dataset}_{args.device}_seed{args.seed}_chunk{chunk_size or 'full'}
 out_file = OUT / f"{tag}.json"
 
 import jax
-from amica_python import Amica, AmicaConfig
+from jamica import Amica, AmicaConfig
 
 
 def peak_rss_gb():
@@ -80,11 +89,18 @@ cfg = AmicaConfig(
 
 gc.collect()
 rss_before = peak_rss_gb()
+solver = Amica(cfg, random_state=args.seed)
 t0 = time.time()
-result = Amica(cfg, random_state=args.seed).fit(data)
+result = solver.fit(data)
 wall = time.time() - t0
 rss_after = peak_rss_gb()
 gpu_peak = gpu_mem_gb()
+prov = collect_jamica_provenance(
+    solver=solver,
+    requested_chunk_size=chunk_size,
+    expected_backend="jax",
+    expected_device=args.device,
+)
 
 ll = np.asarray(result.log_likelihood).tolist()
 per_iter = np.asarray(result.iteration_times).tolist()
@@ -117,6 +133,7 @@ summary = {
     "n_iter": int(result.n_iter),
     "W_frobenius": float(np.linalg.norm(W)),
     "W_hash": float(np.sum(W * W)),
+    "provenance": prov,
 }
 
 with open(out_file, "w") as f:

@@ -37,14 +37,15 @@ _HERE = Path(__file__).resolve().parent
 DEST = out("tab_cross_implementation.tex")
 
 # One directory per device, each holding iter<N>/ subdirectories.
-CPU_ROOT = _WS / "results/comparator/cluster/cpu/itercurve_cpu"
-GPU_ROOT = _WS / "results/comparator/cluster/gpu/itercurve_gpu"
+# jamica 0.3.0 campaign iteration-curve runs (fir; sub-01, 64 PCs, seed 0).
+CPU_ROOT = _WS / "results/v030/fir/comparator/itercurve/itercurve_cpu/itercurve_cpu"
+GPU_ROOT = _WS / "results/v030/fir/comparator/itercurve/itercurve_gpu/itercurve_gpu"
 
 HEADLINE_ITER = 1000
 
 DISPLAY = {
-    "amica_python_jax": r"\texttt{amica} (JAX, full batch)",
-    "amica_python_jax_chunked": r"\texttt{amica} (JAX, blocked)",
+    "amica_python_jax": r"\texttt{jamica} (JAX, full batch)",
+    "amica_python_jax_chunked": r"\texttt{jamica} (JAX, chunked)",
     "scott_huberty_torch": r"AMICA-Python (PyTorch)",
     "pyamica_torch": r"\texttt{pyamica} (PyTorch)",
     "pamica_torch": r"\texttt{pAMICA} (PyTorch)",
@@ -217,7 +218,7 @@ def main() -> None:
     add(r"\begin{table}[htbp]")
     add(r"\centering")
     add(r"\caption{")
-    add(r"\textbf{Cross-implementation cost and agreement at a converged iteration")
+    add(r"\textbf{Cross-implementation cost and agreement at a 1{,}000-iteration")
     add(r"budget.}")
     add(rf"Every implementation fitted the same PCA-projected Table tennis sub-01")
     add(rf"array (${cpu_c}\times{cpu_t:,}$".replace(",", "{,}") + r") to 100, 400, 700 and")
@@ -233,9 +234,9 @@ def main() -> None:
     add(r"component count, sample count, iteration budget and hardware are")
     add(r"identical within a block, so no row is advantaged by problem size.")
     add(r"Within each device, rows are ordered by per-iteration cost and")
-    add(r"\texttt{amica} is set in bold wherever that ordering places it.")
+    add(r"\texttt{jamica} is set in bold wherever that ordering places it.")
     add(r"The two right-hand columns compare each decomposition with the")
-    add(r"\texttt{amica} JAX-CPU fit at the same budget, Hungarian-matched and")
+    add(r"\texttt{jamica} JAX-CPU fit at the same budget, Hungarian-matched and")
     add(r"sign-aligned.")
     add(r"\textbf{These are single runs, not repeated measurements}, and the")
     add(r"timing boundaries are not identical: the Python rows time the")
@@ -246,9 +247,20 @@ def main() -> None:
     add(r"fit-time column only.")
     add(r"\texttt{pAMICA} is run with its own algorithm constants and the shared")
     add(r"protocol (iteration budget, mixture count, learning rate, Newton")
-    add(r"enabled); its cost is not sensitive to its block size, which was swept")
-    add(r"from $1{,}533$ to $11$ blocks per iteration for a fit-time change under")
-    add(r"$7\%$. Third-party revisions were not archived and these measurements")
+    add(r"enabled). Each implementation ran at its own block-size setting, which")
+    add(r"is a first-order determinant of cost rather than a detail: a separate")
+    add(r"sweep archived with the benchmark code moves \texttt{pAMICA}'s fit time")
+    add(r"by more than an order of magnitude across the range of block sizes these")
+    add(r"packages expose, so no row here is that implementation's best achievable")
+    add(r"cost.")
+    add(r"The peak-memory columns are each framework's own allocator counter---peak")
+    add(r"bytes in use for JAX, maximum bytes allocated for PyTorch---which are not")
+    add(r"defined identically across frameworks and omit the CUDA context and the")
+    add(r"pool the driver holds. Whole-device measurement on a separate block-size")
+    add(r"sweep over the same implementations puts that understatement between")
+    add(r"$1.2$ and $3.3$ times, so these columns should be read within a framework")
+    add(r"rather than across rows.")
+    add(r"These measurements")
     add(r"predate the Anderson-accelerated variant of AMICA-Python, so this is a")
     add(r"descriptive comparison of one configuration rather than a durable")
     add(r"ranking of implementations.")

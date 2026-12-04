@@ -1,18 +1,66 @@
-# Dataset configuration for amica-benchmark
+# Dataset configuration for jamica-benchmark
+#
+# Paths below are Compute Canada `fir` shared-group defaults and are always
+# overridable via the listed environment variable (see `conf/paths.py` and
+# `benchmark/cc_benchmark/fir_env.sh`).
 
 ds004505:
-  path: /home/sesma/scratch/ds004505
+  env_var: BIDS_ROOT_DS4505
+  fallback_env_vars:
+    - DS_PATH
+  path: /project/rrg-kjerbi/datasets/openneuro/ds004505/raw_bids
+  input_level: bids
   subjects: 25
+  subject_id_range: [1, 25]
   channels_scalp: 120
   channels_noise: 120
-  sfreq: 1000
+  n_components: 64
+  sfreq: 250
+  resample_sfreq: 250
+  line_freq: 60.0
   description: >
     MoBI dual-layer 120-channel EEG during table tennis (Studnicki et al. 2022).
-    Includes noise electrodes for iCanClean preprocessing.
+    BIDS processed recordings at 250 Hz; includes noise electrodes excluded
+    before scalp-EEG ICA.
   reference: "doi:10.3390/s22155867"
 
+ds004504:
+  env_var: BIDS_ROOT_DS4504
+  path: /project/rrg-kjerbi/datasets/openneuro/ds004504
+  input_level: raw_eyesclosed
+  subjects: 29
+  subject_id_range: [37, 65]
+  channels_scalp: 19
+  n_components: 15
+  sfreq: 500
+  resample_sfreq: 250
+  line_freq: 50.0
+  description: >
+    19-channel 10-20 eyes-closed resting EEG healthy-control cohort
+    (Miltiadous et al. 2023; sub-037..sub-065).
+  reference: "doi:10.3390/data8060095"
+
+ds004621:
+  env_var: BIDS_ROOT_DS4621
+  path: /project/rrg-kjerbi/datasets/openneuro/ds004621
+  input_level: raw_rest_brainvision
+  subjects: 42
+  subject_id_range: [1, 42]
+  channels_scalp: 127
+  n_components: 64
+  sfreq: 1000
+  resample_sfreq: 250
+  line_freq: 50.0
+  description: >
+    128-channel BrainVision resting EEG (Nencki-Symfonia; Dzianok et al. 2022;
+    127 stored channels on a 10-5 layout).
+  reference: "doi:10.1093/gigascience/giac015"
+
 mne_sample:
-  path: null  # auto-downloaded by MNE
+  env_var: MNE_DATA
+  path: null  # auto-downloaded by MNE into $MNE_DATA
   channels: 59
+  n_components: 30
   sfreq: 600
+  line_freq: 60.0
   description: "MNE built-in sample dataset (stationary auditory/visual paradigm)"

@@ -14,6 +14,7 @@
 #SBATCH --job-name=amica_mem_gpu
 #SBATCH --account=def-kjerbi_gpu
 #SBATCH --partition=gpubase_bygpu_b1
+# GPU allocation: full H100 for uncontended paper timing (smoke jobs use 3g.40gb MIG slice).
 #SBATCH --gres=gpu:h100:1
 #SBATCH --time=00:45:00
 #SBATCH --ntasks=1
@@ -24,8 +25,10 @@
 set -o pipefail
 
 cd "$SLURM_SUBMIT_DIR"          # benchmark/cc_benchmark/
-source fir_env.sh || exit 1              # modules (incl. cuda/cudnn) + .venv_fir + env.local
+source fir_env.sh || exit 1              # modules (cuda/12.9) + venv + env.local
 REPO_ROOT="$(cd "$SLURM_SUBMIT_DIR/../.." && pwd)"
+export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}/bin/python}"
+source "$SLURM_SUBMIT_DIR/assert_jamica.sh" || exit 1
 
 # installed == intended: assert the pinned competitor + pamica commits before the
 # orchestrator's first fit (these venvs are what implementation_perf.py launches).
@@ -44,7 +47,7 @@ nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>&1 | head -1
 "$REPO_ROOT/.venv_competitors/bin/python" -c "import torch; print('competitors torch', torch.__version__, 'cuda', torch.cuda.is_available())" 2>&1 | tail -1
 
 # GPU results in their own subdir (CPU job uses .../comparator/cpu).
-export AMICA_COMPARATOR_RESULTS="${AMICA_COMPARATOR_RESULTS:-${AMICA_RESULTS_DIR:-/scratch/$USER/amica_mem}/comparator/gpu}"
+export AMICA_COMPARATOR_RESULTS="${AMICA_COMPARATOR_RESULTS:-${AMICA_MEM_RESULTS:-${AMICA_RESULTS_DIR:-/scratch/$USER/amica_mem}}/comparator/gpu}"
 mkdir -p "$AMICA_COMPARATOR_RESULTS"
 
 # Optional NVML whole-GPU cross-check (needs pynvml in BOTH venvs); off by default.

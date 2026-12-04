@@ -7,11 +7,11 @@ JSON per method into the same results directory the AMICA pilot wrote to,
 so the downstream aggregator/figures consume them uniformly.
 
 Usage:
-  python fit_comparators.py --subject 1 --method picard \
-      --bids-root D:/amica-validation-workspace/datasets/ds004505/raw_bids \
-      --output-dir D:/.../results/v3_pilot_2000
+  python -m amica_python.benchmark.comparators --subject 1 --method picard \
+      --bids-root "$BIDS_ROOT_DS4505" \
+      --output-dir "$AMICA_BENCH_RESULTS/v3_pilot_2000"
 
-  python fit_comparators.py --subject 1 --method all --bids-root ...
+  python -m amica_python.benchmark.comparators --subject 1 --method all --bids-root "$BIDS_ROOT_DS4505"
 """
 
 from __future__ import annotations
@@ -449,12 +449,15 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    if not args.bids_root:
-        raise SystemExit(
-            "BIDS_ROOT_DS4505 not set and --bids-root not provided. "
-            "Point this at the local copy of ds004505/raw_bids."
-        )
-    os.environ["BIDS_ROOT_DS4505"] = args.bids_root
+    if args.dataset == "ds004505":
+        if not args.bids_root:
+            raise SystemExit(
+                "BIDS_ROOT_DS4505 not set and --bids-root not provided. "
+                "Point this at the local copy of ds004505/raw_bids."
+            )
+        os.environ["BIDS_ROOT_DS4505"] = args.bids_root
+    elif args.bids_root:
+        os.environ["BIDS_ROOT_DS4505"] = args.bids_root
 
     runner = load_runner(Path(args.runner_path) if args.runner_path else None)
     DEFAULT_HP_FREQ = runner.DEFAULT_HP_FREQ

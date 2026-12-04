@@ -14,7 +14,7 @@ SFREQ="${SFREQ:-250}"
 MAX_ITER="${MAX_ITER:-2000}"
 CHUNK_SIZE="${CHUNK_SIZE:-65536}"
 
-cd "${REPO_ROOT}/scripts/cc_benchmark"
+cd "${REPO_ROOT}/benchmark/cc_benchmark"
 source fir_env.sh
 
 task_id="${SLURM_ARRAY_TASK_ID:?this script must run as a Slurm array}"

@@ -9,7 +9,7 @@ result JSON carries every RESULT_KEYS field with a usable value.
 Run inside an allocation, never on a login node::
 
     source benchmark/cc_benchmark/pamica_env.sh
-    srun --account=def-kjerbi_cpu --time=0:20:00 --cpus-per-task=4 --mem=16G \
+    srun --account=rrg-kjerbi_cpu --time=0:20:00 --cpus-per-task=4 --mem=16G \
         python benchmark/comparator/smoke_pamica.py
 
     # GPU: add --gres=gpu:h100:1 and TORCH_DEVICE=cuda

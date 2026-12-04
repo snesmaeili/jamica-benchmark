@@ -74,6 +74,8 @@ def main() -> None:
     pf.METHOD_COLORS.setdefault("amica_python_jax", "#1F4E79")
     pf.METHOD_COLORS.setdefault("amica_python_jax_chunked", "#5B9BD5")
     pf.METHOD_COLORS.setdefault("scott_huberty_torch", "#D77A00")
+    pf.METHOD_COLORS.setdefault("scott_huberty_torch_daarem", "#B54D00")
+    pf.METHOD_COLORS.setdefault("pamica_torch", "#CC79A7")
     pf.METHOD_COLORS.setdefault("pyamica_torch", "#2A9D8F")
     pf.METHOD_COLORS.setdefault("neuromechanist_numpy", "#7B3294")
     pf.METHOD_COLORS.setdefault("fortran_amica17", "#8C8C8C")

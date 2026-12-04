@@ -8,9 +8,9 @@ import numpy as np
 from pathlib import Path
 
 os.environ["JAX_PLATFORMS"] = "cpu"
-os.environ.setdefault("DS_PATH", "/home/sesma/scratch/ds004505")
+os.environ.setdefault("DS_PATH", os.environ.get("BIDS_ROOT_DS4505") or str(Path(os.environ.get("AMICA_BENCH_DATA", ".")) / "datasets" / "ds004505"))
 
-from amica_python import Amica, AmicaConfig
+from jamica import Amica, AmicaConfig
 
 PREPROC = Path("results/post_f1_audit/sub01_preproc.npz")
 OUT = Path("results/cpu_chunking_benchmark.json")

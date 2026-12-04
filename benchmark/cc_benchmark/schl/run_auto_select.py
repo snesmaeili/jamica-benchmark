@@ -59,7 +59,7 @@ def main():
     args = ap.parse_args()
 
     from amica_python.benchmark.runner import load_data, preprocess
-    from amica_python.selector import auto_select_amica
+    from jamica.selector import auto_select_amica
 
     raw = load_data(args.dataset, args.subject, input_level=args.input_level)
     raw.load_data()

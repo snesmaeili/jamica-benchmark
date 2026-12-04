@@ -5,9 +5,10 @@
 #SBATCH --time=06:00:00
 #SBATCH --mem=32G
 #SBATCH --cpus-per-task=6
+# GPU allocation: full H100 for uncontended paper timing (smoke jobs use 3g.40gb MIG slice).
 #SBATCH --gres=gpu:h100:1
-#SBATCH --output=/scratch/sesma/schl_diag/%x_%A_%a.out
-#SBATCH --error=/scratch/sesma/schl_diag/%x_%A_%a.err
+#SBATCH --output=logs/%x_%A_%a.out
+#SBATCH --error=logs/%x_%A_%a.err
 set -euo pipefail
 
 # SCHL Stage-A DIAGNOSTIC (GATED): decide whether the model-order axis switches from the
@@ -20,15 +21,14 @@ set -euo pipefail
 SUBJECTS=(1 3); BUDGETS=(600 2000)
 i=$((SLURM_ARRAY_TASK_ID - 1)); SUB=${SUBJECTS[$((i / 2))]}; B=${BUDGETS[$((i % 2))]}
 
-REPO="${AMICA_REPO:-/scratch/sesma/amica-autoselect}"          # amica-python @ feat/auto-select
-VENV="${AMICA_VENV:-/scratch/sesma/amica-python/.venv_fir}"
-SCHL="${SCHL_DIR:-/scratch/sesma/amica-capsule/benchmark/cc_benchmark/schl}"
+REPO="${AMICA_REPO:-${AMICA_BENCH_SCRATCH:-/scratch/$USER}/amica-autoselect}"          # amica-python @ feat/auto-select
+VENV="${AMICA_BENCH_VENV:-${AMICA_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}}"
+SCHL="${SCHL_DIR:-${AMICA_BENCH_REPO:-.}/benchmark/cc_benchmark/schl}"
 export BIDS_ROOT_DS4505="${BIDS_ROOT_DS4505:-/project/rrg-kjerbi/datasets/openneuro/ds004505/raw_bids}"
-OUT="/scratch/sesma/schl_diag"; mkdir -p "$OUT"
+OUT="${AMICA_BENCH_SCRATCH:-/scratch/$USER}/schl_diag"; mkdir -p "$OUT"
 
-module purge
-module load StdEnv/2023 python/3.11 scipy-stack cuda/12.6 cudnn
-[ -n "${CUDA_HOME:-}" ] && export XLA_FLAGS="--xla_gpu_cuda_data_dir=$CUDA_HOME"
+module purge && module load StdEnv/2023 python/3.11 "${AMICA_CUDA_MODULE:-cuda/12.9}"
+[ -n "${EBROOTCUDA:-${CUDA_HOME:-}}" ] && export XLA_FLAGS="--xla_gpu_cuda_data_dir=${EBROOTCUDA:-$CUDA_HOME}"
 export XDG_CACHE_HOME="/scratch/$USER/.cache"; mkdir -p "$XDG_CACHE_HOME"
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 source "$VENV/bin/activate"

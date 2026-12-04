@@ -11,8 +11,8 @@
 # and installing it UNINSTALLS pyamica. It now gets its own venv -> see
 # setup_neuromechanist.sh (used only by --include-neuromechanist-snapshot).
 #
-# Current pAMICA (v0.3.1, package `pamica`) is NOT here either: it needs Python
-# >= 3.12. It gets its own venv -> see setup_pamica.sh.
+# Current pAMICA (d2edec8 / 0.4.1.dev2, package `pamica`) is NOT here either: it
+# needs Python >= 3.12. It gets its own venv -> see setup_pamica.sh.
 #
 # All commits are pinned in pins.toml (single source of truth); this script
 # installs from it and then asserts installed == intended via check_env.py.
@@ -52,10 +52,9 @@ while read -r s; do
     [ -n "$s" ] && (pip install --no-index "$s" 2>/dev/null || pip install "$s")
 done < <(python "$HERE/check_env.py" stack-specs --venv competitors)
 
-# The competitor AMICA implementations, installed from pins.toml. These are the
-# PUBLISHED PyPI releases (pyamica==0.3.0, amica-python==0.1.1), recovered from
-# the surviving publication venv; a version pin is the stricter identity for a
-# released wheel, and check_env.py asserts the installed version below.
+# The competitor AMICA implementations, installed from pins.toml:
+#   pyamica==0.3.0       (DerAndereJohannes/pyamica @ a8a4d7e)
+#   amica-python==0.1.2  (scott-huberty/amica-python @ e15e158, EM + DAAREM)
 echo "Installing the pinned competitor implementations (see pins.toml) ..."
 while read -r spec; do
     [ -n "$spec" ] && pip install "$spec"
@@ -64,8 +63,15 @@ done < <(python "$HERE/check_env.py" specs --venv competitors)
 # Optional: NVML neutral cross-check for the GPU comparison (enable with AMICA_MEM_NVML=1).
 pip install nvidia-ml-py 2>/dev/null || echo "(nvidia-ml-py not installed; NVML cross-check stays off)"
 
-echo "=== verify imports ==="
-python -c "import torch, pyamica, amica; print('OK — torch', torch.__version__, '| pyamica + amica(scott) import')"
+echo "=== verify imports & EM+DAAREM API ==="
+python - <<'PY'
+import inspect
+import torch, pyamica, amica
+from amica import AMICA
+sig = inspect.signature(AMICA.__init__)
+assert "optimizer" in sig.parameters, "amica-python missing DAAREM `optimizer` parameter (expected >=0.1.2 @ e15e158)"
+print("OK — torch", torch.__version__, "| pyamica + amica-python (EM + DAAREM) import")
+PY
 
 # Assert installed == intended (fails loudly on any drift) and record the
 # as-built lock (resolved torch/numpy/... alongside the pinned commits).

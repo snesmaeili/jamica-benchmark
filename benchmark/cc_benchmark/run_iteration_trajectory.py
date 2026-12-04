@@ -29,24 +29,18 @@ from pathlib import Path
 
 import numpy as np
 
-try:  # the cluster venv installs the package under its original name
-    import amica_python as amica_pkg
-    from amica_python import fit_ica
-    from amica_python.solver import Amica
-    from amica_python.benchmark.runner import (
-        load_data,
-        preprocess,
-        compute_v3_artifacts,
-    )
-except ImportError:  # released name
-    import amica as amica_pkg
-    from amica import fit_ica
-    from amica.solver import Amica
-    from amica.benchmark.runner import (  # type: ignore[no-redef]
-        load_data,
-        preprocess,
-        compute_v3_artifacts,
-    )
+import jamica as amica_pkg
+from jamica import fit_ica
+from jamica.solver import Amica
+from amica_python.benchmark.provenance import (
+    capture_effective_chunk_size,
+    collect_jamica_provenance,
+)
+from amica_python.benchmark.runner import (
+    load_data,
+    preprocess,
+    compute_v3_artifacts,
+)
 
 
 def install_numbered_checkpoints(root: Path) -> list[Path]:
@@ -152,16 +146,21 @@ def main() -> int:
 
     written = install_numbered_checkpoints(snap_root)
 
-    t0 = time.perf_counter()
-    ica = fit_ica(
-        raw,
-        n_components=args.n_components,
-        max_iter=args.max_iter,
-        num_mix=args.num_mix,
-        random_state=args.random_state,
-        fit_params={"writestep": args.writestep, "outdir": str(snap_root)},
+    with capture_effective_chunk_size() as cs:
+        t0 = time.perf_counter()
+        ica = fit_ica(
+            raw,
+            n_components=args.n_components,
+            max_iter=args.max_iter,
+            num_mix=args.num_mix,
+            random_state=args.random_state,
+            fit_params={"writestep": args.writestep, "outdir": str(snap_root)},
+        )
+        fit_s = time.perf_counter() - t0
+    jamica_prov = collect_jamica_provenance(
+        requested_chunk_size=cs["requested_chunk_size"],
+        effective_chunk_size=cs["effective_chunk_size"],
     )
-    fit_s = time.perf_counter() - t0
     print(f"[trajectory] fit done in {fit_s:.1f}s; "
           f"{len(written)} snapshots written")
 
@@ -278,6 +277,7 @@ def main() -> int:
             "fit_seconds": fit_s,
             "n_snapshots": len(snaps),
             "single_continuing_trajectory": True,
+            "provenance": jamica_prov,
             "diagnostic": diag,
             "note": (
                 "Checkpoints come from one uninterrupted fit; the solver was "

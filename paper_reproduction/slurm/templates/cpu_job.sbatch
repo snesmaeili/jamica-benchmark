@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --account=def-kjerbi
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
 #SBATCH --time=03:00:00

@@ -6,9 +6,10 @@
 #SBATCH --time=01:30:00
 #SBATCH --mem=32G
 #SBATCH --cpus-per-task=4
+# GPU allocation: full H100 for uncontended paper timing (smoke jobs use 3g.40gb MIG slice).
 #SBATCH --gres=gpu:h100:1
-#SBATCH --output=/home/sesma/scratch/v3_jax_gpu_kappa_%a_%j.out
-#SBATCH --error=/home/sesma/scratch/v3_jax_gpu_kappa_%a_%j.err
+#SBATCH --output=logs/v3_jax_gpu_kappa_%a_%j.out
+#SBATCH --error=logs/v3_jax_gpu_kappa_%a_%j.err
 
 # Frank 2025 Fig 3 — AMICA quality vs data-sufficiency κ.
 #

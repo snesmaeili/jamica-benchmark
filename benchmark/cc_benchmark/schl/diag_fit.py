@@ -47,7 +47,7 @@ def main():
     a = ap.parse_args()
 
     from amica_python.benchmark.runner import load_data, preprocess
-    from amica_python.selector import _fit_amica, heldout_loglik, phase_randomize, block_folds
+    from jamica.selector import _fit_amica, heldout_loglik, phase_randomize, block_folds
 
     raw = load_data(a.dataset, a.subject, input_level=a.input_level)
     raw.load_data()

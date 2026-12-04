@@ -41,14 +41,27 @@ def main():
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
 
-    # Route AMICA's JAX backend exactly as the main runner does: set the platform
-    # BEFORE importing amica_python so the backend picks it up.
-    os.environ.setdefault("AMICA_NO_JAX", "0")
-    os.environ["JAX_PLATFORM_NAME"] = "gpu" if args.device == "gpu" else "cpu"
+    # Route AMICA's JAX backend exactly as the main runner does: configure and
+    # verify the backend BEFORE importing jamica so mismatches fail loudly.
+    import sys
+    _repo_root = Path(__file__).resolve().parents[2]
+    if str(_repo_root) not in sys.path:
+        sys.path.insert(0, str(_repo_root))
+
+    from amica_python.benchmark.provenance import (
+        capture_effective_chunk_size,
+        collect_jamica_provenance,
+        configure_and_verify_backend,
+    )
+
+    no_jax = os.environ.get("JAMICA_NO_JAX", "0") == "1"
+    req_backend = "numpy" if no_jax else "jax"
+    req_device = "cpu" if no_jax else args.device
+    configure_and_verify_backend(req_backend, req_device)
 
     import mne
     mne.set_log_level("ERROR")
-    from amica_python import fit_ica
+    from jamica import fit_ica
     from amica_python.benchmark.runner import load_data, preprocess, DATASET_LINE_FREQ, DATASET_RESAMPLE
     from amica_python.benchmark.comparators import fit_mne_ica
     from amica_python.benchmark.metrics import complete_mir_from_ica
@@ -75,18 +88,29 @@ def main():
                 float(complete_mir_from_ica(train_raw, ica).kbits_per_sec))
 
     results = []
+    jamica_prov = None
     for k in range(K):
         a, b = int(bounds[k]), int(bounds[k + 1])
         test_raw = mne.io.RawArray(data[:, a:b], info, verbose="ERROR")
         train_raw = mne.io.RawArray(np.concatenate([data[:, :a], data[:, b:]], axis=1), info, verbose="ERROR")
 
-        t0 = time.perf_counter()
-        ica = fit_ica(train_raw, n_components=args.n_components, max_iter=amica_iter,
-                      num_mix=args.num_mix, random_state=args.random_state)
-        dt = time.perf_counter() - t0
+        with capture_effective_chunk_size() as cs:
+            t0 = time.perf_counter()
+            ica = fit_ica(train_raw, n_components=args.n_components, max_iter=amica_iter,
+                          num_mix=args.num_mix, random_state=args.random_state)
+            dt = time.perf_counter() - t0
+        if jamica_prov is None:
+            jamica_prov = collect_jamica_provenance(
+                requested_chunk_size=cs["requested_chunk_size"],
+                effective_chunk_size=cs["effective_chunk_size"],
+                expected_backend=req_backend,
+                expected_device=req_device,
+            )
         ho, ins = score(test_raw, train_raw, ica)
         results.append(dict(fold=k, method="AMICA-Python", heldout_mir_kbits_s=ho,
-                            insample_mir_kbits_s=ins, fit_s=dt))
+                            insample_mir_kbits_s=ins, fit_s=dt,
+                            requested_chunk_size=cs["requested_chunk_size"],
+                            effective_chunk_size=cs["effective_chunk_size"]))
         print(f"fold {k} AMICA-Python   heldout={ho:.4f}  insample={ins:.4f}  ({dt:.1f}s)")
 
         for m in COMPARATORS:
@@ -101,7 +125,7 @@ def main():
     payload = dict(dataset=args.dataset, subject=args.subject, n_components=args.n_components,
                    folds=K, sfreq=float(info["sfreq"]), n_channels=n_ch, n_times=int(T),
                    amica_max_iter=amica_iter, comparator_max_iter=int(args.max_iter),
-                   random_state=args.random_state, results=results)
+                   random_state=args.random_state, provenance=jamica_prov, results=results)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(payload, indent=2))
     print("wrote", args.out)

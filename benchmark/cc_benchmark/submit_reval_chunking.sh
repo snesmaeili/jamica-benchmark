@@ -24,12 +24,12 @@
 # Submit from the repository root on fir:
 #   sbatch benchmark/cc_benchmark/submit_reval_chunking.sh
 #SBATCH --job-name=amica_reval_chunk
-#SBATCH --account=def-kjerbi
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --time=01:00:00
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16G
-#SBATCH --output=/home/sesma/scratch/amica_reval_chunk_%j.out
-#SBATCH --error=/home/sesma/scratch/amica_reval_chunk_%j.err
+#SBATCH --output=logs/amica_reval_chunk_%j.out
+#SBATCH --error=logs/amica_reval_chunk_%j.err
 
 set -eo pipefail
 
@@ -50,7 +50,7 @@ echo "=== provenance ==="
 hostname
 python -c "import sys; print('python', sys.version.split()[0])"
 python -c "import numpy, scipy, mne; print('numpy', numpy.__version__, '| scipy', scipy.__version__, '| mne', mne.__version__)"
-python -c "import amica; print('amica  ->', amica.__file__)"
+python -c "import jamica; print('jamica ->', jamica.__version__, jamica.__file__)"
 echo "harness commit: $(git -C "$REPO" rev-parse HEAD)"
 echo "release commit: $(git -C "${AMICA_RELEASE:-/scratch/$USER/amica_release}" rev-parse HEAD)"
 echo

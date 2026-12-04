@@ -2,7 +2,7 @@
 
 Runs five configurations side-by-side on a shared PCA-projected input:
   - amica-python (Sina, JAX)
-  - amica-python (Sina, NumPy fallback via AMICA_NO_JAX=1)
+  - jamica (NumPy fallback via JAMICA_NO_JAX=1)
   - pyamica (DerAndereJohannes, PyTorch)
   - amica-python (Scott Huberty, PyTorch sklearn-style)
   - pyAMICA (neuromechanist, pure NumPy)
@@ -46,9 +46,9 @@ RUNNERS_DIR = ROOT / "scripts" / "comparison" / "runners"
 # Venv pythons. Override either via env vars for portability between machines:
 #   AMICA_PYTHON_VENV       — path to amica-python's venv python
 #   COMPETITORS_VENV        — path to competitors venv python (pyamica + scott)
-# Default: assume a sibling-repo layout where amica-python and amica-python-benchmark
+# Default: assume a sibling-repo layout where jamica and jamica-benchmark
 # live next to each other (the workspace convention under repos/).
-_default_amica_venv = ROOT.parent / "amica-python" / ".venv311" / "Scripts" / "python.exe"
+_default_amica_venv = ROOT.parent / "jamica" / ".venv311" / "Scripts" / "python.exe"
 VENV_AMICA = Path(os.environ.get("AMICA_PYTHON_VENV", str(_default_amica_venv)))
 VENV_COMPETITORS = Path(os.environ.get("COMPETITORS_VENV",
                                         str(ROOT / ".venv-competitors" / "Scripts" / "python.exe")))
@@ -277,7 +277,7 @@ def main() -> None:
     # 2. Define the 5 runs (name, venv, runner script, env_extra)
     runs = [
         ("amica_python_jax",     VENV_AMICA,        RUNNERS_DIR / "run_amica_python.py",   None),
-        ("amica_python_numpy",   VENV_AMICA,        RUNNERS_DIR / "run_amica_python.py",   {"AMICA_NO_JAX": "1"}),
+        ("amica_python_numpy",   VENV_AMICA,        RUNNERS_DIR / "run_amica_python.py",   {"JAMICA_NO_JAX": "1", "JAX_PLATFORMS": "cpu"}),
         ("pyamica_torch",        VENV_COMPETITORS,  RUNNERS_DIR / "run_pyamica.py",        None),
         ("scott_huberty_torch",  VENV_COMPETITORS,  RUNNERS_DIR / "run_scott_huberty.py",  None),
         ("neuromechanist_numpy", VENV_COMPETITORS,  RUNNERS_DIR / "run_neuromechanist.py", None),

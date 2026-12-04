@@ -2,8 +2,8 @@
 
 Two phases (separate module environments on the cluster):
 
-  prep     - generate/load data; write data.fdt + amica.param   (numpy only)
-             [shell step in between: mpirun -np 1 amica17 amica.param]
+  prep     - generate/load data; write data.fdt + jamica.param   (numpy only)
+             [shell step in between: mpirun -np 1 amica17 jamica.param]
   compare  - read Fortran outputs + initial weights; run amica-python from the
              *same* initialisation (init_mean/sphere/weights/params); score
              ΔLL, Hungarian matched-row |r| on W, matched-source |r|, iter count
@@ -95,7 +95,7 @@ def cmd_prep(args):
     np.save(wd / "X.npy", X)  # for amica-python in the compare phase
     hp = hyperparams(args.m, args.max_iter, args.do_newton)
     fio.write_param(
-        wd / "amica.param",
+        wd / "jamica.param",
         files=str(args.container_data + "/data.fdt"),
         outdir=str(args.container_out + "/"),
         n_channels=X.shape[0], n_samples=X.shape[1],
@@ -110,7 +110,7 @@ def cmd_prep(args):
                 do_newton=int(bool(args.do_newton)), seed=int(args.seed),
                 dataset=args.dataset)
     (wd / "meta.json").write_text(json.dumps(meta, indent=2), newline="\n")
-    print(f"[prep] wrote {wd/'data'/'data.fdt'} ({X.shape}) + amica.param; m={args.m} "
+    print(f"[prep] wrote {wd/'data'/'data.fdt'} ({X.shape}) + jamica.param; m={args.m} "
           f"newton={args.do_newton} max_iter={args.max_iter}")
 
 
@@ -128,7 +128,7 @@ def _match_rows(Wa, Wb):
     per = C[r, c]
     signs = np.sign(np.sum(a[r] * b[c], axis=1))
     aligned = (Wb[c] * signs[:, None])
-    return float(per.mean()), per, aligned, (r, c)
+    return float(per.mean()), per, aligned, (r, c, signs)
 
 
 def _matched_source_r(Sa, Sb):
@@ -142,7 +142,15 @@ def _matched_source_r(Sa, Sb):
 
 def cmd_compare(args):
     import os
-    os.environ.setdefault("JAX_PLATFORM_NAME", "cpu")
+    from amica_python.benchmark.provenance import (
+        collect_jamica_provenance,
+        configure_and_verify_backend,
+    )
+
+    no_jax = os.environ.get("JAMICA_NO_JAX", "0") == "1"
+    req_backend = "numpy" if no_jax else "jax"
+    req_device = "gpu" if (not no_jax and os.environ.get("JAX_PLATFORMS", "cpu").strip().lower() in ("cuda", "gpu", "rocm")) else "cpu"
+    configure_and_verify_backend(req_backend, req_device)
     wd = Path(args.workdir)
     meta = json.loads((wd / "meta.json").read_text())
     nc, m = meta["n_channels"], meta["m"]
@@ -153,14 +161,13 @@ def cmd_compare(args):
 
     fr = fio.read_fortran_results(wd / "out", n_components=nc, n_mixtures=m, n_features=nc)
 
-    # amica-python's fix_init reproduces AMICA 1.7's deterministic init exactly
+    # jamica's fix_init reproduces AMICA 1.7's deterministic init exactly
     # (A=identity -> W0=I; mu_j=(j-1)-(m-1)/2; beta=1; rho=rho0=1.5; alpha uniform; c=0).
     # We additionally reuse Fortran's *computed sphere* + mean so the whitened data is
     # identical -> both implementations start from the identical state, isolating pure
     # algorithmic agreement.
-    # Installed amica package, not the vendored algorithm copy - see runner.py.
-    from amica.config import AmicaConfig
-    from amica.solver import Amica
+    import jamica
+    from jamica import Amica, AmicaConfig
     hp = hyperparams(m, meta["max_iter"], meta["do_newton"])
     # Thread the FULL shared hyperparameter set so nothing relies on an
     # AmicaConfig default that could silently differ from the Fortran .param
@@ -173,7 +180,13 @@ def cmd_compare(args):
                       rho0=hp["rho0"], minrho=hp["minrho"], maxrho=hp["maxrho"],
                       minlrate=1e-8, fix_init=True,
                       use_min_dll=False)   # run full max_iter (match Fortran, no early stop)
-    res = Amica(cfg, random_state=0).fit(X, init_mean=fr["mean"], init_sphere=fr["S"])
+    solver = Amica(cfg, random_state=0)
+    res = solver.fit(X, init_mean=fr["mean"], init_sphere=fr["S"])
+    prov = collect_jamica_provenance(
+        solver=solver,
+        expected_backend=req_backend,
+        expected_device=req_device,
+    )
     W_py = np.asarray(res.unmixing_matrix_white_)
     ll_py = np.asarray(res.log_likelihood)
     ll_py = ll_py[np.isfinite(ll_py)]
@@ -186,7 +199,7 @@ def cmd_compare(args):
     # --- metrics ---
     ll_f_final = float(fr["LL_clean"][-1]) if fr["LL_clean"].size else float("nan")
     ll_p_final = float(ll_py[-1]) if ll_py.size else float("nan")
-    mean_r, per_r, W_aligned, _ = _match_rows(fr["W"], W_py)
+    mean_r, per_r, W_aligned, (perm_f, perm_p, row_signs) = _match_rows(fr["W"], W_py)
     fro_rel = float(np.linalg.norm(W_aligned - fr["W"]) / (np.linalg.norm(fr["W"]) + 1e-300))
     # sources in whitened space: sphere @ (X - mean)
     Xc = X - fr["mean"][:, None]
@@ -194,6 +207,41 @@ def cmd_compare(args):
     S_f = fr["W"] @ Xw
     S_p = W_py @ Xw
     src_r, _ = _matched_source_r(S_f, S_p)
+
+    # --- fitted source-density parameters, aligned component by component ---
+    # Fortran arrays are (n_components, n_mix) after fortran_io's transpose; jamica's
+    # single-model arrays are (n_mix, n_components). Components follow the Hungarian row
+    # matching above; within a component the mixture terms are matched on mu. A
+    # sign-flipped source negates mu (alpha, sbeta and rho are sign-invariant).
+    from scipy.optimize import linear_sum_assignment
+
+    def _single_model(a):
+        a = np.asarray(a, dtype=float)
+        return a[0] if a.ndim == 3 else a
+
+    def _finite_or_none(x):
+        x = float(x)
+        return x if np.isfinite(x) else None
+
+    par_names = ("alpha", "mu", "sbeta", "rho")
+    py_par = {k: _single_model(getattr(res, k + "_")).T for k in par_names}
+    dens = {k + "_fortran": [] for k in par_names}
+    dens.update({k + "_python": [] for k in par_names})
+    for i_f, i_p, sgn in zip(perm_f, perm_p, row_signs):
+        mu_f = np.asarray(fr["mu"][i_f], dtype=float)
+        mu_p = float(sgn) * np.asarray(py_par["mu"][i_p], dtype=float)
+        jr, jc = linear_sum_assignment(np.abs(mu_f[:, None] - mu_p[None, :]))
+        for j_f, j_p in zip(jr, jc):
+            for k in par_names:
+                flip = float(sgn) if k == "mu" else 1.0
+                dens[k + "_fortran"].append(float(fr[k][i_f][j_f]))
+                dens[k + "_python"].append(flip * float(py_par[k][i_p][j_p]))
+    dens_r = {}
+    for k in par_names:
+        a, b = np.asarray(dens[k + "_fortran"]), np.asarray(dens[k + "_python"])
+        dens_r[k + "_matched_abs_r"] = (_finite_or_none(abs(np.corrcoef(a, b)[0, 1]))
+                                        if a.size > 1 and a.std() > 0 and b.std() > 0 else None)
+        dens_r[k + "_max_abs_diff"] = _finite_or_none(np.max(np.abs(a - b))) if a.size else None
 
     out = dict(
         config=meta,
@@ -214,6 +262,15 @@ def cmd_compare(args):
         ll_full_fortran=[float(x) for x in ll_f_traj],
         ll_full_python=[float(x) for x in ll_py],
         fortran_ll_decreasing_events=None,
+        **dens_r,
+        density_alignment=dens,           # component- and mixture-matched terms (n_components x m)
+        W_fortran=np.asarray(fr["W"], dtype=float).tolist(),
+        W_python_aligned=np.asarray(W_aligned, dtype=float).tolist(),
+        W_row_abs_r=[float(x) for x in per_r],
+        jamica_version=prov["jamica_version"],
+        jamica_file=prov["jamica_file"],
+        chunk_size=str(cfg.chunk_size),
+        provenance=prov,
     )
     (wd / "parity.json").write_text(json.dumps(out, indent=2), newline="\n")
     print(json.dumps(out, indent=2))

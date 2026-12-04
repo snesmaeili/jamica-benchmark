@@ -14,7 +14,7 @@
 #
 # The #SBATCH lines are fir defaults; override per-site via submit_all.sh or `sbatch --account ...`.
 #SBATCH --job-name=amica_mem_compare
-#SBATCH --account=def-kjerbi_cpu
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --time=02:00:00
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=8
@@ -24,8 +24,10 @@
 set -o pipefail
 
 cd "$SLURM_SUBMIT_DIR"          # benchmark/cc_benchmark/
-source fir_env.sh || exit 1              # modules + .venv_fir + env.local (BIDS_ROOT, AMICA_RESULTS_DIR, ...)
+source fir_env.sh || exit 1              # modules (cuda/12.9) + venv + env.local (BIDS_ROOT, AMICA_RESULTS_DIR, ...)
 REPO_ROOT="$(cd "$SLURM_SUBMIT_DIR/../.." && pwd)"
+export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}/bin/python}"
+source "$SLURM_SUBMIT_DIR/assert_jamica.sh" || exit 1
 
 # installed == intended: assert the pinned competitor + pamica commits before the
 # orchestrator's first fit (these venvs are what implementation_perf.py launches).
@@ -45,7 +47,7 @@ done
 
 # CPU results in their own subdir (GPU job uses .../comparator/gpu) so the shared
 # amica_python_jax_chunked JSON never collides between the two jobs.
-export AMICA_COMPARATOR_RESULTS="${AMICA_COMPARATOR_RESULTS:-${AMICA_RESULTS_DIR:-/scratch/$USER/amica_mem}/comparator/cpu}"
+export AMICA_COMPARATOR_RESULTS="${AMICA_COMPARATOR_RESULTS:-${AMICA_MEM_RESULTS:-${AMICA_RESULTS_DIR:-/scratch/$USER/amica_mem}}/comparator/cpu}"
 mkdir -p "$AMICA_COMPARATOR_RESULTS"
 
 # Fortran AMICA 1.7 is OPTIONAL — included only if you built amica17 and exported

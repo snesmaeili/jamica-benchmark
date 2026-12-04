@@ -1,4 +1,4 @@
-"""Runner for amica-python (Sina's, JAX or NumPy depending on AMICA_NO_JAX).
+"""Runner for amica-python (Sina's, JAX or NumPy depending on JAMICA_NO_JAX).
 
 Reads (n_components, n_samples) from --input. Sina's amica-python expects
 data in (n_channels=n_components, n_samples) shape since the orchestrator
@@ -21,12 +21,12 @@ def main() -> None:
     X = load_data(args.input)  # (n_components, n_samples)
     n_comp, n_samples = X.shape
 
-    no_jax = os.environ.get("AMICA_NO_JAX", "0") == "1"
+    no_jax = os.environ.get("JAMICA_NO_JAX", "0") == "1"
     impl = "amica_python_numpy" if no_jax else "amica_python_jax"
 
     # Import after RSS-baseline measurement
     _ = peak_rss_gb()
-    from amica_python import Amica, AmicaConfig
+    from jamica import Amica, AmicaConfig
 
     config = AmicaConfig(
         max_iter=cfg["max_iter"],

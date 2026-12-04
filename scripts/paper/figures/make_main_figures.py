@@ -3,13 +3,15 @@
 
 The script is intentionally local and analysis-only. It reads completed benchmark
 artifacts from the validation workspace, performs no model fitting, and writes the
-five main and two supplementary vector PDFs used by ``zenodo.tex`` plus PNG
-previews.
+main and supplementary vector PDFs (including Supplementary Figure S4) used by
+``zenodo.tex`` plus PNG previews.
 """
 from __future__ import annotations
 
 import ast
 import hashlib
+import importlib.metadata
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -54,116 +56,123 @@ FIG1_EMPIRICAL_AUDIT = HERE / "fig1_empirical_densities_audit.json"
 FIG3_SYNTHETIC_AUDIT = HERE / "fig3_synthetic_recovery_audit.csv"
 FIG5_TWO_REGIME = HERE / "fig5_two_regime_alignment.csv"
 
-BENCH_505 = (
-    WORKSPACE
-    / "figdata/synth/amica-capsule/benchmark/cc_benchmark/results"
-    / "v3_paper_stage1_cluster/benchmark_results.csv"
-)
-BENCH_504 = (
-    WORKSPACE
-    / "figdata/synth/amica-capsule/benchmark/cc_benchmark/results"
-    / "ds004504_v3/benchmark_results.csv"
-)
-BENCH_621 = (
-    WORKSPACE
-    / "figdata/synth/amica-capsule/benchmark/cc_benchmark/results"
-    / "ds004621_v3/benchmark_results.csv"
-)
+# jamica 0.3.0 campaign (September 2026). Cohort aggregates come from
+# scripts/v030_build_cohorts.py (workspace): the new jamica result JSONs plus the archived
+# comparator JSONs, aggregated together; compare_vs_archive.json beside each CSV records
+# that the comparator rows reproduce the archived tables.
+V030 = WORKSPACE / "results/v030"
+BENCH_505 = V030 / "agg/ds004505/benchmark_results.csv"
+BENCH_504 = V030 / "agg/ds004504/benchmark_results.csv"
+BENCH_621 = V030 / "agg/ds004621/benchmark_results.csv"
 ITER_TRACE = BENCH_505.with_name("iteration_trace.csv.gz")
 CONVERGENCE_AUDIT_CSV = WORKSPACE / "results/audit/fig5_convergence_subject_audit.csv"
 CONVERGENCE_AUDIT_JSON = WORKSPACE / "results/audit/fig5_convergence_integrity.json"
-AMICA_CONFIG_SOURCE = WORKSPACE / "figdata/synth/amica-capsule/amica_python/config.py"
-AMICA_SOLVER_SOURCE = WORKSPACE / "figdata/synth/amica-capsule/amica_python/solver.py"
-AMICA_LIKELIHOOD_SOURCE = WORKSPACE / "figdata/synth/amica-capsule/amica_python/likelihood.py"
-AMICA_GPU_SUBMISSION = (
-    WORKSPACE
-    / "figdata/synth/amica-capsule/benchmark/cc_benchmark/submit_jax_gpu_v3.sh"
-)
-MEMORY_CSV = WORKSPACE / "results/mem_compare/mem_comparison_table.csv"
-MEMORY_JSON_ROOT = WORKSPACE / "results/mem_compare"
+def _resolve_jamica_src() -> Path | None:
+    """Locate the installed ``jamica`` package directory without importing JAX."""
+    spec = importlib.util.find_spec("jamica")
+    if spec is not None and spec.origin:
+        return Path(spec.origin).resolve().parent
+    return None
+
+
+def _rel_path(path: Path) -> str:
+    """Return a POSIX path relative to WORKSPACE or REPO_ROOT when possible."""
+    resolved = path.resolve()
+    for base in (WORKSPACE.resolve(), REPO_ROOT.resolve()):
+        try:
+            return resolved.relative_to(base).as_posix()
+        except ValueError:
+            continue
+    return resolved.as_posix()
+
+
+def _installed_jamica_provenance() -> dict:
+    """Describe the installed ``jamica`` package without importing JAX."""
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from amica_python.benchmark.provenance import detect_jamica_commit, tree_digest
+
+    src = _resolve_jamica_src()
+    try:
+        version = importlib.metadata.version("jamica")
+    except Exception:
+        version = "unknown"
+    commit, commit_source = detect_jamica_commit(src / "__init__.py" if src else None)
+    return {
+        "package": "jamica",
+        "version": version,
+        "commit": commit,
+        "commit_source": commit_source,
+        "source_dir": str(src) if src is not None else None,
+        "tree_digest": tree_digest(src) if src is not None and src.exists() else None,
+    }
+
+
+JAMICA_SRC = _resolve_jamica_src()
+JAMICA_RELEASE = _installed_jamica_provenance()
+AMICA_CONFIG_SOURCE = (JAMICA_SRC / "config.py") if JAMICA_SRC is not None else None
+AMICA_GPU_SUBMISSION = REPO_ROOT / "benchmark/cc_benchmark/submit_jax_gpu_v3.sh"
+# Cross-implementation memory at the fixed 100-iteration workload, rebuilt from the
+# campaign's iteration-curve cells by scripts/v030_build_mem_compare.py (workspace).
+MEMORY_CSV = V030 / "agg/mem_compare/mem_comparison_table.csv"
+MEMORY_JSON_ROOT = V030 / "agg/mem_compare"
 MEMORY_MULTISUBJECT_ROOT = WORKSPACE / "results/mem_multisubj"
+# Paired full-batch versus chunked host memory (six recordings, 60 iterations) from the
+# campaign; the archived comparator memory tables above are reused as they were.
+MEMORY_RECHECK_ROOT = V030 / "fir/comparator/mem_recheck/mem_recheck"
+# Fixed-workload runs (sub-01, 64 PCs, 100 iterations) of every implementation are the
+# iter100 cells of the iteration-curve campaign (CPU: all implementations; GPU: jamica
+# chunked and the PyTorch ports).
+FIXED_WORKLOAD_CPU_ROOT = V030 / "fir/comparator/itercurve/itercurve_cpu/itercurve_cpu/iter100"
 RUNTIME_GPU_ROOTS = {
-    100: WORKSPACE / "results/rt_gpu_100",
-    600: WORKSPACE / "results/rt_gpu_600",
+    100: V030 / "fir/comparator/itercurve/itercurve_gpu/itercurve_gpu/iter100",
 }
 FIG4_RUNTIME_AUDIT = HERE / "fig4_fixed_workload_runtime_audit.csv"
-SCALING_ROOT = WORKSPACE / "results/scaling/cpu"
-RUNTIME_RUNNER = (
-    WORKSPACE / "figdata/synth/amica-capsule/amica_python/benchmark/runner.py"
-)
-MNE_INTEGRATION = (
-    WORKSPACE / "figdata/synth/amica-capsule/amica_python/mne_integration.py"
-)
-MEMORY_MEASUREMENT = (
-    WORKSPACE
-    / "figdata/synth/amica-capsule/benchmark/comparator/runners/_common.py"
-)
-MEMORY_AMICA_RUNNER = (
-    WORKSPACE
-    / "figdata/synth/amica-capsule/benchmark/comparator/runners/run_amica_python.py"
-)
-MEMORY_SCOTT_RUNNER = (
-    WORKSPACE
-    / "figdata/synth/amica-capsule/benchmark/comparator/runners/run_scott_huberty.py"
-)
-MEMORY_PYAMICA_RUNNER = (
-    WORKSPACE
-    / "figdata/synth/amica-capsule/benchmark/comparator/runners/run_pyamica.py"
-)
-SCALING_SUBMISSION = (
-    WORKSPACE
-    / "figdata/synth/amica-capsule/benchmark/cc_benchmark/submit_scaling_cpu.sh"
-)
-SCALING_RUNNER = (
-    WORKSPACE / "figdata/synth/amica-python/amica_python/benchmark/runner.py"
-)
-SYNTHETIC_JSON = WORKSPACE / "figdata/multimodel_synthetic_2000/synthetic_summary.json"
+SCALING_ROOT = V030 / "fir/scaling/cpu"
+RUNTIME_RUNNER = REPO_ROOT / "amica_python/benchmark/runner.py"
+MEMORY_MEASUREMENT = REPO_ROOT / "benchmark/comparator/runners/_common.py"
+MEMORY_AMICA_RUNNER = REPO_ROOT / "benchmark/comparator/runners/run_amica_python.py"
+MEMORY_SCOTT_RUNNER = REPO_ROOT / "benchmark/comparator/runners/run_scott_huberty.py"
+MEMORY_PYAMICA_RUNNER = REPO_ROOT / "benchmark/comparator/runners/run_pyamica.py"
+SCALING_SUBMISSION = REPO_ROOT / "benchmark/cc_benchmark/submit_scaling_cpu.sh"
+SCALING_RUNNER = RUNTIME_RUNNER
+# Synthetic three-regime control: seed 0 of the ten-seed campaign (submit_multimodel_synthetic.sh).
+SYNTHETIC_JSON = V030 / "fir/multimodel/synthetic/seed0/synthetic_summary.json"
 MULTIMODEL_AUDIT_CSV = WORKSPACE / "results/audit/fig6_multimodel_integrity.csv"
 MULTIMODEL_AUDIT_JSON = WORKSPACE / "results/audit/fig6_multimodel_integrity.json"
-MULTIMODEL_RUNNER = (
-    WORKSPACE
-    / "figdata/synth/amica-mm/scripts/cc_benchmark/run_multimodel_benchmark.py"
-)
-MULTIMODEL_SUBMISSION = (
-    WORKSPACE
-    / "figdata/synth/amica-mm/scripts/cc_benchmark/submit_multimodel_extra.sh"
-)
-MULTIMODEL_SYNTHETIC_RUNNER = (
-    WORKSPACE
-    / "figdata/synth/amica-mm/scripts/cc_benchmark/run_synthetic_multimodel.py"
-)
-MULTIMODEL_DEMO_SUBMISSION = (
-    WORKSPACE
-    / "figdata/synth/amica-mm/scripts/cc_benchmark/submit_multimodel_demo.sh"
-)
+MULTIMODEL_PROTOCOL = REPO_ROOT / "scripts/multimodel/paper_protocol"
+MULTIMODEL_RUNNER = MULTIMODEL_PROTOCOL / "run_multimodel_benchmark.py"
+MULTIMODEL_SUBMISSION = MULTIMODEL_PROTOCOL / "submit_multimodel_cohort.sh"
+MULTIMODEL_SYNTHETIC_RUNNER = MULTIMODEL_PROTOCOL / "run_synthetic_multimodel.py"
+MULTIMODEL_DEMO_SUBMISSION = MULTIMODEL_PROTOCOL / "submit_multimodel_demo.sh"
+MM_ROOT = V030 / "fir/multimodel"
 MM_ROOTS = {
-    "ds004505 task (120 ch)": WORKSPACE / "figdata/mmbench_ds004505",
-    "ds004505 task (19 ch)": WORKSPACE / "figdata/mmbench_ds004505_ch19",
-    "ds004504 rest (19 ch)": WORKSPACE / "figdata/mmbench_ds004504",
-    "ds004621 rest (127 ch)": WORKSPACE / "figdata/mmbench_ds004621",
+    "ds004505 task (120 ch)": MM_ROOT / "mmbench_ds004505",
+    "ds004505 task (19 ch)": MM_ROOT / "mmbench_ds004505_ch19",
+    "ds004504 rest (19 ch)": MM_ROOT / "mmbench_ds004504",
+    "ds004621 rest (127 ch)": MM_ROOT / "mmbench_ds004621",
 }
 SURR_ROOTS = {
-    "ds004505 phase surrogate": WORKSPACE / "figdata/mmbench_ds004505_surr",
-    "ds004504 phase surrogate": WORKSPACE / "figdata/mmbench_ds004504_surr",
+    "ds004505 phase surrogate": MM_ROOT / "mmbench_ds004505_surr",
+    "ds004504 phase surrogate": MM_ROOT / "mmbench_ds004504_surr",
 }
-DEMO_NPZ = (
-    WORKSPACE
-    / "repos/amica-python/results/multimodel_demo/mm_demo_sub-04_M3.npz"
-)
+DEMO_NPZ = MM_ROOT / "multimodel_demo/mm_demo_sub-04_M3.npz"
+# Synthetic single-model cohorts: new jamica arms merged with the archived comparator arms
+# by scripts/v030_build_synth.py (workspace).
 SINGLE_MODEL_SYNTHETIC_ROOTS = {
-    ("Homogeneous Laplacian", "3,000"): WORKSPACE / "figdata/synth/amica_python_synthetic_v1",
-    ("Homogeneous Laplacian", "10,000"): WORKSPACE / "figdata/synth/amica_python_synthetic_v1_lap_amica10k",
-    ("Heterogeneous mixture", "3,000"): WORKSPACE / "figdata/synth/amica_python_synthetic_v1_mixed",
-    ("Heterogeneous mixture", "10,000"): WORKSPACE / "figdata/synth/amica_python_synthetic_v1_mixed_amica10k",
+    ("Homogeneous Laplacian", "3,000"): V030 / "agg/synth/amica_python_synthetic_v1",
+    ("Homogeneous Laplacian", "10,000"): V030 / "agg/synth/amica_python_synthetic_v1_lap_amica10k",
+    ("Heterogeneous mixture", "3,000"): V030 / "agg/synth/amica_python_synthetic_v1_mixed",
+    ("Heterogeneous mixture", "10,000"): V030 / "agg/synth/amica_python_synthetic_v1_mixed_amica10k",
 }
-SEED_ROBUSTNESS_CSV = WORKSPACE / "phaseB_figures/seed_robustness.csv"
-PERPHASE_RUNTIME_CSV = WORKSPACE / "phaseB_figures/perphase_runtime.csv"
+SEED_ROBUSTNESS_CSV = V030 / "agg/seed_robustness.csv"
+PERPHASE_RUNTIME_CSV = V030 / "agg/perphase_runtime.csv"
 COMPONENT_METRICS = {
     "ds004505": BENCH_505.with_name("component_metrics.csv"),
-    "ds004504": WORKSPACE / "results/ds004504_v3_50hz/component_metrics.csv",
-    "ds004621": WORKSPACE / "results/ds004621_v3_50hz/component_metrics.csv",
+    "ds004504": BENCH_504.with_name("component_metrics.csv"),
+    "ds004621": BENCH_621.with_name("component_metrics.csv"),
 }
-GPU_SCALING_ROOT = WORKSPACE / "results/scaling/gpu"
+GPU_SCALING_ROOT = V030 / "fir/scaling/gpu"
 
 
 # Okabe-Ito-based method palette, held constant across the figure set.
@@ -718,7 +727,7 @@ def _figure3_integrity_stats(df: pd.DataFrame, contrasts: list[dict]) -> dict:
     return {
         "input_files": {
             ds: {
-                "path": path.relative_to(WORKSPACE).as_posix(),
+                "path": _rel_path(path),
                 "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
             }
             for ds, path in input_paths.items()
@@ -1117,7 +1126,7 @@ def _load_single_model_synthetic() -> pd.DataFrame:
                     "r_topo_median": float(truth["r_topo_median"]),
                     "r_source_median": float(truth["r_source_median"]),
                     "amari_index": float(truth["amari_index"]),
-                    "source_file": str(path.relative_to(WORKSPACE)).replace("\\", "/"),
+                    "source_file": _rel_path(path),
                     "source_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                 }
             )
@@ -1709,7 +1718,7 @@ def load_fixed_workload_runtime_audit(*, write_output: bool = True) -> pd.DataFr
     fixed-workload audit with an explicitly different Fortran timing boundary,
     not repeated process-level benchmark estimates.
     """
-    cpu_root = MEMORY_JSON_ROOT / "cpu/ds004505_sub-01_mem"
+    cpu_root = FIXED_WORKLOAD_CPU_ROOT
     paths = {
         "amica JAX-GPU (chunked)": RUNTIME_GPU_ROOTS[100]
         / "amica_python_jax_chunked_sub-01_seed0_result.json",
@@ -1776,11 +1785,20 @@ def load_fixed_workload_runtime_audit(*, write_output: bool = True) -> pd.DataFr
 
 def load_paired_chunking_memory() -> pd.DataFrame:
     """Load paired full/chunked CPU RSS for ds004505 sub-01--sub-06."""
-    roots = [MEMORY_JSON_ROOT / "cpu/ds004505_sub-01_mem"]
-    roots.extend(sorted(MEMORY_MULTISUBJECT_ROOT.glob("ds004505_sub-*_mem")))
+    # The re-measured campaign is the one the manuscript reports. Falling back to
+    # the archived trees would silently redraw the panel with numbers the text no
+    # longer states, so a missing campaign is an error rather than a fallback.
+    roots = sorted(MEMORY_RECHECK_ROOT.glob("sub-*"))
+    if not roots:
+        raise FileNotFoundError(
+            f"No re-measured paired memory under {MEMORY_RECHECK_ROOT}. "
+            "Run benchmark/cc_benchmark/submit_mem_recheck.sh (six subjects, "
+            "~10 min each) and sync its results before regenerating Figure 4."
+        )
     rows = []
     for root in roots:
-        subject = root.name.split("_")[1]
+        # Archived trees were named ds004505_sub-01_mem; the re-check writes sub-01.
+        subject = root.name if root.name.startswith("sub-") else root.name.split("_")[1]
         records = {}
         for path in root.glob("*_result.json"):
             record = json.loads(path.read_text(encoding="utf-8"))
@@ -1905,7 +1923,7 @@ def _figure4_integrity_stats(
 
     def file_record(path: Path) -> dict:
         return {
-            "path": path.relative_to(WORKSPACE).as_posix(),
+            "path": _rel_path(path),
             "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         }
 
@@ -1958,7 +1976,7 @@ def _figure4_integrity_stats(
         },
         "producer_files": {
             "runtime_measurement": file_record(RUNTIME_RUNNER),
-            "mne_fit_integration": file_record(MNE_INTEGRATION),
+            "jamica_package": JAMICA_RELEASE,
             "rss_measurement": file_record(MEMORY_MEASUREMENT),
             "jax_vram_measurement": file_record(MEMORY_AMICA_RUNNER),
             "scott_vram_measurement": file_record(MEMORY_SCOTT_RUNNER),
@@ -2058,6 +2076,8 @@ def _figure4_integrity_stats(
     }
 
 
+# UNUSED. Superseded by make_figure4(); never called from main().
+# It also writes fig4_runtime_memory, so do not revive it without renaming.
 def _make_figure4_runtime_legacy() -> dict:
     set_style()
     bench = pd.read_csv(BENCH_505)
@@ -2379,13 +2399,13 @@ CONVERGENCE_TERMINAL_END = 3000
 
 def _file_record(path: Path) -> dict:
     return {
-        "path": str(path.relative_to(WORKSPACE)).replace("\\", "/"),
+        "path": _rel_path(path),
         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
     }
 
 
 def _amica_config_defaults() -> dict:
-    """Read relevant AmicaConfig defaults without importing JAX."""
+    """Read relevant AmicaConfig defaults from installed jamica without importing JAX."""
     wanted = {
         "lrate",
         "minlrate",
@@ -2401,6 +2421,10 @@ def _amica_config_defaults() -> dict:
         "max_decs",
         "max_incs",
     }
+    if AMICA_CONFIG_SOURCE is None or not AMICA_CONFIG_SOURCE.exists():
+        raise FileNotFoundError(
+            "Could not locate installed jamica/config.py; install jamica or add it to PYTHONPATH."
+        )
     tree = ast.parse(AMICA_CONFIG_SOURCE.read_text(encoding="utf-8"))
     defaults: dict[str, object] = {}
     for node in tree.body:
@@ -2579,10 +2603,7 @@ def _load_convergence_audit(*, write_outputs: bool) -> dict:
             "benchmark_summary": _file_record(BENCH_505),
         },
         "producer_files": {
-            "configuration": _file_record(AMICA_CONFIG_SOURCE),
-            "solver_and_stopping_rule": _file_record(AMICA_SOLVER_SOURCE),
-            "likelihood_normalisation": _file_record(AMICA_LIKELIHOOD_SOURCE),
-            "mne_fit_integration": _file_record(MNE_INTEGRATION),
+            "jamica_package": JAMICA_RELEASE,
             "gpu_submission": _file_record(AMICA_GPU_SUBMISSION),
         },
         "configuration": {
@@ -2617,11 +2638,10 @@ def _load_convergence_audit(*, write_outputs: bool) -> dict:
             "nonpositive_display": "retained without clipping or absolute value on symmetric-log axes",
         },
         "cohort": cohort,
-        "audit_csv": str(CONVERGENCE_AUDIT_CSV.relative_to(WORKSPACE)).replace("\\", "/"),
+        "audit_csv": _rel_path(CONVERGENCE_AUDIT_CSV),
         "archive_limitations": [
             "The iteration archive contains likelihood and timing only; step size, gradient norm, Newton-use flags, learning rates, and the live convergence counter are not retained.",
             "The benchmark summary does not contain an explicit stopping_reason field; max_iter status is derived from n_iter_actual, max_iter, and converged_before_cap.",
-            "The source capsule .git file points to an unavailable cluster worktree, so its exact Git commit cannot be resolved locally; SHA-256 hashes are recorded for all source and result files.",
         ],
     }
 
@@ -2913,7 +2933,7 @@ def make_figure4() -> dict:
     )
 
     display = {
-        "AMICA-Python (JAX-GPU)": "amica JAX-GPU",
+        "AMICA-Python (JAX-GPU)": "jamica JAX-GPU",
         "Picard": "Picard",
         "Infomax": "Ext. Infomax",
         "FastICA": "FastICA",
@@ -2932,7 +2952,7 @@ def make_figure4() -> dict:
     ax_a.text(
         0,
         1.015,
-        "H100 amica vs CPU solvers; stopping rules differ",
+        "H100 jamica vs CPU solvers; stopping rules differ",
         transform=ax_a.transAxes,
         fontsize=5.7,
         color=GREY,
@@ -3001,11 +3021,11 @@ def make_figure4() -> dict:
         "pAMICA 0.3.1",
     ]
     label_b = {
-        "amica JAX-GPU (chunked)": "amica JAX-GPU\n(chunked)",
-        "amica JAX-CPU": "amica JAX-CPU",
-        "Scott–Huberty amica-python 0.1.1": "Scott–Huberty\n0.1.1 CPU",
+        "amica JAX-GPU (chunked)": "jamica JAX-GPU\n(chunked)",
+        "amica JAX-CPU": "jamica JAX-CPU",
+        "Scott–Huberty amica-python 0.1.1": "AMICA-Python\n0.1.1 CPU",
         "Fortran AMICA 1.7": "Fortran AMICA\n1.7 CPU",
-        "PyAMICA 0.3.0": "PyAMICA\n0.3.0 CPU",
+        "PyAMICA 0.3.0": "pyamica\n0.3.0 CPU",
         "pAMICA 0.3.1": "pAMICA\n0.3.1 CPU",
     }
     color_b = {
@@ -3101,13 +3121,15 @@ def make_figure4() -> dict:
         bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.84, "pad": 0.8},
     )
     ax_c.set_xlim(0.74, 1.41)
-    ax_c.set_ylim(5.5, 20.8)
+    # Start at zero: the chunked series this panel reports sits at 2.4-4.1 GiB
+    # and the old 5.5 GiB floor clipped it out of view entirely.
+    ax_c.set_ylim(0.0, 20.8)
     ax_c.set_xlabel(r"Samples, $T$ ($\times10^6$)", fontsize=7.1)
     ax_c.set_ylabel("Peak process RSS (GiB)", fontsize=7.1)
     ax_c.legend(frameon=False, fontsize=6.2, loc="upper left", handlelength=1.6)
     finish_axes(ax_c, "both")
 
-    save_figure(fig, "fig4_computational_performance", png_dpi=600)
+    save_figure(fig, "fig4_runtime_memory", png_dpi=600)
 
     fixed_export = fixed_workload.drop(columns=["source_path"])
     paired_export = paired_memory.drop(
@@ -3552,8 +3574,8 @@ def _load_multimodel_audit() -> tuple[pd.DataFrame, dict, pd.DataFrame, pd.DataF
             "Supplementary_Table_S3": "Retained as explicitly single-configuration evidence; not promoted because its result object is not archived.",
         },
         "provenance": {
-            "multimodel_generator_commit": _git_head(WORKSPACE / "figdata/synth/amica-mm"),
-            "demo_repository_commit": _git_head(WORKSPACE / "repos/amica-python"),
+            "multimodel_generator_commit": _git_head(REPO_ROOT),
+            "demo_package_release": JAMICA_RELEASE,
             # Was _git_head(FIG_DIR.parent), which resolved to the Overleaf
             # project root only because FIG_DIR happened to be figures/ there.
             # The producers live here now, so record this repository instead --
@@ -4072,7 +4094,7 @@ def make_supplementary_figure2() -> dict:
                 "n_samples": int(record["_data"]["n_samples"]),
                 "steady_iter_s": float(record["amica"]["steady_iter_s"]),
                 "peak_vram_gib": float(record["amica"]["peak_vram_gb"]),
-                "source": str(path.relative_to(WORKSPACE)).replace("\\", "/"),
+                "source": _rel_path(path),
             }
         )
     gpu_scaling = pd.DataFrame(gpu_rows).sort_values("n_samples")
@@ -4135,16 +4157,12 @@ def main() -> None:
         BENCH_504,
         BENCH_621,
         ITER_TRACE,
-        AMICA_CONFIG_SOURCE,
-        AMICA_SOLVER_SOURCE,
-        AMICA_LIKELIHOOD_SOURCE,
         AMICA_GPU_SUBMISSION,
         MEMORY_CSV,
         MEMORY_JSON_ROOT,
         MEMORY_MULTISUBJECT_ROOT,
         *RUNTIME_GPU_ROOTS.values(),
         RUNTIME_RUNNER,
-        MNE_INTEGRATION,
         MEMORY_MEASUREMENT,
         MEMORY_AMICA_RUNNER,
         MEMORY_SCOTT_RUNNER,
@@ -4152,6 +4170,7 @@ def main() -> None:
         SCALING_SUBMISSION,
         SCALING_RUNNER,
         SYNTHETIC_JSON,
+        DEMO_NPZ,
         MULTIMODEL_RUNNER,
         MULTIMODEL_SUBMISSION,
         MULTIMODEL_SYNTHETIC_RUNNER,
@@ -4178,6 +4197,7 @@ def main() -> None:
         stem="figS3_convergence",
         write_audit=True,
     )
+    stats["supplementary_figure4"] = make_supplementary_figure4()
     # Emit beside the figures, NOT over HERE/main_figure_stats.json. That file
     # is the frozen artifact the manuscript was written from, and three table
     # producers read it as input -- make_tab_correctness names it as such. A

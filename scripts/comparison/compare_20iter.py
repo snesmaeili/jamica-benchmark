@@ -18,12 +18,12 @@ logging.basicConfig(level=logging.INFO, format="%(message)s")
 logging.getLogger("mne").setLevel(logging.WARNING)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-os.environ.setdefault("DS_PATH", "/home/sesma/scratch/ds004505")
+os.environ.setdefault("DS_PATH", os.environ.get("BIDS_ROOT_DS4505") or str(Path(os.environ.get("AMICA_BENCH_DATA", ".")) / "datasets" / "ds004505"))
 
 import jax
 print(f"JAX devices: {jax.devices()}")
 
-from amica_python import Amica, AmicaConfig
+from jamica import Amica, AmicaConfig
 
 PREPROC = Path("results/post_f1_audit/sub01_preproc.npz")
 FORTRAN_20_LOG = Path("results/post_f1_audit/fortran_20iter.log")

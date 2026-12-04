@@ -2,7 +2,7 @@
 # Build .venv_pamica with sccn/pAMICA, the SCCN PyTorch implementation
 # (Shirazi, Delorme, Makeig). Run ONCE per site.
 #
-#   pamica (sccn/pAMICA v0.3.1)  PyTorch NG  -> import pamica
+#   pamica (sccn/pAMICA latest main @ d2edec8 / 0.4.1.dev2)  PyTorch NG  -> import pamica
 #
 # Why this is a separate venv from .venv_competitors: pAMICA requires Python
 # >= 3.12 and torch >= 2.12.1, while the competitors venv is built on 3.11 for
@@ -24,11 +24,10 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"   # benchmark/cc_benchmark/
 REPO_ROOT="$(cd "$HERE/../.." && pwd)"
 VENV="${PAMICA_VENV_DIR:-$REPO_ROOT/.venv_pamica}"
 
-# v0.3.1 (2026-07-19). The commit is pinned in pins.toml (single source of
-# truth); this label is for humans. To adopt a newer pamica: bump the commit in
-# pins.toml, re-run the parity check in scripts/paper/figures/, and re-record —
-# the numbers are not portable across versions.
-PAMICA_TAG="v0.3.1"
+# Latest main (d2edec8 / 0.4.1.dev2). The commit is pinned in pins.toml (single
+# source of truth); this label is for humans. To adopt a newer pamica: bump the
+# commit in pins.toml, re-run setup_pamica.sh, and re-record.
+PAMICA_TAG="0.4.1.dev2 (d2edec8)"
 
 # Caches off $HOME (Alliance quota), mirroring fir_env.sh.
 export PIP_CACHE_DIR="${PIP_CACHE_DIR:-/scratch/$USER/.cache/pip}"

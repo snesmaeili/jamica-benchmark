@@ -4,7 +4,7 @@ How to reproduce the cross-implementation comparison on your own data, on a
 laptop or on a Slurm cluster. Every number in the manuscript's
 cross-implementation table and runtime figures comes from the scripts below.
 
-What gets compared: `amica` (JAX, this package, full-batch and blocked),
+What gets compared: `jamica` (JAX, this package, full-batch and blocked),
 AMICA-Python (PyTorch), `pyamica`, `pAMICA`, and Fortran AMICA 1.7 where a
 binary is available. All of them fit the *same* PCA-projected array, for the
 same iteration budget, in one invocation. Most receive the same seed; **`pyamica`
@@ -19,19 +19,20 @@ The implementations cannot share one environment — `pAMICA` needs Python ≥3.
 and a newer torch than the older packages were built against — so there are
 two or three:
 
-Do NOT `pip install pyamica pamica amica torch` unpinned: those URLs float to
-upstream HEAD (and *two different projects* both import as `amica` — scott-huberty's
-and Sina's — so a bare `pip install amica` is ambiguous). Use the pinned setup
-scripts, which install every implementation by full commit SHA from
-`benchmark/cc_benchmark/pins.toml` and then assert installed == intended:
+Do NOT `pip install pyamica pamica jamica torch` unpinned: the competitor URLs float
+to upstream HEAD, and scott-huberty's `amica-python` imports as `amica`, the name
+Sina's package used before it became `jamica` (v0.2.0 onwards). Use the pinned setup
+scripts, which install every implementation from `benchmark/cc_benchmark/pins.toml`
+(competitors by full commit SHA, the package under test by PyPI release) and then
+assert installed == intended:
 
 ```bash
 cd benchmark/cc_benchmark
 bash setup_competitors.sh      # .venv_competitors: pyamica + scott-huberty (py3.11)
 bash setup_pamica.sh           # .venv_pamica:      sccn/pAMICA v0.3.1     (py3.12)
 bash setup_neuromechanist.sh   # .venv_neuromechanist: the pyAMICA snapshot (optional)
-# the package under test (`amica`) is installed into the fir venv by fir_env.sh,
-# pinned in pins.toml; on the cluster AMICA_SRC can override it with a checkout.
+# the package under test (`jamica`, pinned to a PyPI release in pins.toml) is
+# installed into the fir venv by fir_env.sh; AMICA_SRC can override it with a checkout.
 ```
 
 Run these on the **login node**: they are a one-time environment build (git+pip
@@ -91,7 +92,7 @@ If neither `datalad` nor `git-annex` is available, the scripts fall back to
 
 ```bash
 cd benchmark/local_bench
-export AMICA_PYTHON_VENV=/path/to/amica/.venv-dev/bin/python
+export AMICA_PYTHON_VENV=/path/to/jamica/.venv-dev/bin/python
 export COMPETITORS_VENV=/path/to/amica-venvs/comp/bin/python
 
 export MNE_DATASETS_SAMPLE_PATH=/path/to/mne_data
@@ -148,14 +149,14 @@ edit:
 | `AMICA_MEM_NCOMP` | PCA rank | `64` |
 | `AMICA_ITERS` | iteration caps to visit | `100 400 700 1000` |
 | `AMICA_ITER_TAG` | results subdirectory | `itercurve_cpu` |
-| `AMICA_SRC` | source checkout of `amica` to measure | `/scratch/$USER/amica-blocked` |
+| `AMICA_SRC` | source checkout of `jamica` to measure | `/scratch/$USER/amica-blocked` |
 
 ```bash
 # same recording at a different rank, into its own directory
 sbatch --export=ALL,AMICA_MEM_NCOMP=30,AMICA_ITER_TAG=itercurve_c30 submit_iter_curve_cpu.sh
 ```
 
-Each job asserts on the compute node, before its first fit, that `amica`
+Each job asserts on the compute node, before its first fit, that `jamica`
 imports from `$AMICA_SRC` and that its default `chunk_size` is `"auto"`, and
 exits otherwise. That guard exists because an older checkout imports and fits
 perfectly well — it would simply produce a plausible curve for a different
@@ -186,9 +187,9 @@ These ship with the package rather than living here, because they profile it
 rather than compare it:
 
 ```bash
-python -m amica.benchmark.profile_cpu       # where an iteration's time goes
-python -m amica.benchmark.profile_memory    # where a fit's peak memory goes
-python -m amica.benchmark.profile_scaling   # how cost scales with samples and rank
+python -m jamica.benchmark.profile_cpu       # where an iteration's time goes
+python -m jamica.benchmark.profile_memory    # where a fit's peak memory goes
+python -m jamica.benchmark.profile_scaling   # how cost scales with samples and rank
 python scripts/regression_vs_ref.py         # this checkout vs any baseline commit
 ```
 

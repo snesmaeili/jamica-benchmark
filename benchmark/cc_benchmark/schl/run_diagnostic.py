@@ -104,7 +104,7 @@ def main():
     import numpy as np
     from amica_python.benchmark.runner import load_data, preprocess
     from amica_python.benchmark.stationarity import delta_ll
-    from amica_python.selector import _fit_amica, heldout_loglik, phase_randomize, block_folds
+    from jamica.selector import _fit_amica, heldout_loglik, phase_randomize, block_folds
 
     raw = load_data(args.dataset, args.subject, input_level=args.input_level)
     raw.load_data()

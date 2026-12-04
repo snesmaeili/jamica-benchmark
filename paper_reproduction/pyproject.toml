@@ -3,7 +3,7 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "amica-benchmark"
+name = "jamica-benchmark"
 version = "0.1.0"
 description = "Validation and benchmarking suite for amica-python"
 requires-python = ">=3.9"
@@ -29,7 +29,7 @@ dependencies = [
 [project.optional-dependencies]
 jax-cpu = ["jax[cpu]>=0.4"]
 jax-gpu = ["jax[cuda12]>=0.4"]
-amica = ["amica>=0.1.0"]
+jamica = ["jamica>=0.2.0"]
 
 [tool.setuptools]
 packages = []

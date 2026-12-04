@@ -13,8 +13,10 @@ import numpy as np
 from .base import AmicaAdapter
 
 
-FORTRAN_BINARY = Path("/home/sesma/refs/sccn-amica/amica17_narval")
-FORTRAN_WORKDIR = Path("/tmp/amica_parity")
+from conf.paths import fortran_binary
+
+FORTRAN_BINARY = fortran_binary()
+FORTRAN_WORKDIR = Path(os.environ.get("AMICA_FORTRAN_WORKDIR", "/tmp/amica_parity"))
 
 
 class FortranAdapter(AmicaAdapter):

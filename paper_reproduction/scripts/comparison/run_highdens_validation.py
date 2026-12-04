@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 
 # ── Paths ──
 # Update DS_PATH to your local ds004505 location
-DS_PATH = Path(os.environ.get("DS_PATH", "/home/sesma/scratch/ds004505"))
+DS_PATH = Path(os.environ.get("DS_PATH") or os.environ.get("BIDS_ROOT_DS4505") or Path(os.environ.get("AMICA_BENCH_DATA", ".")) / "datasets" / "ds004505")
 _RESULTS_ROOT = Path(__file__).parent / "results"
 RESULTS_SUBDIR = os.environ.get("RESULTS_SUBDIR", "")
 RESULTS_DIR = _RESULTS_ROOT / RESULTS_SUBDIR if RESULTS_SUBDIR else _RESULTS_ROOT
@@ -321,7 +321,7 @@ def run_ica_method(raw, method, n_components, max_iter=2000):
     logger.info("  Running %s (n_comp=%d, max_iter=%d) ...", method, n_components, max_iter)
 
     if method == "amica":
-        from amica_python import fit_ica
+        from jamica import fit_ica
 
         t0 = time.time()
         ica = fit_ica(

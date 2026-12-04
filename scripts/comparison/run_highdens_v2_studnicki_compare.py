@@ -16,7 +16,7 @@ Unlike v1 (`run_highdens_validation.py`), this script:
     correlation. Outputs the per-subject JSON to results/comparison/...
 
 Environment overrides (same convention as v1):
-  DS_PATH        = /home/sesma/scratch/ds004505 (cluster) or local equivalent
+  DS_PATH        = path to ds004505 (or set BIDS_ROOT_DS4505 / AMICA_BENCH_DATA)
   SUBJECTS       = sub-01 (single string; cluster sets via SLURM_ARRAY_TASK_ID)
   MAX_ITER       = 2000
   RESULTS_SUBDIR = e.g. multisubject_2026_05_NN_studnicki_compare
@@ -46,7 +46,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 logger = logging.getLogger(__name__)
 
-DS_PATH = Path(os.environ.get("DS_PATH", "/home/sesma/scratch/ds004505"))
+DS_PATH = Path(os.environ.get("DS_PATH") or os.environ.get("BIDS_ROOT_DS4505") or Path(os.environ.get("AMICA_BENCH_DATA", ".")) / "datasets" / "ds004505")
 SUBJECTS = os.environ.get("SUBJECTS", "sub-01").split(",")
 MAX_ITER = int(os.environ.get("MAX_ITER", "2000"))
 RESULTS_SUBDIR = os.environ.get("RESULTS_SUBDIR", "multisubject_studnicki_compare")
@@ -160,7 +160,7 @@ def run_one_subject(subject: str) -> dict:
                        "comparison will be partial", subject, data.shape[0], n_ch_expected)
 
     # 4) Fit our AMICA at the same n_components Studnicki used
-    from amica_python import Amica, AmicaConfig
+    from jamica import Amica, AmicaConfig
     cfg = AmicaConfig(
         num_models=1, num_mix_comps=3, max_iter=MAX_ITER,
         pcakeep=n_ref, dtype="float64", lrate=0.01,

@@ -306,6 +306,7 @@ def run(args):
         "metrics": metrics,
         "checks": checks,
         "passed": bool(all(checks.values())),
+        "jamica_provenance": python_result.get("provenance"),
         "provenance": collect_provenance(
             command=sys.argv,
             repositories=[

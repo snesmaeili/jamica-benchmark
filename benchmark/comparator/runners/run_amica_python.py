@@ -1,6 +1,6 @@
-"""Runner for amica-python (Sina's, JAX or NumPy depending on AMICA_NO_JAX).
+"""Runner for jamica (JAX or NumPy depending on JAMICA_NO_JAX).
 
-Reads (n_components, n_samples) from --input. Sina's amica-python expects
+Reads (n_components, n_samples) from --input. jamica expects
 data in (n_channels=n_components, n_samples) shape since the orchestrator
 already PCA-projected.
 """
@@ -9,10 +9,16 @@ from __future__ import annotations
 import os
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_HERE = Path(__file__).resolve().parent
+_REPO_ROOT = _HERE.parents[2]
+for _p in (str(_HERE), str(_REPO_ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 from _common import (
     baseline_rss_gb,
     load_data,
@@ -22,7 +28,12 @@ from _common import (
     start_nvml_sampler,
     stop_nvml_sampler,
     nvml_used_gb,
+    stack_provenance,
     write_result,
+)
+from amica_python.benchmark.provenance import (
+    collect_jamica_provenance,
+    configure_and_verify_backend,
 )
 
 
@@ -31,7 +42,7 @@ def main() -> None:
     X = load_data(args.input)  # (n_components, n_samples)
     n_comp, n_samples = X.shape
 
-    no_jax = os.environ.get("AMICA_NO_JAX", "0") == "1"
+    no_jax = os.environ.get("JAMICA_NO_JAX", "0") == "1"
     # chunk_size from env: "auto" (VRAM/RAM-aware) or an integer; unset -> None (full-batch).
     _chunk_env = os.environ.get("AMICA_CHUNK_SIZE", "").strip()
     if _chunk_env.lower() == "auto":
@@ -47,28 +58,14 @@ def main() -> None:
     else:
         impl = "amica_python_jax"
 
-    # The package was renamed amica_python -> amica. Only the cluster venvs still
-    # carry the old name, from editable installs that predate the rename, so
-    # importing it unconditionally meant this runner could measure the archived
-    # checkout and not the package anyone can install today. Prefer the current
-    # name and keep the old one working, so both an existing cluster environment
-    # and a fresh `pip install amica` are measurable.
-    try:
-        from amica import Amica, AmicaConfig
-    except ImportError:  # pragma: no cover - exercised by the legacy venvs
-        from amica_python import Amica, AmicaConfig
+    # Determine requested backend/device and fail loudly if jamica disagrees.
+    _plat = os.environ.get("JAX_PLATFORMS", "cpu").strip().lower()
+    req_backend = "numpy" if no_jax else "jax"
+    req_device = "gpu" if (not no_jax and _plat in ("cuda", "gpu", "rocm")) else "cpu"
+    actual_backend, runtime_device = configure_and_verify_backend(req_backend, req_device)
+    device = "gpu" if actual_backend == "gpu" else "cpu"
 
-    # Report the device JAX actually placed work on (not a hardcoded label).
-    device = "cpu"
-    if not no_jax:
-        try:
-            import jax
-            device = "gpu" if any(
-                getattr(d, "platform", "") in ("gpu", "cuda", "rocm")
-                for d in jax.devices()
-            ) else "cpu"
-        except Exception:
-            device = "cpu"
+    from jamica import Amica, AmicaConfig
 
     # NVML post-init floor (harness-only): force the XLA/CUDA context, read whole-GPU used
     # BEFORE the model/data are on device. peak - floor = XLA pool + executables + live tensors.
@@ -88,6 +85,7 @@ def main() -> None:
     # exit -- so both must be neutralised. See NOTES_measurement.md / the earlystop-feasibility panel.
     _disable_es = os.environ.get("AMICA_DISABLE_EARLYSTOP", "0") == "1"
     _es_kw = dict(use_min_dll=False, minlrate=0.0) if _disable_es else {}
+    dtype = str(cfg.get("dtype", "float64"))
     config = AmicaConfig(
         max_iter=cfg["max_iter"],
         num_mix_comps=cfg.get("n_mix", 3),
@@ -95,6 +93,7 @@ def main() -> None:
         do_newton=cfg.get("do_newton", True),
         do_sphere=False,    # already PCA-projected by orchestrator
         do_mean=False,
+        dtype=dtype,
         chunk_size=chunk_size,   # None = full-batch; "auto"/int = chunked (lower peak memory)
         **_es_kw,
     )
@@ -159,6 +158,13 @@ def main() -> None:
             break
 
     peak = peak_rss_gb()
+    jamica_prov = collect_jamica_provenance(
+        solver=model,
+        requested_chunk_size=chunk_size,
+        expected_backend=req_backend,
+        expected_device=req_device,
+    )
+    provenance = {**stack_provenance(), **jamica_prov}
     out = {
         "implementation": impl,
         "n_components": int(n_comp),
@@ -180,17 +186,24 @@ def main() -> None:
         "iteration_times": iteration_times,
         "W": W.tolist(),
         "device": device,
-        "dtype": "float64",
+        "runtime_device": runtime_device,
+        "actual_backend": actual_backend,
+        "requested_chunk_size": jamica_prov["requested_chunk_size"],
+        "effective_chunk_size": jamica_prov["effective_chunk_size"],
+        "dtype": dtype,
         "n_iter": int(result.n_iter),
-        # amica-python takes random_state, so the seed is honored per sweep.
+        # jamica takes random_state, so the seed is honored per sweep.
         "seed_respected": True,
         "requested_seed": cfg.get("seed", 0),
         "effective_config": {
             "max_iter": cfg["max_iter"], "num_mix_comps": cfg.get("n_mix", 3),
             "lrate": cfg.get("lrate", 0.1), "do_newton": cfg.get("do_newton", True),
             "do_sphere": False, "do_mean": False, "chunk_size": chunk_size,
+            "effective_chunk_size": jamica_prov["effective_chunk_size"],
+            "dtype": dtype,
             "random_state": cfg.get("seed", 0),
         },
+        "provenance": provenance,
     }
     write_result(args.output, out)
 

@@ -21,10 +21,8 @@ class AmicaPythonAdapter(AmicaAdapter):
         shared_mean=None,
         log_det_sphere=None,
     ):
-        try:
-            from amica import Amica, AmicaConfig
-        except ImportError:  # archived paper capsule
-            from amica_python import Amica, AmicaConfig
+        from amica_python.benchmark.provenance import collect_jamica_provenance
+        from jamica import Amica, AmicaConfig
 
         cfg = AmicaConfig(
             num_models=int(params.get("num_models", 1)),
@@ -67,6 +65,7 @@ class AmicaPythonAdapter(AmicaAdapter):
         started = time.perf_counter()
         result = model.fit(data, **fit_kwargs)
         elapsed = time.perf_counter() - started
+        prov = collect_jamica_provenance(solver=model)
         return {
             "W": np.asarray(result.unmixing_matrix_white_),
             "A": np.asarray(result.mixing_matrix_white_),
@@ -93,4 +92,5 @@ class AmicaPythonAdapter(AmicaAdapter):
                 else np.asarray(result.sample_mask_, dtype=bool)
             ),
             "n_rejected": int(getattr(result, "n_rejected_", 0)),
+            "provenance": prov,
         }

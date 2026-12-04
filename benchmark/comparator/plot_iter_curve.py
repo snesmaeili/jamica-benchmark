@@ -49,7 +49,8 @@ INK = "#202124"
 STYLE = {
     "amica_python_jax_chunked": ("AMICA-Python (JAX, this work)", BLUE, "o", 2.4),
     "amica_python_jax": ("AMICA-Python (JAX, full batch)", LIGHT_BLUE, "v", 1.3),
-    "scott_huberty_torch": ("AMICA-Python (PyTorch)", GREEN, "s", 1.3),
+    "scott_huberty_torch": ("AMICA-Python (PyTorch, EM)", GREEN, "s", 1.3),
+    "scott_huberty_torch_daarem": ("AMICA-Python (PyTorch, DAAREM)", "#006B4E", "d", 1.3),
     "pyamica_torch": ("pyamica (PyTorch)", ORANGE, "D", 1.3),
     "pamica_torch": ("pAMICA (PyTorch)", MAGENTA, "^", 1.3),
     "fortran_amica17": ("AMICA 1.7 (Fortran)", GREY, "P", 1.3),

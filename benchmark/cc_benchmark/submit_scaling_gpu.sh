@@ -5,28 +5,34 @@
 #SBATCH --job-name=amica_scaling_gpu
 #SBATCH --account=def-kjerbi_gpu
 #SBATCH --partition=gpubase_bygpu_b1
+# GPU allocation: full H100 for uncontended paper timing (smoke jobs use 3g.40gb MIG slice).
 #SBATCH --gres=gpu:h100:1
 #SBATCH --time=01:30:00
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
-#SBATCH --output=/scratch/sesma/amica_scaling_logs/%x-%j.out
-#SBATCH --error=/scratch/sesma/amica_scaling_logs/%x-%j.err
+#SBATCH --output=%x-%j.out
+#SBATCH --error=%x-%j.err
 set -o pipefail
 
-REPO=/scratch/sesma/amica-python
+REPO="$(cd "$SLURM_SUBMIT_DIR/../.." && pwd)"   # submitted from benchmark/cc_benchmark/
 cd "$REPO/benchmark/cc_benchmark"
 module purge
 source "$REPO/benchmark/cc_benchmark/fir_env.sh" || exit 1
-export AMICA_RESULTS_DIR=/scratch/sesma/amica_scaling/gpu
+export AMICA_RESULTS_DIR="${AMICA_SCALING_DIR:-/scratch/$USER/jamica_v030/scaling}/gpu"
 mkdir -p "$AMICA_RESULTS_DIR"
+
+# Re-measure instead of resuming: the runner skips a fit whose output JSON already
+# exists, so a re-run for a changed measurement needs SCALING_FORCE=1.
+FORCE_OPT=""
+[ "${SCALING_FORCE:-0}" = "1" ] && FORCE_OPT="--force"
 
 run() {  # $1 = tag (subdir); rest = extra runner args
   local tag="$1"; shift
   echo "--- $tag : $* ---"
   python run_one_subject.py --dataset ds004505 --subject 1 --input-level bids \
     --backend jax --device gpu --schema-version v3 --n-iter 100 \
-    --output-dir "$AMICA_RESULTS_DIR/$tag" "$@"
+    --output-dir "$AMICA_RESULTS_DIR/$tag" "$@" $FORCE_OPT
 }
 
 echo "=== runtime + VRAM vs T (C=64, auto-chunk) ==="

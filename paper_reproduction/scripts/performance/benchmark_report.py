@@ -29,7 +29,7 @@ tag = f"{args.dataset}_{args.device}_seed{args.seed}_chunk{chunk_size or 'full'}
 out_file = OUT / f"{tag}.json"
 
 import jax
-from amica_python import Amica, AmicaConfig
+from jamica import Amica, AmicaConfig
 
 
 def peak_rss_gb():

@@ -1,6 +1,5 @@
 """Plot AMICA vs Infomax vs Picard topoplots — proper preprocessing."""
 import sys, os
-sys.path.insert(0, '/home/sesma/amica-python')
 
 import numpy as np
 import mne
@@ -17,7 +16,7 @@ import matplotlib.pyplot as plt
 
 from pathlib import Path
 
-DS_PATH = Path(os.environ.get("DS_PATH", "/home/sesma/scratch/ds004505"))
+DS_PATH = Path(os.environ.get("DS_PATH") or os.environ.get("BIDS_ROOT_DS4505") or Path(os.environ.get("AMICA_BENCH_DATA", ".")) / "datasets" / "ds004505")
 FIGURES_DIR = Path(__file__).parent / "results" / "figures"
 FIGURES_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -75,7 +74,7 @@ results = {}
 
 # ── 1. AMICA via MNE integration ──
 print("\n=== AMICA via fit_ica (500 iter, m=3) ===")
-from amica_python import fit_ica
+from jamica import fit_ica
 t0 = time.time()
 ica_amica = fit_ica(raw, n_components=n_comp, max_iter=500, num_mix=3, random_state=42,
                     fit_params={"do_newton": True})
@@ -84,7 +83,7 @@ print(f"  Time: {dt:.1f}s, n_iter: {ica_amica.n_iter_}")
 
 # ── 2. AMICA standalone (own whitening) ──
 print("\n=== AMICA standalone (500 iter, m=3) ===")
-from amica_python import Amica, AmicaConfig
+from jamica import Amica, AmicaConfig
 data = raw.get_data()
 t0 = time.time()
 config = AmicaConfig(max_iter=500, num_mix_comps=3, do_newton=True,

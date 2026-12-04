@@ -1,12 +1,11 @@
 #!/bin/bash
 #SBATCH --job-name=fortran17-sub01
-#SBATCH --account=def-kjerbi_gpu
+#SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --time=04:00:00
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
 #SBATCH --output=logs/fortran17-sub01-%j.out
 #SBATCH --error=logs/fortran17-sub01-%j.err
-#SBATCH --chdir=/home/sesma/amica-benchmark
 
 # Run amica17 (compiled from source on Narval) on the SAME preprocessed
 # sub-01 data Python uses. Definitive Fortran vs Python comparison.
@@ -18,8 +17,8 @@ export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
 export OMP_STACKSIZE=512M
 
 echo "=== Fortran amica17 (compiled) on sub-01 ==="
-echo "Binary: /home/sesma/refs/sccn-amica/amica17_narval"
+echo "Binary: "${AMICA17_BIN:-amica17}""
 echo "Param:  results/post_f1_audit/sub01_fortran.param"
 echo
 
-/home/sesma/refs/sccn-amica/amica17_narval results/post_f1_audit/sub01_fortran.param
+"${AMICA17_BIN:-amica17}" results/post_f1_audit/sub01_fortran.param

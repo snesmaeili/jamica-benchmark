@@ -15,12 +15,13 @@
 #SBATCH --job-name=amica_reval_gpu
 #SBATCH --account=def-kjerbi_gpu
 #SBATCH --partition=gpubase_bygpu_b1
+# GPU allocation: full H100 for uncontended paper timing (smoke jobs use 3g.40gb MIG slice).
 #SBATCH --gres=gpu:h100:1
 #SBATCH --time=01:00:00
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
-#SBATCH --output=/home/sesma/scratch/amica_reval_gpu_%j.out
-#SBATCH --error=/home/sesma/scratch/amica_reval_gpu_%j.err
+#SBATCH --output=logs/amica_reval_gpu_%j.out
+#SBATCH --error=logs/amica_reval_gpu_%j.err
 
 set -euo pipefail
 
@@ -57,7 +58,7 @@ if "gpu" not in kinds and "cuda" not in kinds:
 print("GPU confirmed.")
 PY
 # Which algorithm actually ran -- see submit_reval_cpu.sh.
-python -c "import amica; print('amica  ->', amica.__file__)"
+python -c "import jamica; print('jamica ->', jamica.__version__, jamica.__file__)"
 python -c "import amica_python.benchmark.runner as r; print('harness->', r.__file__)"
 echo "harness commit: $(git -C "$REPO" rev-parse HEAD)"
 echo "release commit: $(git -C "${AMICA_RELEASE:-/scratch/$USER/amica_release}" rev-parse HEAD)"

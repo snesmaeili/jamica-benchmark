@@ -19,7 +19,7 @@ RESULTS_DIR.mkdir(exist_ok=True)
 
 def run_amica_safe(data, label, **config_kwargs):
     """Run AMICA and return result or error string."""
-    from amica_python import Amica, AmicaConfig
+    from jamica import Amica, AmicaConfig
 
     defaults = dict(max_iter=100, num_mix_comps=2, do_newton=False)
     defaults.update(config_kwargs)

@@ -28,18 +28,18 @@ DEST = out("tab_cross_recording.tex")
 # replication run. Ordered by k, descending.
 RECORDINGS = [
     ("ds004504", "Eyes-closed rest", "sub-37",
-     _WS / "results/cross_recording/ds004504/cpu",
-     _WS / "results/cross_recording/ds004504/gpu"),
+     _WS / "results/v030/fir/cross_recording/ds004504/cpu",
+     _WS / "results/v030/fir/cross_recording/ds004504/gpu"),
     ("ds004505", "Table tennis", "sub-01",
-     _WS / "results/mem_compare/cpu/ds004505_sub-01_mem",
-     _WS / "results/rt_gpu_100"),
+     _WS / "results/v030/fir/comparator/itercurve/itercurve_cpu/itercurve_cpu/iter100",
+     _WS / "results/v030/fir/comparator/itercurve/itercurve_gpu/itercurve_gpu/iter100"),
     ("ds004621", "Eyes-open rest", "sub-01",
-     _WS / "results/cross_recording/ds004621/cpu",
-     _WS / "results/cross_recording/ds004621/gpu"),
+     _WS / "results/v030/fir/cross_recording/ds004621/cpu",
+     _WS / "results/v030/fir/cross_recording/ds004621/gpu"),
 ]
 
 DISPLAY = {
-    "amica_python_jax_chunked": r"\texttt{amica} (JAX, chunked)",
+    "amica_python_jax_chunked": r"\texttt{jamica} (JAX, chunked)",
     "scott_huberty_torch": r"AMICA-Python (PyTorch)",
     "pyamica_torch": r"\texttt{pyamica} (PyTorch)",
     "pamica_torch": r"\texttt{pAMICA} (PyTorch)",
@@ -106,19 +106,30 @@ def main() -> None:
     add(r"\centering")
     add(r"\caption{")
     add(r"\textbf{The implementation comparison repeated on all three recordings.}")
-    add(r"One run per implementation per recording, same protocol as")
-    add(r"Table~\ref{tab:cross-implementation} (100 iterations, matched mixture")
+    add(r"One run per implementation per recording at 100 iterations, otherwise")
+    add(r"the protocol of Table~\ref{tab:cross-implementation} (matched mixture")
     add(r"count, learning rate and Newton setting; each package at its own")
-    add(r"algorithm constants). Agreement is the worst Hungarian-matched,")
-    add(r"sign-aligned unmixing-row correlation against the \texttt{amica} JAX-CPU")
+    add(r"algorithm constants). That table spans 100 to 1000 iterations and")
+    add(r"quotes its cost at 1000; this one is at 100 throughout, so its")
+    add(r"agreement figures describe the transient rather than the fixed point")
+    add(r"and understate fidelity in proportion to how far from convergence they")
+    add(r"were taken: on Table tennis the Fortran reference reads $0.9391$ here")
+    add(r"and $0.9998$ at 1000 iterations in that table, on the same fixture.")
+    add(r"Agreement is the worst Hungarian-matched,")
+    add(r"sign-aligned unmixing-row correlation against the \texttt{jamica} JAX-CPU")
     add(r"run on the same recording. Recordings are ordered by the data-adequacy")
     add(r"factor \(k=T/C^{2}\), for \(T\) samples and \(C\) retained components.")
     add(r"\textbf{Agreement tracks \(k\) rather than the implementation}: every")
     add(r"estimator, the Fortran reference included, loses agreement on the")
     add(r"least-determined recording, so a single agreement figure quoted without")
     add(r"its recording would misrepresent all of them. Peak device memory, by")
-    add(r"contrast, is stable in its ordering across all three. These are single")
-    add(r"runs on one participant per recording and are descriptive.")
+    add(r"contrast, is stable in its ordering across all three. That memory is")
+    add(r"each framework's own allocator counter, which is not defined")
+    add(r"identically across frameworks and omits the CUDA context and the pool")
+    add(r"the driver holds; whole-device measurement on a separate block-size sweep")
+    add(r"puts the understatement between $1.2$ and $3.3$ times, so the ordering is")
+    add(r"informative but the absolute values are not cross-comparable. These are")
+    add(r"single runs on one participant per recording and are descriptive.")
     add(r"}")
     add(r"\label{tab:cross-recording}")
     add(r"\footnotesize")
@@ -134,7 +145,7 @@ def main() -> None:
     # Brace counts differ between the halves: the f-string half doubles them,
     # the raw half does not. Closing \emph{ and the \multicolumn cell needs two.
     add(rf"\multicolumn{{{len(cols) + 1}}}{{l}}{{\emph{{Worst matched unmixing-row "
-        r"correlation vs \texttt{amica} JAX-CPU}}\\")
+        r"correlation vs \texttt{jamica} JAX-CPU}}\\")
     add(r"\addlinespace[1pt]")
     for impl in ORDER:
         cells = []
