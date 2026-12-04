@@ -1,4 +1,6 @@
-"""Adapter for the manuscript Python/JAX AMICA implementation."""
+"""Adapter for the manuscript Python/JAX AMICA implementation (`jamica`)."""
+
+from __future__ import annotations
 
 import time
 
@@ -19,10 +21,16 @@ class AmicaPythonAdapter(AmicaAdapter):
         n_iters,
         shared_sphere=None,
         shared_mean=None,
-        log_det_sphere=None,
     ):
-        from amica_python.benchmark.provenance import collect_jamica_provenance
+        from amica_python.benchmark.provenance import (
+            collect_jamica_provenance,
+            configure_and_verify_backend,
+        )
         from jamica import Amica, AmicaConfig
+
+        requested_device = params.get("device")
+        if requested_device in ("cpu", "gpu"):
+            configure_and_verify_backend("jax", requested_device)
 
         cfg = AmicaConfig(
             num_models=int(params.get("num_models", 1)),
@@ -46,6 +54,8 @@ class AmicaPythonAdapter(AmicaAdapter):
             max_decs=int(params["max_decs"]),
             min_dll=float(params["min_dll"]),
             use_min_dll=bool(params.get("use_min_dll", False)),
+            min_grad_norm=float(params.get("min_grad_norm", 1e-7)),
+            use_grad_norm=bool(params.get("use_grad_norm", False)),
             do_reject=bool(params.get("do_reject", False)),
             rejsig=float(params.get("rejsig", 3.0)),
             rejstart=int(params.get("rejstart", 2)),
@@ -53,7 +63,8 @@ class AmicaPythonAdapter(AmicaAdapter):
             numrej=int(params.get("numrej", 5)),
             doscaling=bool(params["doscaling"]),
             fix_init=bool(params.get("fix_init", True)),
-            sphere_type=params.get("sphere_type", "pca"),
+            sphere_type=params.get("sphere_type", "zca"),
+            chunk_size=params.get("chunk_size", None),
             dtype="float64",
         )
         model = Amica(cfg, random_state=int(params.get("seed", 42)))
@@ -65,7 +76,12 @@ class AmicaPythonAdapter(AmicaAdapter):
         started = time.perf_counter()
         result = model.fit(data, **fit_kwargs)
         elapsed = time.perf_counter() - started
-        prov = collect_jamica_provenance(solver=model)
+        prov_kwargs = {"solver": model}
+        if requested_device in ("cpu", "gpu"):
+            prov_kwargs["expected_backend"] = "jax"
+            prov_kwargs["expected_device"] = requested_device
+        prov = collect_jamica_provenance(**prov_kwargs)
+        n_iter = int(result.n_iter)
         return {
             "W": np.asarray(result.unmixing_matrix_white_),
             "A": np.asarray(result.mixing_matrix_white_),
@@ -77,9 +93,9 @@ class AmicaPythonAdapter(AmicaAdapter):
             "ll_history": np.asarray(result.log_likelihood),
             "sphere": np.asarray(result.whitener_),
             "mean": np.asarray(result.mean_),
-            "log_det_sphere": float(getattr(model, "log_det_sphere", 0.0)),
             "elapsed": elapsed,
-            "n_iter": int(result.n_iter),
+            "ms_per_iter": 1000.0 * elapsed / max(n_iter, 1),
+            "n_iter": n_iter,
             "gm": np.atleast_1d(np.asarray(result.gm_)),
             "model_posteriors": (
                 None

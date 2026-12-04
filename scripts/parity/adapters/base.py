@@ -12,10 +12,10 @@ class AmicaAdapter(ABC):
 
     All shapes are normalized to:
       - data: (n_channels, n_samples) — channels first
-      - W, A: (n_components, n_components) — whitened space
-      - alpha, mu, beta, rho: (n_mix, n_components)
+      - W, A: (n_components, n_components) or (n_models, n_components, n_components)
+      - alpha, mu, beta, rho: (n_mix, n_components) or (n_models, n_mix, n_components)
       - sphere: (n_components, n_channels)
-      - c: (n_components,)
+      - c: (n_components,) or (n_models, n_components)
     """
 
     @property
@@ -31,7 +31,6 @@ class AmicaAdapter(ABC):
         n_iters: int,
         shared_sphere: np.ndarray | None = None,
         shared_mean: np.ndarray | None = None,
-        log_det_sphere: float | None = None,
     ) -> dict:
         """Run AMICA for n_iters iterations.
 
@@ -42,22 +41,22 @@ class AmicaAdapter(ABC):
         n_iters : number of iterations
         shared_sphere : if provided, use this sphere instead of computing own
         shared_mean : if provided, use this mean
-        log_det_sphere : log-determinant of the shared sphere
 
         Returns
         -------
         dict with keys:
-            W : (n, n) unmixing matrix in whitened space
-            A : (n, n) mixing matrix in whitened space
-            alpha : (J, n) mixture weights
-            mu : (J, n) mixture means
-            beta : (J, n) inverse scales
-            rho : (J, n) shape parameters
-            c : (n,) center
-            ll_history : (n_iters,) log-likelihood per iteration
-            sphere : (n, n_ch) sphering matrix used
-            mean : (n_ch,) data mean used
-            log_det_sphere : float
+            W : unmixing matrix in whitened space
+            A : mixing matrix in whitened space
+            alpha : mixture weights
+            mu : mixture means
+            beta : inverse scales
+            rho : shape parameters
+            c : model center(s)
+            ll_history : (n_iter,) log-likelihood per iteration
+            sphere : (n_components, n_channels) sphering matrix used
+            mean : (n_channels,) data mean used
             elapsed : float, seconds
+            ms_per_iter : float, milliseconds per iteration
+            n_iter : int
         """
         ...
