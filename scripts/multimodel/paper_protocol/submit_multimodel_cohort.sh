@@ -1,9 +1,19 @@
 #!/bin/bash
-# Multi-model H-sweep (Figure 7, Supplementary Tables S6-S7, Figure S4) on the
-# released jamica: one cohort per invocation, a 1-task smoke (first subject, H=2)
-# gating the array via afterok. Drives run_multimodel_benchmark.py with the
-# protocol of the manuscript: 16 PCs, full recording, 250 Hz, 2,000 iterations,
-# 3 mixture components, seed 0, per-site mains notch.
+# ==============================================================================
+# STATUS: OUT OF B1 CAMPAIGN (Decision D4, Review 5)
+# ==============================================================================
+# This real-EEG multi-model cohort sweep (1,146 H100 jobs; 53.48 GPU-h / 213.92
+# core-h) is REMOVED FROM THE B1 CORE PAPER CAMPAIGN and deferred to a post-B7
+# redesign (R5-02 in-sample time-permutation-invariant LL, R5-03 Gaussianizing
+# Fourier phase surrogates, R5-12 underpowered n=5 single-seed design).
+# See docs/backlog/multimodel_heldout.md for the post-B7 redesign specification.
+# Do NOT submit this script as part of B1-B6.
+# ==============================================================================
+#
+# Multi-model H-sweep on the released jamica: one cohort per invocation, a
+# 1-task smoke (first subject, H=2) on a 3g.40gb MIG slice gating the array via
+# afterok. Drives run_multimodel_benchmark.py: 16 PCs, full recording, 250 Hz,
+# 2,000 iterations, 3 mixture components, seed 0, per-site mains notch.
 #
 # Env vars:
 #   DS          dataset (ds004505 | ds004504 | ds004621)
@@ -20,10 +30,11 @@
 # Site-specific Slurm options come from env.local as AMICA_GPU_SBATCH_OPTS (one GPU
 # per task), so the same script serves fir and Trillium-GPU:
 #   fir:          "--account=def-kjerbi_gpu --partition=gpubase_bygpu_b1 --gres=gpu:h100:1 --mem=24G --cpus-per-task=4"
+#   fir smoke:    "--account=def-kjerbi_gpu --partition=gpubase_bygpu_b1 --gres=gpu:nvidia_h100_80gb_hbm3_3g.40gb:1 --mem=24G --cpus-per-task=4"
 #   Trillium-GPU: "--account=def-kjerbi --gpus-per-node=1 --cpus-per-task=24"   (no --mem there)
 # Without it the fir values are used.
 #
-# The six cohorts of the manuscript (output subdirs match the producers' figdata names):
+# Legacy manuscript invocations (OUT OF B1 CAMPAIGN; kept for post-B7 reference):
 #   DS=ds004505 SUB_BASE=1  NSUB=25 OUTSUB=mmbench_ds004505      JOBNAME=mm_ds004505      bash submit_multimodel_cohort.sh
 #   DS=ds004505 SUB_BASE=1  NSUB=25 OUTSUB=mmbench_ds004505_ch19 JOBNAME=mm_ds004505_ch19 EXTRA="--channel-subset tentwenty" bash submit_multimodel_cohort.sh
 #   DS=ds004504 SUB_BASE=37 NSUB=29 OUTSUB=mmbench_ds004504      JOBNAME=mm_ds004504      bash submit_multimodel_cohort.sh
@@ -44,6 +55,7 @@ CC="$REPO_ROOT/benchmark/cc_benchmark"
 [ -f "$CC/env.local" ] && source "$CC/env.local"
 # GPU allocation: full H100 for uncontended paper timing (smoke jobs use 3g.40gb MIG slice).
 GPU_OPTS="${AMICA_GPU_SBATCH_OPTS:---account=def-kjerbi_gpu --partition=gpubase_bygpu_b1 --gres=gpu:h100:1 --mem=24G --cpus-per-task=4}"
+SMOKE_GPU_OPTS="${AMICA_SMOKE_GPU_SBATCH_OPTS:---account=def-kjerbi_gpu --partition=gpubase_bygpu_b1 --gres=gpu:nvidia_h100_80gb_hbm3_3g.40gb:1 --mem=24G --cpus-per-task=4}"
 OUT="${MM_RESULTS_DIR:-/scratch/$USER/jamica_v030/multimodel}/$OUTSUB"
 mkdir -p "$OUT" "$HERE/logs"
 cd "$HERE"
@@ -54,7 +66,7 @@ DEP=""
 if [ "$GATE" = "1" ]; then
   SMOKE_DEP=""; [ -n "${SMOKE_DEPENDENCY:-}" ] && SMOKE_DEP="--dependency=$SMOKE_DEPENDENCY"
   # shellcheck disable=SC2086
-  SMOKE=$(sbatch --parsable $GPU_OPTS $SMOKE_DEP --job-name="${JOBNAME}_smoke" --time=01:30:00 \
+  SMOKE=$(sbatch --parsable $SMOKE_GPU_OPTS $SMOKE_DEP --job-name="${JOBNAME}_smoke" --time=01:30:00 \
                  --output=logs/%x-%j.out --error=logs/%x-%j.err <<EOF
 #!/bin/bash
 set -euo pipefail
@@ -63,7 +75,7 @@ source $CC/fir_env.sh
 JAX_PLATFORMS=cuda python run_multimodel_benchmark.py --dataset $DS --subject $SUB_BASE --num-models 2 $COMMON
 EOF
 )
-  echo "smoke job: $SMOKE"
+  echo "smoke job: $SMOKE (MIG: $SMOKE_GPU_OPTS)"
   DEP="--dependency=afterok:$SMOKE"
 fi
 

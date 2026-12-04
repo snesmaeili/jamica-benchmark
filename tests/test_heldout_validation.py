@@ -67,3 +67,33 @@ def test_identity_complete_mir_is_zero():
         raw, ica, indices=np.arange(data.shape[1]), n_bins=100
     )
     assert abs(result["bits_per_sample"]) < 1e-12
+
+
+def test_r5_09_complete_mir_is_invariant_to_reciprocal_row_scaling():
+    """R5-09: Scaling W rows by arbitrary positive factors s leaves complete MIR invariant."""
+    rng = np.random.default_rng(123)
+    A = rng.standard_normal((3, 3))
+    S = rng.laplace(size=(3, 5_000))
+    data = A @ S
+    raw = DummyRaw(data)
+    W = np.linalg.inv(A)
+    scales = np.array([0.05, 7.5, 42.0])[:, None]
+
+    ica_base = SimpleNamespace(
+        pca_components_=np.eye(3),
+        unmixing_matrix_=W,
+        pre_whitener_=np.ones((3, 1)),
+        pca_mean_=np.zeros(3),
+    )
+    ica_scaled = SimpleNamespace(
+        pca_components_=np.eye(3),
+        unmixing_matrix_=W * scales,
+        pre_whitener_=np.ones((3, 1)),
+        pca_mean_=np.zeros(3),
+    )
+    idx = np.arange(data.shape[1])
+    res_base = complete_mir_from_fitted_ica(raw, ica_base, indices=idx, n_bins=100)
+    res_scaled = complete_mir_from_fitted_ica(raw, ica_scaled, indices=idx, n_bins=100)
+    assert np.isclose(res_base["bits_per_sample"], res_scaled["bits_per_sample"], rtol=0, atol=1e-12)
+    assert np.isclose(res_base["kbits_per_sec"], res_scaled["kbits_per_sec"], rtol=0, atol=1e-12)
+

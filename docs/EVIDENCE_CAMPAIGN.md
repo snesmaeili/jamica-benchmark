@@ -32,15 +32,32 @@ recording-level operations; centring, whitening, PCA, ICA, and density parameter
 are learned from training samples only. All methods use the same explicit test
 samples at 50, 100, and 200 histogram bins.
 
-After all 96 subject records complete:
+To avoid holding H100 GPUs idle during CPU comparator fits, held-out CV is split
+into GPU AMICA jobs (`--methods amica` on `def-kjerbi_gpu` via
+`benchmark/cc_benchmark/submit_heldout_ds00450{4,5,6}.sh`) and companion CPU
+comparator jobs (`--methods picard infomax fastica` on `rrg-kjerbi_cpu` via
+`benchmark/cc_benchmark/submit_heldout_comparators_ds00450{4,5,6}.sh`), covering
+all 96 subjects (`ds004504` `37-65`, `ds004505` `1-25`, `ds004621` `1-42`).
+
+After all 96 subject records complete (both AMICA GPU and comparator CPU halves):
 
 ```bash
-python scripts/heldout/aggregate_heldout.py \
+python -m scripts.heldout.aggregate_heldout \
   --input-dir results/heldout/subjects --output-dir results/heldout
 ```
 
-The command refuses incomplete cohorts and verifies that method-level sample
-hashes agree within every fold.
+The command merges split AMICA/comparator files, refuses incomplete cohorts, and
+verifies that method-level sample hashes and test-fold sizes agree within every fold.
+
+## Multi-model AMICA
+
+The B1 Core Paper campaign retains only the 10-seed synthetic multi-model control
+(`scripts/multimodel/paper_protocol/submit_multimodel_synthetic.sh`, with
+decoupled `--data-seed` / `--fit-seed` and single-archive aggregation via
+`run_synthetic_multimodel.py --aggregate-dir`) and the single-subject posterior
+demo (`submit_multimodel_demo.sh`). The real-EEG cohort sweep
+(`submit_multimodel_cohort.sh`) is removed from the B1 campaign and deferred to
+the post-B7 redesign (`docs/backlog/multimodel_heldout.md`).
 
 ## Provenance and archive
 
