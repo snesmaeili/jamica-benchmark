@@ -1870,7 +1870,7 @@ def plot_comparator_W_parity(
 
     Expects ``parity_df`` with columns: ``subject``, ``reference``, ``compared``,
     ``matched_mean_abs_corr`` (the output of
-    ``scripts/comparison/aggregate_comparator_pilot.py``).
+    ``benchmark/comparator/aggregate_pilot.py``).
     """
     set_paper_style()
     if parity_df.empty or "matched_mean_abs_corr" not in parity_df.columns:

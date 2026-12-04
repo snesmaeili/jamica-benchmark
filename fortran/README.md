@@ -139,6 +139,7 @@ Example (from `amica-python/tests/fixtures/`):
 diff -r out/ /path/to/fortran_nondegenerate/   # numerical agreement
 ```
 
-The full sub-01 (118 ch × 1.2 M samples) parity test, including the param
-file and pre-processed `.fdt`, lives at
-`jamica-benchmark/results/post_f1_audit/`.
+The full sub-01 (118 ch × 1.2 M samples) historical post-F1 parity dump is
+archived in tag `preprint-v1` (`c3e9dc9`) (and the Zenodo record for `.fdt`
+inputs); active parity runs use `amica_python/benchmark/parity/run_fortran_parity.py`
+and `scripts/parity/run_manifest_cell.py`.
