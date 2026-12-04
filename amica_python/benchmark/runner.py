@@ -9,6 +9,7 @@ Usage:
 """
 
 import argparse
+import contextlib
 import csv
 import json
 import logging
@@ -561,7 +562,8 @@ def build_v3_document(
     #   kappa_effective = samples / n_components^2 (relevant when PCA-reduced)
     kappa_channels = float(n_samples_used) / float(n_channels_used ** 2) if n_channels_used > 0 else None
     kappa_effective = float(n_samples_used) / float(n_components_used ** 2) if n_components_used > 0 else None
-    from .provenance import detect_cpu_model, detect_slurm_metadata
+    from .provenance import detect_cpu_model, detect_jamica_commit, detect_slurm_metadata
+    jamica_commit, jamica_commit_source = detect_jamica_commit()
 
     data = {
         "dataset": dataset,
@@ -621,6 +623,8 @@ def build_v3_document(
         "pipeline_script": Path(__file__).name,
         "python_version": platform.python_version(),
         "harness_commit": _harness_commit(),
+        "jamica_commit": jamica_commit,
+        "jamica_commit_source": jamica_commit_source,
     }
     # Stamp the amica build ONLY on an actual amica document. build_v3_document is
     # reused by the MNE comparators (comparators.py) for Picard/FastICA/Infomax
@@ -645,6 +649,57 @@ def build_v3_document(
         "_data": data,
         "amica": method_result,
     }
+
+
+def _resolve_onnxruntime_threads() -> int | None:
+    """Resolve an explicit thread cap for ONNX Runtime from Slurm/env variables."""
+    for env_key in ("SLURM_CPUS_PER_TASK", "AMICA_THREADS", "OMP_NUM_THREADS"):
+        raw = os.environ.get(env_key, "").strip()
+        if raw.isdigit() and int(raw) > 0:
+            return int(raw)
+    return None
+
+
+@contextlib.contextmanager
+def _scoped_onnxruntime_threads(
+    intra_op_threads: int | None = None,
+    inter_op_threads: int = 1,
+):
+    """Bound onnxruntime SessionOptions threads during mne-icalabel calls.
+
+    ``mne_icalabel.iclabel.network.onnx._run_iclabel`` invokes
+    ``ort.InferenceSession(network_file)`` without ``sess_options``, causing
+    ONNX Runtime on multi-socket Slurm nodes (e.g., 192-core ``fir`` nodes) to
+    size its thread pool to the full host and emit ``pthread_setaffinity_np
+    failed`` errors outside the job's cpuset. Injecting explicit
+    ``intra_op_num_threads`` and ``inter_op_num_threads`` disables host-wide
+    affinity pinning and restores ``ort.InferenceSession`` on exit.
+    """
+    n_threads = intra_op_threads if intra_op_threads is not None else _resolve_onnxruntime_threads()
+    if n_threads is None or int(n_threads) <= 0:
+        yield
+        return
+    try:
+        import onnxruntime as ort
+    except Exception:
+        yield
+        return
+
+    orig_session = ort.InferenceSession
+
+    def _bounded_session(path_or_bytes, sess_options=None, *args, **kwargs):
+        if sess_options is None:
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = int(n_threads)
+            opts.inter_op_num_threads = int(inter_op_threads)
+            sess_options = opts
+        return orig_session(path_or_bytes, sess_options=sess_options, *args, **kwargs)
+
+    ort.InferenceSession = _bounded_session
+    try:
+        yield
+    finally:
+        ort.InferenceSession = orig_session
 
 
 def print_amica_input_summary(raw, metadata):
@@ -829,9 +884,10 @@ def compute_v3_artifacts(ica, raw):
         try:
             from mne_icalabel.iclabel import iclabel_label_components
 
-            proba_matrix = np.asarray(
-                iclabel_label_components(raw_car, ica, inplace=False), dtype=float
-            )
+            with _scoped_onnxruntime_threads():
+                proba_matrix = np.asarray(
+                    iclabel_label_components(raw_car, ica, inplace=False), dtype=float
+                )
             if proba_matrix.ndim == 2 and proba_matrix.shape[1] == len(ICLABEL_CLASSES_ORDER):
                 argmax_idx = np.argmax(proba_matrix, axis=1)
                 label_names = [ICLABEL_CLASSES_ORDER[int(idx)] for idx in argmax_idx]
@@ -850,7 +906,8 @@ def compute_v3_artifacts(ica, raw):
         except ImportError:
             from mne_icalabel import label_components
 
-            labels = label_components(raw_car, ica, method="iclabel")
+            with _scoped_onnxruntime_threads():
+                labels = label_components(raw_car, ica, method="iclabel")
             label_names = [ICLABEL_CANONICAL.get(str(x).lower(), "other") for x in labels["labels"]]
             probs = np.asarray(labels["y_pred_proba"], dtype=float)
             class_mean_probs = {

@@ -843,3 +843,74 @@ def test_r5_07_and_r5_08_stationarity_debounce_and_classification():
     # R5-08: mi_argmax_vs_label exactness (bijection -> 1.0, constant -> 0.0)
     assert np.isclose(st.mi_argmax_vs_label(np.array([0, 0, 1, 1]), np.array([1, 1, 0, 0])), 1.0, atol=1e-12)
     assert np.isclose(st.mi_argmax_vs_label(np.array([0, 1, 0, 1]), np.array([0, 0, 0, 0])), 0.0, atol=1e-12)
+
+
+def test_comparator_v3_doc_records_jamica_commit_and_scoped_onnxruntime_threads(monkeypatch):
+    """Comparator v3 JSONs record _run.jamica_commit without attaching _run.provenance;
+    _scoped_onnxruntime_threads bounds intra/inter-op threads from SLURM_CPUS_PER_TASK and restores cleanly."""
+    import sys
+    import types
+    from amica_python.benchmark import provenance, runner
+
+    fake_sha = "6d17dc7e9e174128403e970293b70f7fab54a295"
+    monkeypatch.setattr(provenance, "detect_jamica_commit", lambda jamica_file=None: (fake_sha, "direct_url"))
+
+    rng = np.random.default_rng(2)
+    info = mne.create_info(["Fp1", "Fp2", "Cz"], 250.0, "eeg")
+    raw = mne.io.RawArray(rng.standard_normal((3, 500)) * 1e-5, info, verbose="ERROR")
+    in_meta = runner.build_input_metadata(raw, {"montage": "standard_1020", "line_freq": 60.0})
+    doc = runner.build_v3_document(
+        raw=raw,
+        input_metadata=in_meta,
+        method_metrics={"method": "picard", "n_components": 3, "runtime_s": 0.5, "library_versions": {"picard": "0.8.2"}},
+        dataset="ds004505",
+        subject=1,
+        backend="picard",
+        device="cpu",
+    )
+    assert doc["_run"]["jamica_commit"] == fake_sha
+    assert doc["_run"]["jamica_commit_source"] == "direct_url"
+    assert "provenance" not in doc["_run"]
+
+    # Hermetic test for _scoped_onnxruntime_threads with a fake onnxruntime module
+    captured = []
+
+    class _FakeSessionOptions:
+        def __init__(self):
+            self.intra_op_num_threads = 0
+            self.inter_op_num_threads = 0
+
+    def _fake_session(model, sess_options=None, *args, **kwargs):
+        captured.append((model, sess_options))
+        return "session"
+
+    fake_ort = types.ModuleType("onnxruntime")
+    fake_ort.SessionOptions = _FakeSessionOptions
+    fake_ort.InferenceSession = _fake_session
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake_ort)
+    monkeypatch.setenv("SLURM_CPUS_PER_TASK", "4")
+    monkeypatch.delenv("AMICA_THREADS", raising=False)
+
+    with runner._scoped_onnxruntime_threads():
+        fake_ort.InferenceSession("ICLabelNet.onnx")
+        explicit = _FakeSessionOptions()
+        explicit.intra_op_num_threads = 2
+        fake_ort.InferenceSession("ICLabelNet.onnx", sess_options=explicit)
+
+    # Restored after context exit
+    assert fake_ort.InferenceSession is _fake_session
+    assert len(captured) == 2
+    assert captured[0][1].intra_op_num_threads == 4
+    assert captured[0][1].inter_op_num_threads == 1
+    assert captured[1][1] is explicit and captured[1][1].intra_op_num_threads == 2
+
+    # Restoration holds even on exception, and AMICA_THREADS works when SLURM_CPUS_PER_TASK is unset
+    monkeypatch.delenv("SLURM_CPUS_PER_TASK", raising=False)
+    monkeypatch.setenv("AMICA_THREADS", "6")
+    with pytest.raises(RuntimeError, match="boom"):
+        with runner._scoped_onnxruntime_threads():
+            fake_ort.InferenceSession("ICLabelNet.onnx")
+            raise RuntimeError("boom")
+    assert fake_ort.InferenceSession is _fake_session
+    assert captured[2][1].intra_op_num_threads == 6
+    assert captured[2][1].inter_op_num_threads == 1

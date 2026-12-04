@@ -297,7 +297,7 @@ def build_document(*, raw, gt_bundle, condition_id, seed, method_tag,
                    config_path: Path, fingerprint: str,
                    random_state: int | None = None):
     """Assemble the v3-schema-compatible JSON for one synthetic fit."""
-    from amica_python.benchmark.provenance import detect_harness_commit
+    from amica_python.benchmark.provenance import detect_harness_commit, detect_jamica_commit
 
     fit_runtime = float(fit_summary["elapsed_s"])
     n_iter_actual = int(fit_summary["n_iter_actual"])
@@ -329,11 +329,14 @@ def build_document(*, raw, gt_bundle, condition_id, seed, method_tag,
 
     lib_versions = _collect_library_versions()
     harness_commit = detect_harness_commit()
+    jamica_commit, jamica_commit_source = detect_jamica_commit()
     config_sha256 = _sha256_file_if_exists(config_path)
     data_sha256 = gt_bundle.get("raw_sha256") or gt_meta.get("raw_sha256")
 
     common_prov = {
         "harness_commit": harness_commit,
+        "jamica_commit": jamica_commit,
+        "jamica_commit_source": jamica_commit_source,
         "library_versions": lib_versions,
         "config_sha256": config_sha256,
         "data_sha256": data_sha256,
@@ -361,6 +364,8 @@ def build_document(*, raw, gt_bundle, condition_id, seed, method_tag,
             "mkl_num_threads": os.environ.get("MKL_NUM_THREADS"),
             "openblas_num_threads": os.environ.get("OPENBLAS_NUM_THREADS"),
             "harness_commit": harness_commit,
+            "jamica_commit": merged_prov.get("jamica_commit", jamica_commit),
+            "jamica_commit_source": merged_prov.get("jamica_commit_source", jamica_commit_source),
             "library_versions": lib_versions,
             "provenance": merged_prov,
         },
