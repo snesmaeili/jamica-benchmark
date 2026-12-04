@@ -288,11 +288,21 @@ def mir_kbits_per_sec(X_input, X_sources, sfreq, *, W=None, max_samples=20_000,
     else:
         # Project onto the orthonormal top-n_comp PCA subspace of X_input
         # (invariant to channel permutation and avoids arbitrary [:n_comp] slicing).
-        X_c = X_input[:, :n_samples] - X_input[:, :n_samples].mean(axis=1, keepdims=True)
+        X_slice = X_input[:, :n_samples]
+        X_c = X_slice - X_slice.mean(axis=1, keepdims=True)
         cov = (X_c @ X_c.T) / max(n_samples - 1, 1)
         _, evecs = np.linalg.eigh(cov)
         U = evecs[:, -n_comp:][:, ::-1]  # (n_in, n_comp), U.T @ U = I
-        X_proj = U.T @ X_input[:, :n_samples]
+        X_proj = U.T @ X_slice
+        norm_x = float(np.linalg.norm(X_slice))
+        if norm_x > 0.0:
+            proj_resid = float(np.linalg.norm(X_slice - U @ X_proj) / norm_x)
+            if proj_resid > 1e-8:
+                raise ValueError(
+                    f"Input X_input does not lie in the {n_comp}-D retained subspace "
+                    f"(||X - U U^T X|| / ||X|| = {proj_resid:.3e} > 1e-8); "
+                    "subspace log2|det W| MIR formula is invalid for out-of-subspace data."
+                )
         W_sub = W @ U  # (n_comp, n_comp)
         subspace_mode = True
 

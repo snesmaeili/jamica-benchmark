@@ -409,6 +409,32 @@ def test_item5_synthetic_mir_logdet_and_subspace():
     )
 
 
+def test_item5_synthetic_mir_subspace_residual_guard():
+    """Item 5 follow-up: mir_kbits_per_sec must allow strictly in-subspace X and raise ValueError when ||X - U U^T X|| / ||X|| > 1e-8."""
+    from benchmark.mne_synthetic import score_ground_truth as sgt
+
+    rng = np.random.default_rng(99)
+    n_ch, n_comp, n_t = 12, 4, 2000
+    A = rng.standard_normal((n_ch, n_comp))
+    S = rng.laplace(size=(n_comp, n_t))
+    W = np.linalg.pinv(A)
+
+    # (a) Strictly in the n_comp-dimensional subspace -> passes and returns valid MIR
+    X_in_subspace = A @ S
+    Y_in = W @ X_in_subspace
+    res_ok = sgt.mir_kbits_per_sec(X_in_subspace, Y_in, sfreq=250.0, W=W)
+    assert res_ok["subspace_mode"] is True
+    assert np.isfinite(res_ok["kbits_per_sec"])
+
+    # (b) Add an orthogonal out-of-subspace component (||X - U U^T X|| / ||X|| >> 1e-8) -> must raise ValueError
+    Q, _ = np.linalg.qr(A, mode="complete")
+    u_orth = Q[:, n_comp]  # unit vector strictly orthogonal to col(A)
+    X_noisy = X_in_subspace + 0.05 * u_orth[:, None] * rng.standard_normal((1, n_t))
+    Y_noisy = W @ X_noisy
+    with pytest.raises(ValueError, match="subspace"):
+        sgt.mir_kbits_per_sec(X_noisy, Y_noisy, sfreq=250.0, W=W)
+
+
 def test_item6_synthetic_knn_uses_shared_exact_helper():
     """Item 6: score_ground_truth must use the shared exact 1D k-NN helper (not min(d_fwd, d_bwd))."""
     from amica_python.benchmark import metrics
