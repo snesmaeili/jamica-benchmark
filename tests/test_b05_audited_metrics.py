@@ -319,5 +319,31 @@ def test_item5_synthetic_mir_logdet_and_subspace():
     )
 
 
+def test_item6_synthetic_knn_uses_shared_exact_helper():
+    """Item 6: score_ground_truth must use the shared exact 1D k-NN helper (not min(d_fwd, d_bwd))."""
+    from amica_python.benchmark import metrics
+    from benchmark.mne_synthetic import score_ground_truth as sgt
+
+    # 1) N(0,1) entropy via mir_kbits_per_sec must be within ±0.05 bits of 2.0471
+    rng = np.random.default_rng(42)
+    x = rng.standard_normal((1, 20_000))
+    res = sgt.mir_kbits_per_sec(x, x, sfreq=1000.0, W=np.eye(1), k_neighbors=5)
+    true_bits = 0.5 * np.log2(2.0 * np.pi * np.e)  # 2.047095585...
+    assert abs(res["h_input_bits"] - true_bits) < 0.05, (
+        f"Synthetic k-NN entropy on N(0,1) was {res['h_input_bits']:.4f} bits "
+        f"(expected {true_bits:.4f} ± 0.05)"
+    )
+
+    # 2) Shared exact 1D k-NN helper wired directly in score_ground_truth
+    assert getattr(sgt, "knn_1d_distances", None) is metrics.knn_1d_distances, (
+        "score_ground_truth must import shared knn_1d_distances from amica_python.benchmark.metrics"
+    )
+    assert getattr(sgt, "knn_1d_entropy", None) is metrics.knn_1d_entropy, (
+        "score_ground_truth must import shared knn_1d_entropy from amica_python.benchmark.metrics"
+    )
+    assert sgt.knn_1d_distances(np.arange(11, dtype=float), k=5)[5] == 3.0
+
+
+
 
 

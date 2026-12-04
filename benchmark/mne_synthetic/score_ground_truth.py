@@ -20,9 +20,17 @@ writes.
 """
 from __future__ import annotations
 
+from pathlib import Path
+import sys
+
 import numpy as np
 from scipy.optimize import linear_sum_assignment
-from scipy.special import digamma
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from amica_python.benchmark.metrics import knn_1d_distances, knn_1d_entropy  # noqa: E402
 
 
 def _zero_mean(arr, axis):
@@ -305,24 +313,12 @@ def mir_kbits_per_sec(X_input, X_sources, sfreq, *, W=None, max_samples=20_000,
         Xs = X_sources[:, :n_samples]
         n_used = n_samples
 
-    def entropy_knn(x):
-        x = np.sort(x.ravel())
-        n = len(x)
-        # vectorised k-th nearest-neighbour distance on the sorted line
-        # for each i, the kth-nearest neighbour distance is min(
-        #     |x[i+k] - x[i]|, |x[i] - x[i-k]| ) when both exist.
-        d_fwd = np.full(n, np.inf)
-        d_bwd = np.full(n, np.inf)
-        if n > k_neighbors:
-            d_fwd[:n - k_neighbors] = np.abs(x[k_neighbors:] - x[:n - k_neighbors])
-            d_bwd[k_neighbors:] = np.abs(x[k_neighbors:] - x[:n - k_neighbors])
-        dists = np.minimum(d_fwd, d_bwd)
-        dists = np.maximum(dists, 1e-300)
-        # KL estimator in nats
-        return digamma(n) - digamma(k_neighbors) + np.log(2) + np.mean(np.log(dists))
-
-    h_input_bits = float(sum(entropy_knn(Xi[i]) for i in range(n_comp)) / np.log(2.0))
-    h_sources_bits = float(sum(entropy_knn(Xs[i]) for i in range(n_comp)) / np.log(2.0))
+    h_input_bits = float(
+        sum(knn_1d_entropy(Xi[i], k=k_neighbors, unit="bits") for i in range(n_comp))
+    )
+    h_sources_bits = float(
+        sum(knn_1d_entropy(Xs[i], k=k_neighbors, unit="bits") for i in range(n_comp))
+    )
     bits_per_sample = h_input_bits - h_sources_bits + log2_abs_det_W
     kbits_per_sec = (bits_per_sample * float(sfreq)) / 1000.0
     return {
