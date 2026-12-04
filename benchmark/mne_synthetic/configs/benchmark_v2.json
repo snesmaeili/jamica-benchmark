@@ -1,0 +1,120 @@
+{
+    "schema_version": "v2",
+    "_purpose": "Primary v2 heterogeneous non-Gaussian synthetic EEG benchmark (Review 2). Uses band-pass Gaussian carriers followed by exact Gaussian-copula inverse-CDF marginal matching so post-filter cortical sources retain genuine super-Gaussian, heavy-tailed, sub-Gaussian, skewed, sinusoidal, and sub-Gaussian AR(1) statistics with at most 1 near-Gaussian source; varies cortical dipole layout across 20 seeds; calibrates coloured sensor noise to explicit target SNR using noise_scale; adds a real EEG-projected cardiac QRS dipole via 4-shell spherical forward model; and allocates pca_n_components >= n_true + n_artifacts on artifact conditions.",
+    "dataset": {
+        "source": "mne.datasets.sample",
+        "subject": "sample",
+        "modality": "eeg",
+        "reference": "average"
+    },
+    "forward": {
+        "filename": "sample_audvis-meg-eeg-oct-6-fwd.fif",
+        "orientation": "fixed",
+        "pick": "eeg"
+    },
+    "sources": {
+        "n_true": 32,
+        "parcellation": "aparc",
+        "label_random_state": "seed",
+        "exclude_label_prefixes": ["unknown"],
+        "waveform": {
+            "kind": "mixture",
+            "marginal_matching": "gaussian_copula",
+            "max_near_gaussian_sources": 1,
+            "bandpass_hz": [1.0, 40.0],
+            "amplitude_nAm": 50.0,
+            "mixture_kinds": [
+                {"kind": "laplacian",          "params": {}},
+                {"kind": "student_t",          "params": {"df": 5.0}},
+                {"kind": "uniform",            "params": {}},
+                {"kind": "exponential_skewed", "params": {}},
+                {"kind": "sinusoid",           "params": {"freq_hz_range": [7.0, 25.0], "noise_amp": 0.1}},
+                {"kind": "ar1",                "params": {"alpha": 0.95, "beta_a": 0.6}}
+            ]
+        }
+    },
+    "recording": {
+        "sfreq_sim_native_note": "Uses native sample_audvis_raw.fif sfreq (~600.615 Hz) before resampling to sfreq_final_hz.",
+        "sfreq_final_hz": 250.0,
+        "duration_s": 1200.0
+    },
+    "preprocess": {
+        "highpass_hz": 1.0,
+        "reference": "average",
+        "pca_n_components": 32,
+        "ica_random_state_mode": "seed"
+    },
+    "conditions": [
+        {
+            "id": "clean",
+            "add_noise": false,
+            "iir_filter": null,
+            "noise_scale": 0.0,
+            "target_snr_db": null,
+            "add_eog": false,
+            "add_ecg": false,
+            "pca_n_components": 32
+        },
+        {
+            "id": "noise",
+            "add_noise": true,
+            "iir_filter": [1.0, -0.5, 0.1],
+            "noise_scale": 1.0,
+            "target_snr_db": 10.0,
+            "add_eog": false,
+            "add_ecg": false,
+            "pca_n_components": 32
+        },
+        {
+            "id": "noise_eog",
+            "add_noise": true,
+            "iir_filter": [1.0, -0.5, 0.1],
+            "noise_scale": 1.0,
+            "target_snr_db": 10.0,
+            "add_eog": true,
+            "add_ecg": false,
+            "pca_n_components": 36
+        },
+        {
+            "id": "noise_ecg",
+            "add_noise": true,
+            "iir_filter": [1.0, -0.5, 0.1],
+            "noise_scale": 1.0,
+            "target_snr_db": 10.0,
+            "add_eog": false,
+            "add_ecg": true,
+            "ecg_peak_uV": 25.0,
+            "ecg_heart_rate_bpm": 65.0,
+            "pca_n_components": 36
+        },
+        {
+            "id": "full",
+            "add_noise": true,
+            "iir_filter": [1.0, -0.5, 0.1],
+            "noise_scale": 1.0,
+            "target_snr_db": 10.0,
+            "add_eog": true,
+            "add_ecg": true,
+            "ecg_peak_uV": 25.0,
+            "ecg_heart_rate_bpm": 65.0,
+            "pca_n_components": 36
+        }
+    ],
+    "seeds": [
+        101, 202, 303, 404, 505, 606, 707, 808, 909, 1010,
+        1111, 1212, 1313, 1414, 1515, 1616, 1717, 1818, 1919, 2020
+    ],
+    "methods": {
+        "jax_gpu":   {"family": "amica",      "backend": "jax",   "device": "gpu", "max_iter": 3000, "dtype": "float64", "num_mix": 3, "chunk_size": null},
+        "jax_cpu":   {"family": "amica",      "backend": "jax",   "device": "cpu", "max_iter": 3000, "dtype": "float64", "num_mix": 3, "chunk_size": null},
+        "numpy_cpu": {"family": "amica",      "backend": "numpy", "device": "cpu", "max_iter": 3000, "dtype": "float64", "num_mix": 3, "chunk_size": null},
+        "picard":    {"family": "comparator", "method": "picard",  "max_iter": 5000, "tol": 1.0e-6, "ortho": false, "extended": true},
+        "infomax":   {"family": "comparator", "method": "infomax", "max_iter": 5000, "w_change": 1.0e-7, "extended": true},
+        "fastica":   {"family": "comparator", "method": "fastica", "max_iter": 5000, "tol": 1.0e-6, "fun": "logcosh"}
+    },
+    "_notes": {
+        "task_index_map": "Slurm array index 1..100 maps as: condition_idx = (idx-1)//20, seed_idx = (idx-1)%20. Condition order matches the 'conditions' list above.",
+        "campaign_methods": "Paper campaign runs AMICA on jax_gpu plus CPU comparators (picard, infomax, fastica); jax_cpu and numpy_cpu entries remain defined for local smoke testing only.",
+        "scope": "Single-subject MNE sample head model with per-seed cortical dipole placement (label_random_state='seed'). Covers calibrated coloured sensor noise, MNE EOG blinks, and spherical-forward EEG-projected cardiac QRS artifact; no EMG/muscle artifact simulator."
+    }
+}

@@ -36,9 +36,7 @@
     "conditions": [
         {"id": "clean",     "add_noise": false, "iir_filter": null,                 "noise_scale": 0.0, "add_eog": false, "add_ecg": false},
         {"id": "noise",     "add_noise": true,  "iir_filter": [0.2, -0.2, 0.04],    "noise_scale": 1.0, "add_eog": false, "add_ecg": false},
-        {"id": "noise_eog", "add_noise": true,  "iir_filter": [0.2, -0.2, 0.04],    "noise_scale": 1.0, "add_eog": true,  "add_ecg": false},
-        {"id": "noise_ecg", "add_noise": true,  "iir_filter": [0.2, -0.2, 0.04],    "noise_scale": 1.0, "add_eog": false, "add_ecg": true },
-        {"id": "full",      "add_noise": true,  "iir_filter": [0.2, -0.2, 0.04],    "noise_scale": 1.0, "add_eog": true,  "add_ecg": true }
+        {"id": "noise_eog", "add_noise": true,  "iir_filter": [0.2, -0.2, 0.04],    "noise_scale": 1.0, "add_eog": true,  "add_ecg": false}
     ],
     "seeds": [101, 202, 303, 404, 505, 606, 707, 808, 909, 1010],
     "methods": {

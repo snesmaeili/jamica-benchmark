@@ -56,22 +56,6 @@
             "noise_scale": 1.0,
             "add_eog": true,
             "add_ecg": false
-        },
-        {
-            "id": "noise_ecg",
-            "add_noise": true,
-            "iir_filter": [0.2, -0.2, 0.04],
-            "noise_scale": 1.0,
-            "add_eog": false,
-            "add_ecg": true
-        },
-        {
-            "id": "full",
-            "add_noise": true,
-            "iir_filter": [0.2, -0.2, 0.04],
-            "noise_scale": 1.0,
-            "add_eog": true,
-            "add_ecg": true
         }
     ],
     "seeds": [101, 202, 303, 404, 505, 606, 707, 808, 909, 1010],
@@ -84,7 +68,9 @@
         "fastica": {"family": "comparator", "method": "fastica", "max_iter": 5000, "tol": 1.0e-6, "fun": "logcosh"}
     },
     "_notes": {
-        "task_index_map": "Slurm array index 1..50 maps as: condition_idx = (idx-1)//10, seed_idx = (idx-1)%10. Condition order matches the 'conditions' list above.",
-        "honesty": "MNE provides no built-in EMG/muscle simulator. This benchmark covers noise + EOG + ECG only; the paper makes that limit explicit."
+        "status": "Supplementary v1 (legacy) config kept for back-comparison; primary paper synthetic suite is benchmark_v2.json.",
+        "v1_conditions": "Restricted to the 3 genuinely distinct v1 conditions (clean, noise, noise_eog); v1 noise_ecg and full were removed because mne.simulation.add_ecg raises on EEG-only Raw (no ECG was ever added in v1).",
+        "task_index_map": "Slurm array index 1..30 maps as: condition_idx = (idx-1)//10, seed_idx = (idx-1)%10. Condition order matches the 'conditions' list above.",
+        "honesty": "v1 1-40 Hz FIR filtering at ~600.6 Hz attenuates white-Laplacian excess kurtosis from +3.0 to ~+0.32; MNE provides no built-in EMG/muscle simulator."
     }
 }
