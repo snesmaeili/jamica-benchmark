@@ -189,7 +189,7 @@ def test_thread_observer_degrades_cleanly_without_proc(tmp_path):
 
 def test_run_fortran_passes_amica_threads_to_param_and_env(monkeypatch, tmp_path):
     rf = _load_module("_test_run_fortran_threads", "run_fortran.py")
-    X = np.random.default_rng(0).standard_normal((3, 100))
+    X = np.random.default_rng(0).standard_normal((3, 50000))
     npz = tmp_path / "in.npz"
     np.savez(npz, X=X)
     out = tmp_path / "out.json"
@@ -211,12 +211,15 @@ def test_run_fortran_passes_amica_threads_to_param_and_env(monkeypatch, tmp_path
 
     def spy_run(cmd, **kw):
         if any("amica.param" in str(a) for a in cmd):
+            captured["cmd"] = list(cmd)
             captured["env"] = dict(kw.get("env") or {})
         return _FakeCP()
 
     monkeypatch.setenv("AMICA_THREADS", "8")
+    monkeypatch.setenv("FLEXIBLAS", "aocl")
     monkeypatch.setenv("AMICA17_BIN", str(fake_bin))
     monkeypatch.delenv("AMICA17_SHA_EXPECTED", raising=False)
+    monkeypatch.delenv("AMICA_FORTRAN_BLOCK", raising=False)
     monkeypatch.setattr(rf.fio, "write_param", spy_write_param)
     monkeypatch.setattr(rf.subprocess, "run", spy_run)
     monkeypatch.setattr(rf.fio, "read_fortran_results", lambda *a, **k: {"W": np.eye(3), "LL_clean": [-1.0, -0.5]})
@@ -228,12 +231,83 @@ def test_run_fortran_passes_amica_threads_to_param_and_env(monkeypatch, tmp_path
     rf.main()
     doc = json.loads(out.read_text())
     assert captured["param_kw"]["max_threads"] == 8
+    assert captured["param_kw"]["block_size"] == rf.DEFAULT_FORTRAN_BLOCK_SIZE
+    assert "--bind-to" in captured["cmd"] and "none" in captured["cmd"]
     assert captured["env"]["OMP_NUM_THREADS"] == "8"
     assert captured["env"]["AMICA_THREADS"] == "8"
+    # Fortran calls DGEMM inside !$OMP PARALLEL -> BLAS threads must be pinned to 1.
+    for blas_var in (
+        "FLEXIBLAS_NUM_THREADS",
+        "OPENBLAS_NUM_THREADS",
+        "MKL_NUM_THREADS",
+        "BLIS_NUM_THREADS",
+        "VECLIB_MAXIMUM_THREADS",
+    ):
+        assert captured["env"][blas_var] == "1", f"{blas_var} should be '1' for Fortran"
     assert doc["threads_requested"] == 8
     assert doc["effective_config"]["max_threads"] == 8
+    assert doc["block_size"] == rf.DEFAULT_FORTRAN_BLOCK_SIZE
+    assert doc["num_blocks"] == 50000 // (8 * rf.DEFAULT_FORTRAN_BLOCK_SIZE)
+    assert doc["N1"] == 2 * rf.DEFAULT_FORTRAN_BLOCK_SIZE * 8
+    assert doc["flexiblas_backend"] == "aocl"
     assert "threads_observed" in doc
     assert "threads_active_est" in doc
+
+
+@pytest.mark.parametrize("n_threads", [1, 2, 4, 8, 16, 32])
+def test_run_fortran_block_params_valid_across_thread_sweep(monkeypatch, tmp_path, n_threads):
+    """For n_samples=785_328 (ds004505 sub-01), all T in {1,2,4,8,16,32} must satisfy
+    num_blocks >= 1 with fixed per-thread block_size, N1 == 2 * block_size * T,
+    and record all three fields in the result JSON."""
+    rf = _load_module(f"_test_run_fortran_sweep_{n_threads}", "run_fortran.py")
+    n_samples = 785_328
+
+    monkeypatch.setenv("AMICA_THREADS", str(n_threads))
+    monkeypatch.delenv("AMICA_FORTRAN_BLOCK", raising=False)
+    bs, nb, n1 = rf._resolve_block_params(n_samples, n_threads, {})
+    assert bs == rf.DEFAULT_FORTRAN_BLOCK_SIZE
+    assert nb == n_samples // (n_threads * bs)
+    assert nb >= 1
+    assert n1 == 2 * bs * n_threads
+
+    # End-to-end JSON recording check via mocked load_data/write_fdt/subprocess.
+    out = tmp_path / f"out_t{n_threads}.json"
+    fake_bin = tmp_path / "amica17"
+    fake_bin.write_bytes(b"fake-amica17")
+
+    class _FakeShape:
+        shape = (3, n_samples)
+
+    class _FakeCP:
+        returncode = 0
+        stdout = ""
+        stderr = "Maximum resident set size (kbytes): 4096\n"
+
+    monkeypatch.setenv("AMICA17_BIN", str(fake_bin))
+    monkeypatch.delenv("AMICA17_SHA_EXPECTED", raising=False)
+    monkeypatch.setattr(rf, "load_data", lambda _p: _FakeShape())
+    monkeypatch.setattr(rf.fio, "write_fdt", lambda _x, p: Path(p).write_bytes(b""))
+    monkeypatch.setattr(rf.subprocess, "run", lambda *a, **k: _FakeCP())
+    monkeypatch.setattr(rf.fio, "read_fortran_results", lambda *a, **k: {"W": np.eye(3), "LL_clean": [-1.0, -0.5]})
+    monkeypatch.setattr(
+        sys, "argv",
+        ["run_fortran.py", "--input", "unused.npz", "--output", str(out), "--config", json.dumps({"max_iter": 2, "n_mix": 3})],
+    )
+    rf.main()
+    doc = json.loads(out.read_text())
+    assert doc["block_size"] == bs
+    assert doc["num_blocks"] == nb and doc["num_blocks"] >= 1
+    assert doc["N1"] == 2 * bs * n_threads
+    assert doc["effective_config"]["block_size"] == bs
+    assert doc["effective_config"]["num_blocks"] == nb
+    assert doc["effective_config"]["N1"] == 2 * bs * n_threads
+
+
+def test_run_fortran_rejects_zero_num_blocks(monkeypatch):
+    rf = _load_module("_test_run_fortran_zero_nb", "run_fortran.py")
+    monkeypatch.setenv("AMICA_FORTRAN_BLOCK", "100000")
+    with pytest.raises(ValueError, match="num_blocks"):
+        rf._resolve_block_params(785_328, 8, {})
 
 
 def test_run_neuromechanist_records_threads(monkeypatch, tmp_path):
