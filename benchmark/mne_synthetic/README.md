@@ -10,7 +10,8 @@ cardiac QRS artifacts.
 **Honest scope.** All simulations use the single-subject MNE `sample` head
 model (`sample_audvis-meg-eeg-oct-6-fwd.fif`). MNE provides no built-in EMG /
 muscle artifact simulator, so this benchmark covers calibrated coloured sensor
-noise + EOG blinks + spherical-forward EEG-projected cardiac QRS artifacts only.
+noise + EOG blinks + extracranial far-field linear EEG cardiac QRS+T artifacts
+(`ecg_method="far_field_linear"`) only.
 
 ## Layout
 
@@ -45,8 +46,9 @@ benchmark/mne_synthetic/
     marginal), enforcing `<= 1` near-Gaussian source (`|excess kurtosis| < 0.2`).
   - **5 genuinely distinct conditions:** `clean`, `noise` (unit-leading AR
     `[1.0, -0.5, 0.1]` calibrated to `10 dB` sensor SNR via `noise_scale=1.0`),
-    `noise_eog` (MNE EOG blink dipoles), `noise_ecg` (4-shell spherical EEG
-    forward projection of a QRS+T cardiac dipole), and `full` (noise + EOG + ECG).
+    `noise_eog` (MNE EOG blink dipoles), `noise_ecg` (extracranial far-field
+    linear EEG projection of a QRS+T cardiac waveform, `ecg_method="far_field_linear"`),
+    and `full` (noise + EOG + ECG).
     Artifact-injection failures raise loudly (never swallowed).
   - **No cortical truncation:** `pca_n_components = 32` on `clean`/`noise` and
     `36` (`>= 32 + 3` artifact sources) on `noise_eog`/`noise_ecg`/`full`.

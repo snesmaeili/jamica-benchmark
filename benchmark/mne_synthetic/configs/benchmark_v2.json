@@ -1,6 +1,6 @@
 {
     "schema_version": "v2",
-    "_purpose": "Primary v2 heterogeneous non-Gaussian synthetic EEG benchmark (Review 2). Uses band-pass Gaussian carriers followed by exact Gaussian-copula inverse-CDF marginal matching so post-filter cortical sources retain genuine super-Gaussian, heavy-tailed, sub-Gaussian, skewed, sinusoidal, and sub-Gaussian AR(1) statistics with at most 1 near-Gaussian source; varies cortical dipole layout across 20 seeds; calibrates coloured sensor noise to explicit target SNR using noise_scale; adds a real EEG-projected cardiac QRS dipole via 4-shell spherical forward model; and allocates pca_n_components >= n_true + n_artifacts on artifact conditions.",
+    "_purpose": "Primary v2 heterogeneous non-Gaussian synthetic EEG benchmark (Review 2). Uses band-pass Gaussian carriers followed by exact Gaussian-copula inverse-CDF marginal matching so post-filter cortical sources retain genuine super-Gaussian, heavy-tailed, sub-Gaussian, skewed, sinusoidal, and sub-Gaussian AR(1) statistics with at most 1 near-Gaussian source; varies cortical dipole layout across 20 seeds; calibrates coloured sensor noise to explicit target SNR using noise_scale; adds an extracranial far-field linear EEG cardiac QRS+T artifact (ecg_method='far_field_linear'); and allocates pca_n_components >= n_true + n_artifacts on artifact conditions.",
     "dataset": {
         "source": "mne.datasets.sample",
         "subject": "sample",
@@ -115,6 +115,6 @@
     "_notes": {
         "task_index_map": "Slurm array index 1..100 maps as: condition_idx = (idx-1)//20, seed_idx = (idx-1)%20. Condition order matches the 'conditions' list above.",
         "campaign_methods": "Paper campaign runs AMICA on jax_gpu plus CPU comparators (picard, infomax, fastica); jax_cpu and numpy_cpu entries remain defined for local smoke testing only.",
-        "scope": "Single-subject MNE sample head model with per-seed cortical dipole placement (label_random_state='seed'). Covers calibrated coloured sensor noise, MNE EOG blinks, and spherical-forward EEG-projected cardiac QRS artifact; no EMG/muscle artifact simulator."
+        "scope": "Single-subject MNE sample head model with per-seed cortical dipole placement (label_random_state='seed'). Covers calibrated coloured sensor noise, MNE EOG blinks, and extracranial far-field linear EEG cardiac QRS+T artifact (ecg_method='far_field_linear'); no EMG/muscle artifact simulator."
     }
 }

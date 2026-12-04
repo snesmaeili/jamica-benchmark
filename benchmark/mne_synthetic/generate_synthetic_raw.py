@@ -530,21 +530,51 @@ def _synthesize_cardiac_qrs_waveform(
     return wave / peak, len(beat_times)
 
 
+# Far-field cardiac electrical axis in MNE head coordinates (FIFFV_COORD_HEAD:
+# +x Right, +y Anterior, +z Superior). Corresponds to the textbook normal
+# frontal-plane Einthoven mean QRS vector (~+60 deg: leftward [-x] and inferior
+# [-z], arctan2(0.85, 0.50) = 59.5 deg) with mild anterior tilt (+y, ~8.6 deg),
+# normalized to unit length: [-0.50125471, +0.15037641, -0.85213301].
+# Biophysical basis: the heart is an extracranial thoracic dipole at distance
+# R ~ 30-40 cm >> r_head ~ 9 cm, so the volume-conducted cardiac field across
+# the scalp is quasi-uniform and produces a smooth linear potential gradient
+# across 3D EEG electrode coordinates (Malmivuo & Plonsey 1995, Bioelectromagnetism,
+# Ch. 15; Dirlich et al. 1997, Electroencephalogr. Clin. Neurophysiol. 102(4):307-315;
+# Pion-Tonachini et al. 2019, NeuroImage 198:181-197, ICLabel "Heart" class).
+_CARDIAC_AXIS_RAW = np.array([-0.50, 0.15, -0.85], dtype=np.float64)
+CARDIAC_FAR_FIELD_AXIS_RAS = _CARDIAC_AXIS_RAW / float(np.linalg.norm(_CARDIAC_AXIS_RAW))
+
+
 def add_eeg_ecg_artifact(
     raw,
     *,
     random_state: int = 0,
     peak_uV: float = 25.0,
     heart_rate_bpm: float = 65.0,
+    cardiac_axis: np.ndarray | list[float] | tuple[float, float, float] | None = None,
 ) -> dict:
-    """Project a physiological cardiac QRS dipole onto EEG sensors via a 4-shell sphere model.
+    """Add an extracranial far-field cardiac QRS+T artifact to EEG sensors.
 
     MNE's built-in ``mne.simulation.add_ecg`` only simulates MEG channels and
-    unconditionally raises ``RuntimeError`` on EEG-only ``Raw``. This helper
-    constructs an oblique inferior dipole inside a spherical head model fitted
-    to the EEG montage, projects a jittered QRS+T waveform through
-    ``mne.make_forward_dipole``, and adds the calibrated cardiac artifact to
-    EEG channels in place. Raises loudly if EEG sensor locations are missing
+    unconditionally raises ``RuntimeError`` on EEG-only ``Raw``. Because the
+    heart sits in the thorax (~30-40 cm inferior to the scalp, far outside the
+    cranial volume conductor), its volume-conducted field across the head is
+    quasi-uniform rather than an intracranial dipole: the scalp potential is
+    linear in 3D EEG electrode coordinates along the mean cardiac electrical
+    axis ``u_cardiac`` (Malmivuo & Plonsey 1995, Ch. 15; Dirlich et al. 1997,
+    *Electroencephalogr. Clin. Neurophysiol.* 102(4):307-315; Pion-Tonachini
+    et al. 2019, *NeuroImage* 198:181-197).
+
+    In MNE head/RAS coordinates (``+x`` Right, ``+y`` Anterior, ``+z`` Superior),
+    the default unit axis is ``CARDIAC_FAR_FIELD_AXIS_RAS``
+    (``[-0.50, +0.15, -0.85] / norm = [-0.501255, +0.150376, -0.852133]``),
+    matching Einthoven's ~+60 deg frontal-plane mean QRS axis (leftward and
+    inferior, with mild anterior tilt). The linear scalp potential
+    ``locs @ u_cardiac`` is average-referenced across EEG electrodes, normalised
+    to unit peak, multiplied by a jittered physiological QRS+T waveform, and
+    calibrated to ``peak_uV`` across average-referenced EEG channels.
+
+    Raises loudly if EEG channels or valid 3D electrode coordinates are missing
     or degenerate.
     """
     import mne
@@ -556,61 +586,40 @@ def add_eeg_ecg_artifact(
     locs = np.array([raw.info["chs"][p]["loc"][:3] for p in eeg_picks], dtype=np.float64)
     if not np.all(np.isfinite(locs)) or np.allclose(locs, 0.0):
         raise ValueError(
-            "EEG channels lack valid 3D sensor coordinates; cannot build spherical "
-            "forward model for EEG-projected ECG artifact."
+            "EEG channels lack valid 3D sensor coordinates; cannot construct "
+            "far-field linear EEG cardiac topography."
         )
     if float(np.linalg.norm(locs - locs.mean(axis=0, keepdims=True))) < 1e-3:
-        raise ValueError("Degenerate EEG sensor positions; cannot project ECG dipole.")
+        raise ValueError("Degenerate EEG sensor positions; cannot project far-field ECG topography.")
 
-    eeg_info = mne.pick_info(raw.info, eeg_picks, copy=True)
-    # Fit 4-shell spherical head model directly to EEG electrode coordinates
-    # (works with or without head-shape digitization).
-    r0_est = locs.mean(axis=0)
-    r0_est[2] = min(float(r0_est[2]), float(np.median(locs[:, 2])) - 0.02)
-    radii = np.linalg.norm(locs - r0_est, axis=1)
-    head_rad = float(np.median(radii))
-    if not np.isfinite(head_rad) or head_rad <= 0.02:
-        raise ValueError(f"Invalid EEG head radius estimated from montage: {head_rad}")
+    if cardiac_axis is None:
+        u_cardiac = CARDIAC_FAR_FIELD_AXIS_RAS.copy()
+    else:
+        u_arr = np.asarray(cardiac_axis, dtype=np.float64).reshape(-1)
+        if u_arr.shape != (3,) or not np.all(np.isfinite(u_arr)):
+            raise ValueError(f"cardiac_axis must be a finite 3-vector; got {cardiac_axis!r}")
+        u_norm = float(np.linalg.norm(u_arr))
+        if u_norm <= 0.0:
+            raise ValueError("cardiac_axis must have nonzero norm")
+        u_cardiac = u_arr / u_norm
 
-    # Standard 4-shell relative radii (brain, CSF, skull, scalp) scaled to montage radius
-    sphere = mne.make_sphere_model(
-        r0=r0_est,
-        head_radius=head_rad,
-        info=eeg_info,
-        verbose=False,
-    )
-    r_inner = float(sphere["layers"][0]["rad"]) if sphere.get("layers") else 0.85 * head_rad
-    # Place cardiac equivalent dipole inferiorly inside the inner sphere with
-    # oblique anatomical cardiac axis (inferior-left-anterior).
-    dip_pos = np.array(
-        [[r0_est[0], r0_est[1], r0_est[2] - 0.82 * r_inner]], dtype=np.float64
-    )
-    dip_ori = np.array([[-0.35, -0.25, 0.90]], dtype=np.float64)
-    dip_ori /= np.linalg.norm(dip_ori)
-    dipole = mne.Dipole(
-        times=np.array([0.0]),
-        pos=dip_pos,
-        amplitude=np.array([1.0]),
-        ori=dip_ori,
-        gof=np.array([100.0]),
-    )
-    fwd_ecg, _ = mne.make_forward_dipole(dipole, sphere, eeg_info, trans=None, verbose=False)
-    lead_ecg = np.asarray(fwd_ecg["sol"]["data"][:, 0], dtype=np.float64)
-    lead_avg_ref = lead_ecg - lead_ecg.mean()
-    if not np.all(np.isfinite(lead_avg_ref)) or float(np.max(np.abs(lead_avg_ref))) <= 0.0:
-        raise RuntimeError("Spherical forward dipole produced zero or non-finite EEG ECG topography")
+    # Far-field scalp potential linear in 3D electrode coordinates, average-referenced.
+    phi_raw = locs @ u_cardiac
+    phi_avg_ref = phi_raw - float(phi_raw.mean())
+    phi_peak = float(np.max(np.abs(phi_avg_ref)))
+    if not np.all(np.isfinite(phi_avg_ref)) or phi_peak <= 0.0:
+        raise RuntimeError(
+            "Far-field linear cardiac projection produced zero or non-finite EEG topography"
+        )
+    lead_ecg = phi_avg_ref / phi_peak  # strictly zero-mean, unit max |value|
 
     rng = np.random.default_rng(int(random_state))
     s_ecg, n_beats = _synthesize_cardiac_qrs_waveform(
         raw.n_times, float(raw.info["sfreq"]), rng, heart_rate_bpm=float(heart_rate_bpm)
     )
-    ecg_sensor = lead_ecg[:, None] * s_ecg[None, :]
     # Calibrate average-referenced peak across channels to target peak_uV
-    ecg_avg_ref = ecg_sensor - ecg_sensor.mean(axis=0, keepdims=True)
-    current_peak = float(np.max(np.abs(ecg_avg_ref)))
     target_peak_V = float(peak_uV) * 1e-6
-    scale = target_peak_V / current_peak
-    ecg_sensor = ecg_sensor * scale
+    ecg_sensor = (lead_ecg[:, None] * s_ecg[None, :]) * target_peak_V
     ecg_rms_uV = float(_avg_ref_rms(ecg_sensor) * 1e6)
     if ecg_rms_uV <= 0.0 or not np.isfinite(ecg_rms_uV):
         raise RuntimeError("Calibrated EEG ECG artifact has zero or non-finite RMS")
@@ -618,13 +627,13 @@ def add_eeg_ecg_artifact(
     raw._data[eeg_picks] = raw._data[eeg_picks] + ecg_sensor
     return {
         "ecg_added": True,
-        "ecg_method": "sphere_dipole_eeg",
+        "ecg_method": "far_field_linear",
         "ecg_rms_uV": ecg_rms_uV,
         "ecg_peak_uV": float(peak_uV),
         "heart_rate_bpm": float(heart_rate_bpm),
         "n_beats": int(n_beats),
-        "ecg_dipole_pos_m": [float(v) for v in dip_pos[0]],
-        "ecg_dipole_ori": [float(v) for v in dip_ori[0]],
+        "ecg_cardiac_axis_ras": [float(v) for v in u_cardiac],
+        "ecg_topography_unit_peak": [float(v) for v in lead_ecg],
     }
 
 

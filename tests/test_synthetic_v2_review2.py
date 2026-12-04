@@ -77,6 +77,47 @@ def test_r2_01_eeg_ecg_artifact_changes_eeg_data_and_fails_loudly():
     assert "add_ecg failed:" not in src
 
 
+def test_r2_01_ecg_topography_is_far_field_linear_and_avg_referenced():
+    import generate_synthetic_raw as gsr
+
+    raw_base = _make_eeg_raw_with_montage(n_samples=3000, sfreq=250.0, seed=21)
+    raw_ecg = raw_base.copy()
+    info_ecg = gsr.add_eeg_ecg_artifact(raw_ecg, random_state=101, peak_uV=25.0)
+
+    assert info_ecg["ecg_method"] == "far_field_linear"
+    axis = np.asarray(info_ecg["ecg_cardiac_axis_ras"], dtype=np.float64)
+    assert axis.shape == (3,) and np.isclose(np.linalg.norm(axis), 1.0, atol=1e-12)
+    assert np.allclose(axis, gsr.CARDIAC_FAR_FIELD_AXIS_RAS, atol=1e-12)
+
+    # Extract spatial topography directly from injected EEG delta (rank-1 field)
+    delta = raw_ecg.get_data() - raw_base.get_data()
+    assert np.isclose(np.max(np.abs(delta)) * 1e6, 25.0, atol=1e-6)
+    # Average-referenced at every time point
+    assert float(np.max(np.abs(delta.mean(axis=0)))) < 1e-18
+
+    u, s, _ = np.linalg.svd(delta, full_matrices=False)
+    # Strictly rank-1 spatial topography
+    assert s[1] / s[0] < 1e-12
+    topo = u[:, 0]
+    assert abs(float(topo.mean())) < 1e-12
+
+    # Linear fit against 3D electrode coordinates [x, y, z, 1] must achieve R^2 > 0.9999
+    eeg_picks = mne.pick_types(raw_ecg.info, meg=False, eeg=True, exclude="bads")
+    locs = np.array([raw_ecg.info["chs"][p]["loc"][:3] for p in eeg_picks], dtype=np.float64)
+    X_design = np.column_stack([locs, np.ones(len(locs), dtype=np.float64)])
+    coef, *_ = np.linalg.lstsq(X_design, topo, rcond=None)
+    pred = X_design @ coef
+    ss_res = float(np.sum((topo - pred) ** 2))
+    ss_tot = float(np.sum((topo - topo.mean()) ** 2))
+    r2 = 1.0 - ss_res / ss_tot
+    assert r2 > 0.9999, f"Expected linear far-field ECG topography R^2 > 0.9999, got {r2:.8f}"
+
+    # Verify reported unit-peak topography also matches linear model and zero-mean
+    reported_topo = np.asarray(info_ecg["ecg_topography_unit_peak"], dtype=np.float64)
+    assert abs(float(reported_topo.mean())) < 1e-12
+    assert np.isclose(np.max(np.abs(reported_topo)), 1.0, atol=1e-12)
+
+
 def test_r2_01_d6_v1_configs_have_only_3_distinct_conditions():
     for name in (
         "benchmark_v1.json",
