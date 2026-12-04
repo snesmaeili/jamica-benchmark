@@ -406,6 +406,17 @@ def test_item9_comparator_labels_loaded_from_pins_toml(tmp_path):
     assert custom_labels["scott_huberty"]["display"] == "Scott–Huberty amica-python 8.8.8"
 
 
+def test_item8_metrics_docstring_no_false_bias_claim():
+    """Metrics docstring cleanup: remove false claim that bias is reported alongside point estimate."""
+    from amica_python.benchmark import metrics
+
+    normalized_doc = " ".join((metrics.__doc__ or "").split())
+    assert "Bias is reported alongside the point estimate" not in normalized_doc, (
+        "metrics.py docstring still falsely claims 'Bias is reported alongside the point estimate'"
+    )
+
+
+
 
 
 

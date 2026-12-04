@@ -5,8 +5,7 @@ Convert to kbits/sec via `bits_per_sample * sfreq / 1000`.
 
 Design choices, codified for the benchmark:
   * Histogram-based 1D differential entropy estimator (`entropy_histogram`)
-    with optional per-row z-scoring + clip. Bias is reported alongside the
-    point estimate so callers can sanity-check the n_samples / n_bins ratio.
+    with optional per-row z-scoring + clip.
   * Pairwise MI = sum of marginal entropies - joint entropy, computed from
     a 2D histogram. PMI matrix has 0 on diagonal by definition.
   * Complete MIR follows Frank 2022 eq. (5):
