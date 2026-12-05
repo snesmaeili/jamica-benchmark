@@ -7,17 +7,18 @@ claim is actually about.
 ## Setup
 
 ```bash
-# 1. An editable install of the package under test
-cd ../../../amica-python && python -m venv .venv-dev
-.venv-dev/Scripts/pip install -e ".[dev]"
+# 1. Environment for the package under test (`jamica`)
+python3.11 -m venv .venv
+.venv/bin/pip install -e ".[jax-cpu]" jamica
 
-# 2. A competitors environment (pAMICA needs Python >= 3.12)
-python3.12 -m venv C:/amica-venvs/comp
-C:/amica-venvs/comp/Scripts/pip install pyamica pamica jamica torch psutil scipy
+# 2. Competitors environment (`pyamica` + `scott-huberty/amica-python`, plus `pamica` on Python >= 3.12)
+python3.12 -m venv .venv_competitors
+.venv_competitors/bin/pip install pyamica pamica amica-python torch psutil scipy
 
 # 3. Point the scripts at both, if your layout differs from the defaults
-export AMICA_PYTHON_VENV=/path/to/amica-python/.venv-dev/bin/python
-export COMPETITORS_VENV=/path/to/comp/bin/python
+export AMICA_PYTHON_VENV=/path/to/.venv/bin/python
+export COMPETITORS_VENV=/path/to/.venv_competitors/bin/python
+export PAMICA_VENV=/path/to/.venv_competitors/bin/python
 export MNE_DATASETS_SAMPLE_PATH=/path/to/mne_data
 ```
 

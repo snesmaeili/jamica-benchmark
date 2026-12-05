@@ -1,11 +1,11 @@
 """Aggregate the comparator-benchmark pilot results into a tidy CSV + summary.
 
 Walks `results/comparison/ds004505_sub-XX/` directories that the orchestrator
-[implementation_perf.py] writes, builds:
+(`benchmark/comparator/implementation_perf.py`) writes, builds:
 
   results/comparison/comparator_pilot.csv          (tidy: one row per impl x subject x seed)
   results/comparison/comparator_pilot_summary.json (compact human-readable summary)
-  results/comparison/comparator_pilot_parity.csv   (per-subject Hungarian-matched |r|)
+  results/comparison/comparator_pilot_parity.csv   (per-subject, per-seed Hungarian-matched |r|)
 
 Usage:
   python benchmark/comparator/aggregate_pilot.py \
@@ -17,9 +17,17 @@ import argparse
 import csv
 import json
 import re
+import sys
+from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+from metrics import matched_mean_corr, matched_min_corr  # noqa: E402
 
 PER_IMPL_KEYS = (
     "implementation",
@@ -31,15 +39,22 @@ PER_IMPL_KEYS = (
     "peak_rss_gb",
     "baseline_rss_gb",
     "delta_rss_gb",
+    "gnu_time_max_rss_gb",
     "peak_vram_gb",
+    "peak_vram_reserved_gb",
     "nvml_peak_vram_gb",
+    "nvml_post_init_gb",
     "ll_final",
     "device",
     "dtype",
+    "block_size",
+    "threads_requested",
     "seed_used",
+    "input_sha256",
 )
 
 SUBJECT_RE = re.compile(r"sub-(\d+)")
+SEED_RE = re.compile(r"_seed(\d+)_result\.json$")
 
 
 def discover_subject_dirs(root: Path, subjects: list[int] | None) -> list[Path]:
@@ -57,13 +72,12 @@ def discover_subject_dirs(root: Path, subjects: list[int] | None) -> list[Path]:
             if subjects is None or sid in subjects:
                 out.append(child)
         elif subjects is None:
-            # non-subject-indexed run dir (e.g. mne_sample) — include when not filtering by subject
             out.append(child)
     return out
 
 
 def discover_impl_jsons(subject_dir: Path) -> list[Path]:
-    """All per-impl result JSONs (i.e. excludes the aggregated implementation_perf_*.json)."""
+    """All per-impl result JSONs (excludes aggregated implementation_perf_*.json)."""
     return sorted(
         p for p in subject_dir.glob("*_result.json")
         if not p.name.startswith("implementation_perf")
@@ -76,18 +90,18 @@ def load_impl_result(path: Path) -> dict:
     return data
 
 
+def _extract_seed(res: dict, path: Path) -> int | None:
+    """Resolve seed from result JSON (seed_used -> requested_seed -> filename, R1-19)."""
+    for key in ("seed_used", "requested_seed"):
+        if res.get(key) is not None:
+            return int(res[key])
+    m = SEED_RE.search(path.name)
+    return int(m.group(1)) if m else None
+
+
 def hungarian_match(a: np.ndarray, b: np.ndarray) -> float:
-    from scipy.optimize import linear_sum_assignment
-    if a.shape != b.shape:
-        return float("nan")
-    n = a.shape[0]
-    C = np.zeros((n, n))
-    for i in range(n):
-        for j in range(n):
-            v = np.corrcoef(a[i], b[j])[0, 1]
-            C[i, j] = 1.0 - (abs(v) if np.isfinite(v) else 0.0)
-    row_ind, col_ind = linear_sum_assignment(C)
-    return float(np.mean(1.0 - C[row_ind, col_ind]))
+    """Mean Hungarian-matched unsigned centered Pearson |r| (shared helper, R1-13)."""
+    return matched_mean_corr(a, b, metric="pearson")
 
 
 def main() -> None:
@@ -127,7 +141,6 @@ def main() -> None:
     if not subject_dirs:
         raise SystemExit(f"No subject directories found under {root}")
 
-    # 1) Tidy CSV of per-impl numbers
     tidy_rows: list[dict] = []
     parity_rows: list[dict] = []
     summary: dict = {"subjects": {}}
@@ -138,60 +151,74 @@ def main() -> None:
             subject_tag = f"sub-{sid:02d}"
         else:
             sid = 0
-            subject_tag = sd.name  # non-subject-indexed run (e.g. mne_sample)
+            subject_tag = sd.name
 
-        impl_results: dict[str, dict] = {}
+        # R1-23: key by (impl, seed) so multi-seed runs never overwrite earlier seeds.
+        by_seed: dict[int | None, dict[str, dict]] = defaultdict(dict)
+        seen_impls: set[str] = set()
+        n_samples_any = None
+        n_components_any = None
+
         for jp in discover_impl_jsons(sd):
             res = load_impl_result(jp)
             impl = res.get("implementation", jp.stem)
             if include_impls is not None and impl not in include_impls:
                 print(f"  skip {subject_tag}/{impl} (not in --impls allowlist)")
                 continue
-            impl_results[impl] = res
+            seed = _extract_seed(res, jp)
+            by_seed[seed][impl] = res
+            seen_impls.add(impl)
+            if n_samples_any is None and "n_samples" in res:
+                n_samples_any = res.get("n_samples")
+            if n_components_any is None and "n_components" in res:
+                n_components_any = res.get("n_components")
+
             row = {"subject": subject_tag, "subject_id": sid}
             for k in PER_IMPL_KEYS:
-                row[k] = res.get(k)
+                if k == "seed_used":
+                    row[k] = seed
+                else:
+                    row[k] = res.get(k)
             tidy_rows.append(row)
 
-        # 2) Parity: Hungarian-matched |r| between amica_python_jax (reference)
-        #    and each other impl on this subject.
-        ref = impl_results.get("amica_python_jax")
-        if ref is not None and ref.get("W") is not None:
+        # 2) Per-seed parity: Hungarian-matched centered Pearson |r| vs amica_python_jax.
+        for seed in sorted(by_seed.keys(), key=lambda x: (-1 if x is None else x)):
+            seed_map = by_seed[seed]
+            ref = seed_map.get("amica_python_jax")
+            if ref is None or ref.get("W") is None:
+                continue
             ref_W = np.asarray(ref["W"], dtype=float)
-            for impl, res in impl_results.items():
+            for impl, res in sorted(seed_map.items()):
                 if impl == "amica_python_jax":
                     continue
                 W = res.get("W")
                 if W is None:
                     continue
                 W_arr = np.asarray(W, dtype=float)
-                score = hungarian_match(ref_W, W_arr)
+                mean_r = matched_mean_corr(ref_W, W_arr, metric="pearson")
+                min_r = matched_min_corr(ref_W, W_arr, metric="pearson")
                 parity_rows.append(
                     {
                         "subject": subject_tag,
+                        "seed": seed,
                         "reference": "amica_python_jax",
                         "compared": impl,
-                        "matched_mean_abs_corr": score,
+                        "matched_mean_abs_corr": mean_r,
+                        "matched_min_abs_corr": min_r,
                     }
                 )
 
         summary["subjects"][subject_tag] = {
-            "n_implementations": len(impl_results),
-            "implementations": sorted(impl_results.keys()),
-            "n_samples": next(
-                (r.get("n_samples") for r in impl_results.values() if "n_samples" in r),
-                None,
-            ),
-            "n_components": next(
-                (r.get("n_components") for r in impl_results.values() if "n_components" in r),
-                None,
-            ),
+            "n_implementations": len(seen_impls),
+            "implementations": sorted(seen_impls),
+            "n_seeds": len(by_seed),
+            "n_samples": n_samples_any,
+            "n_components": n_components_any,
         }
 
     if not tidy_rows:
         raise SystemExit(f"No per-impl JSONs found under {root}")
 
-    # Write tidy CSV (comparator-native column names)
     tidy_out = root / f"{args.out_prefix}.csv"
     keys = ["subject", "subject_id"] + list(PER_IMPL_KEYS)
     with tidy_out.open("w", encoding="utf-8", newline="\n") as f:
@@ -200,9 +227,6 @@ def main() -> None:
         w.writerows(tidy_rows)
     print(f"wrote {tidy_out}  ({len(tidy_rows)} rows)")
 
-    # Also emit a bench_df-compatible CSV so the existing
-    # amica_python.benchmark.viz.paper_figures.plot_runtime_summary(...)
-    # can consume our comparator results directly.
     bench_rows = []
     for r in tidy_rows:
         bench_rows.append({
@@ -213,8 +237,12 @@ def main() -> None:
             "peak_memory_gb": r["peak_rss_gb"],
             "baseline_memory_gb": r.get("baseline_rss_gb"),
             "delta_memory_gb": r.get("delta_rss_gb"),
+            "gnu_time_max_rss_gb": r.get("gnu_time_max_rss_gb"),
             "peak_vram_gb": r.get("peak_vram_gb"),
+            "peak_vram_reserved_gb": r.get("peak_vram_reserved_gb"),
             "nvml_peak_vram_gb": r.get("nvml_peak_vram_gb"),
+            "nvml_post_init_gb": r.get("nvml_post_init_gb"),
+            "block_size": r.get("block_size"),
             "n_iter_actual": r["n_iter"],
             "max_iter": r["max_iter"],
             "n_components_actual": r["n_components"],
@@ -235,21 +263,22 @@ def main() -> None:
         w = csv.DictWriter(f, fieldnames=list(bench_rows[0].keys()))
         w.writeheader()
         w.writerows(bench_rows)
-    print(f"wrote {bench_out}  (bench_df-shape, consumed by paper_figures.plot_runtime_summary)")
+    print(f"wrote {bench_out}  (bench_df-shape)")
 
-    # Write parity CSV
     if parity_rows:
         parity_out = root / f"{args.out_prefix}_parity.csv"
         with parity_out.open("w", encoding="utf-8", newline="\n") as f:
             w = csv.DictWriter(
                 f,
-                fieldnames=["subject", "reference", "compared", "matched_mean_abs_corr"],
+                fieldnames=[
+                    "subject", "seed", "reference", "compared",
+                    "matched_mean_abs_corr", "matched_min_abs_corr",
+                ],
             )
             w.writeheader()
             w.writerows(parity_rows)
         print(f"wrote {parity_out}  ({len(parity_rows)} pairs)")
 
-    # Write summary JSON
     summary_out = root / f"{args.out_prefix}_summary.json"
     summary["totals"] = {
         "n_subjects": len(summary["subjects"]),

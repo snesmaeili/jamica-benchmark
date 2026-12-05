@@ -131,7 +131,7 @@ def _chunk_axis(ax, show_fb=True):
         ax.axvline((X[1048576] + XFB) / 2, color="#c9ccd6", lw=0.8, ls=":", zorder=0)
 
 
-def _series(ax, impls, ds, band_lo=None, band_hi=None, logy=False, fb_ds=None):
+def _series(ax, impls, ds, band_lo=None, band_hi=None, logy=False):
     """Plot value-vs-chunk lines for `impls` from dataset `ds`, with optional band + full-batch marker."""
     for im in impls:
         pts = CH.get(ds, {}).get(im, {})
