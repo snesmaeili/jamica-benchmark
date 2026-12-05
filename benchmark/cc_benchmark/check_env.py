@@ -41,6 +41,7 @@ STACK = (
     "scipy",
     "mne",
     "mne-bids",
+    "nibabel",
     "python-picard",
     "scikit-learn",
     "mne-icalabel",
@@ -92,7 +93,12 @@ def _direct_url(dist) -> dict:
 
 
 def installed_by_url() -> dict:
-    """Map canonical source URL -> {name, version, commit} for every git install."""
+    """Map canonical source URL -> {name, version, commit} for every git install.
+
+    Preserves ``sys.path`` precedence (first matching distribution wins), matching
+    Python's import and ``importlib.metadata.distribution()`` resolution so a
+    layered ``.pth`` venv shadowing an older git install reports the active one.
+    """
     out: dict = {}
     for dist in im.distributions():
         info = _direct_url(dist)
@@ -100,11 +106,13 @@ def installed_by_url() -> dict:
         if not url:
             continue
         commit = (info.get("vcs_info") or {}).get("commit_id")
-        out[canon_url(url)] = {
-            "name": dist.metadata["Name"],
-            "version": dist.version,
-            "commit": commit,
-        }
+        key = canon_url(url)
+        if key not in out:
+            out[key] = {
+                "name": dist.metadata["Name"],
+                "version": dist.version,
+                "commit": commit,
+            }
     return out
 
 

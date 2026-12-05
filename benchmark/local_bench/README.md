@@ -70,11 +70,13 @@ arguments to put local CPU, cluster CPU and cluster GPU side by side.
 
 ## Profiling the package itself
 
-These live in the package, not here, because they profile it rather than
-compare it:
+These profiling scripts live in the `jamica` repository under `benchmarks/`
+(`jamica` PR #56 moved them out of the installed package), rather than here,
+because they profile `jamica` itself rather than comparing implementations.
+Run them from a `jamica` repository checkout:
 
 ```bash
-python -m jamica.benchmark.profile_cpu        # where an iteration's time goes
-python -m jamica.benchmark.profile_memory     # where a fit's peak memory goes
-python -m jamica.benchmark.compare_precision  # what float32 costs and buys
+python benchmarks/profile_cpu.py        # where an iteration's time goes
+python benchmarks/profile_memory.py     # where a fit's peak memory goes
+python benchmarks/compare_precision.py  # what float32 costs and buys
 ```
