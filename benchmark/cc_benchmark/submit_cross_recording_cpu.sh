@@ -102,6 +102,7 @@ inc_fort = int(inc_fort_s) == 1
 impls = [
     "amica_python_jax",
     "amica_python_jax_chunked",
+    "amica_python_jax_mixed",
     "amica_python_numpy",
     "pamica_torch",
     "scott_huberty_torch",
@@ -122,7 +123,7 @@ for r_idx, (ds, subj, ncomp, npz) in enumerate(recs):
     for impl_idx, keep in enumerate(impls):
         # Note R1-03: amica_python_jax is kept as its own task (never omitted from the cohort).
         skip = ["scott_huberty_torch_daarem"] + [
-            x for x in impls if x != keep and x != "fortran_amica17"
+            x for x in impls if x != keep and x not in ("fortran_amica17", "amica_python_jax_mixed")
         ]
         cmd = [
             py_exe, script,
@@ -136,6 +137,8 @@ for r_idx, (ds, subj, ncomp, npz) in enumerate(recs):
         ]
         if keep == "fortran_amica17":
             cmd.append("--include-fortran")
+        if keep == "amica_python_jax_mixed":
+            cmd.append("--include-mixed")
         tasks.append({
             "task_id": f"{ds}_{keep}",
             "impl": keep,
@@ -157,5 +160,9 @@ python "$SLURM_SUBMIT_DIR/packed_node_runner.py" \
     --log-dir "${OUT_BASE}/slot_logs_cpu" \
     --tmp-root "$TMP_WORK" \
     --fill-idle-slots
+
+python "$SLURM_SUBMIT_DIR/../comparator/audit_mixed_vs_f64.py" \
+    --mode comparator \
+    --root "$OUT_BASE"
 
 echo "=== DONE packed cross-recording CPU agreement. Results under $OUT_BASE/ ==="

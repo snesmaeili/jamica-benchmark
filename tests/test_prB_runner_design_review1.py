@@ -1573,10 +1573,17 @@ def test_reviewA_item8_run_one_subject_nvml_50ms_hook(monkeypatch):
 
     def _fake_run_benchmark(*args, **kwargs):
         mem = fake_runner._measure_peak_memory("jax", kwargs.get("device", "gpu"), lambda: "ok")
-        return {"device": kwargs.get("device", "gpu"), "peak_mem_gb": mem["peak_mem_gb"]}
+        return {
+            "device": kwargs.get("device", "gpu"),
+            "peak_mem_gb": mem["peak_mem_gb"],
+            "runtime_s": 12.5,
+            "n_iter": 3000,
+            "max_iter": 3000,
+        }
 
     fake_runner.run_benchmark = _fake_run_benchmark
 
+    real_common = _load_mod("_prb_common_item8", RUNNERS / "_common.py")
     fake_common = types.ModuleType("_common")
     captured_interval = {}
     fake_common.nvml_used_gb = lambda enabled: 0.50 if enabled else None
@@ -1584,6 +1591,8 @@ def test_reviewA_item8_run_one_subject_nvml_50ms_hook(monkeypatch):
         captured_interval.update({"interval_s": interval_s}) or ("handle" if enabled else None)
     )
     fake_common.stop_nvml_sampler = lambda handle: 3.75 if handle is not None else None
+    fake_common.JamicaFitProbe = real_common.JamicaFitProbe
+    fake_common.classify_jamica_stop_reason = real_common.classify_jamica_stop_reason
 
     monkeypatch.setattr(ros, "_runner", fake_runner)
     monkeypatch.setitem(sys.modules, "_common", fake_common)
@@ -1594,6 +1603,240 @@ def test_reviewA_item8_run_one_subject_nvml_50ms_hook(monkeypatch):
     assert res["nvml_peak_vram_gb"] == pytest.approx(3.75)
     assert res["nvml_post_init_gb"] == pytest.approx(0.50)
     assert res["nvml_interval_s"] == pytest.approx(0.05)
+    assert res["stop_reason"] == "max_iter"
+    assert res["stop_iter"] == 3000
+    assert res["fit_time_s"] == pytest.approx(12.5)
+    assert "estep_path" in res and "triton_estep_used" in res
+
+
+# ---------------------------------------------------------------------------
+# Mixed-precision (dtype="mixed") campaign addition (Items 1-9)
+# ---------------------------------------------------------------------------
+
+
+def test_mixed_precision_reaches_run_amica_python_and_distinct_filenames(monkeypatch, tmp_path):
+    """Item 8: dtype='mixed' reaches AmicaConfig in run_amica_python.py AND produces distinct filenames."""
+    rap = _load_mod("_prb_rap_mixed", RUNNERS / "run_amica_python.py")
+    csc = _load_mod("_prb_csc_mixed", SWEEP / "chunk_sweep_cell.py", extra_sys_paths=(REPO, COMPARATOR))
+
+    X = np.random.default_rng(1).standard_normal((4, 160))
+    npz = tmp_path / "in.npz"
+    np.savez(npz, X=X)
+
+    captured_cfgs: list[dict] = []
+    fake_jax = types.ModuleType("jax")
+    fake_jax.config = types.SimpleNamespace(jax_enable_x64=True, jax_default_matmul_precision="highest")
+    fake_jax.devices = lambda: [types.SimpleNamespace(platform="cpu")]
+    fake_jax.block_until_ready = lambda x: x
+
+    fake_jamica = types.ModuleType("jamica")
+
+    class _FakeCfg:
+        def __init__(self, **kw):
+            captured_cfgs.append(dict(kw))
+            self.__dict__.update(kw)
+
+    class _FakeAmica:
+        def __init__(self, config, random_state=0):
+            self.config = config
+            self.random_state = random_state
+
+        def fit(self, arr):
+            return types.SimpleNamespace(
+                unmixing_matrix_white_=np.eye(4),
+                log_likelihood=np.array([-1.2, -1.0]),
+                n_iter=2,
+                converged=False,
+            )
+
+    fake_jamica.AmicaConfig = _FakeCfg
+    fake_jamica.Amica = _FakeAmica
+    monkeypatch.setitem(sys.modules, "jax", fake_jax)
+    monkeypatch.setitem(sys.modules, "jamica", fake_jamica)
+    monkeypatch.setenv("JAMICA_NO_JAX", "0")
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setenv("AMICA_DISABLE_EARLYSTOP", "1")
+    monkeypatch.setattr(rap, "configure_and_verify_backend", lambda req_b, req_d: ("cpu", "CpuDevice(0)"))
+    monkeypatch.setattr(rap, "collect_jamica_provenance", lambda **kw: {
+        "jamica_version": "0.3.0",
+        "jamica_commit": "ac8bbc3",
+        "requested_chunk_size": kw.get("requested_chunk_size"),
+        "effective_chunk_size": 160,
+    })
+
+    # 1) Direct cfg={"dtype": "mixed"} reaches AmicaConfig(dtype="mixed")
+    out_mixed = tmp_path / "amica_python_jax_mixed_sub-01_seed0_result.json"
+    out_f64 = tmp_path / "amica_python_jax_chunked_sub-01_seed0_result.json"
+    monkeypatch.setenv("AMICA_CHUNK_SIZE", "auto")
+    monkeypatch.delenv("AMICA_DTYPE", raising=False)
+    monkeypatch.delenv("AMICA_IMPL_NAME", raising=False)
+    monkeypatch.setattr(
+        sys, "argv",
+        ["run_amica_python.py", "--input", str(npz), "--output", str(out_mixed),
+         "--config", json.dumps({"max_iter": 2, "n_mix": 3, "dtype": "mixed"})],
+    )
+    rap.main()
+    doc_m = json.loads(out_mixed.read_text(encoding="utf-8"))
+    assert captured_cfgs[-1]["dtype"] == "mixed"
+    assert doc_m["dtype"] == "mixed"
+    assert doc_m["implementation"] == "amica_python_jax_mixed_chunked"
+    assert doc_m["stop_reason"] == "max_iter" and doc_m["stop_iter"] == 2
+    assert "estep_path" in doc_m and "triton_estep_used" in doc_m
+
+    # 2) Float64 run has distinct implementation key and dtype
+    monkeypatch.setattr(
+        sys, "argv",
+        ["run_amica_python.py", "--input", str(npz), "--output", str(out_f64),
+         "--config", json.dumps({"max_iter": 2, "n_mix": 3, "dtype": "float64"})],
+    )
+    rap.main()
+    doc_f = json.loads(out_f64.read_text(encoding="utf-8"))
+    assert captured_cfgs[-1]["dtype"] == "float64"
+    assert doc_f["implementation"] == "amica_python_jax_chunked"
+    assert doc_m["implementation"] != doc_f["implementation"]
+
+    # 3) Sweep chunk_sweep_cell._resolve_impl_spec produces distinct filenames & AMICA_DTYPE=mixed
+    for ch in (65536, "full"):
+        k_f64, _, _, env_f64, _ = csc._resolve_impl_spec("jamica", device="gpu", chunk=ch, n_samples=785328, threads=64)
+        k_mix, _, _, env_mix, _ = csc._resolve_impl_spec("jamica_mixed", device="gpu", chunk=ch, n_samples=785328, threads=64)
+        assert k_mix != k_f64, f"mixed and float64 sweep keys must differ for chunk={ch}"
+        assert env_mix.get("AMICA_DTYPE") == "mixed"
+        assert env_f64.get("AMICA_DTYPE") is None
+
+    # 4) v3 real-EEG output_filename strictly differs between float64 and mixed
+    from amica_python.benchmark.runner import output_filename
+    fn_f64 = output_filename("ds004505", 1, "jax", "gpu", schema_version="v3", seed=42, n_iter=3000, n_components=64, chunk_size="auto", dtype="float64")
+    fn_mix = output_filename("ds004505", 1, "jax", "gpu", schema_version="v3", seed=42, n_iter=3000, n_components=64, chunk_size="auto", dtype="mixed")
+    assert fn_mix != fn_f64 and "_mixed_" in fn_mix and "_f64_" in fn_f64
+
+
+def test_mixed_precision_aggregate_chunk_sweep_keeps_jamica_and_jamica_mixed_separate(tmp_path):
+    agg = _load_mod("_prb_agg_mixed", SWEEP / "aggregate_chunk_sweep.py")
+
+    def _write_cell(cell: str, fname: str, dtype: str, fit_s: float):
+        d = tmp_path / "gpu" / cell
+        d.mkdir(parents=True, exist_ok=True)
+        (d / fname).write_text(json.dumps({
+            "fit_time_s": fit_s,
+            "ll_final": -1.2,
+            "n_iter": 3000,
+            "max_iter": 3000,
+            "n_samples": 785328,
+            "nvml_peak_vram_gb": 2.0,
+            "peak_vram_gb": 1.0,
+            "dtype": dtype,
+            "estep_path": "triton_pallas",
+            "provenance": {"gpu_slice": "H100 80GB"},
+        }), encoding="utf-8")
+
+    _write_cell("c65536_i3000_r1", "amica_python_jax_chunked_sub-01_seed0_result.json", "float64", 40.0)
+    _write_cell("c65536_i3000_r1", "amica_python_jax_mixed_chunked_sub-01_seed0_result.json", "mixed", 22.0)
+    _write_cell("cfull_i3000_r1", "amica_python_jax_sub-01_seed0_result.json", "float64", 42.0)
+    _write_cell("cfull_i3000_r1", "amica_python_jax_mixed_sub-01_seed0_result.json", "mixed", 24.0)
+
+    rows = agg.load_cells(tmp_path)
+    agg.verify_provenance_homogeneity(rows)
+    impls_seen = {r["impl"] for r in rows}
+    assert impls_seen == {"jamica", "jamica_mixed", "jamica_fullbatch", "jamica_mixed_fullbatch"}
+    summ = agg.summarize(rows)
+    assert len(summ) == 4
+
+
+def test_mixed_precision_audit_mixed_vs_f64_realeeg_and_comparator(tmp_path):
+    amf = _load_mod("_prb_amf", COMPARATOR / "audit_mixed_vs_f64.py", extra_sys_paths=(REPO, COMPARATOR))
+    rng = np.random.default_rng(11)
+    W_ref, _ = np.linalg.qr(rng.standard_normal((8, 8)))
+    perm = [3, 0, 7, 1, 5, 2, 6, 4]
+    scales = np.array([2.0, -0.5, 1.5, -3.0, 0.8, -1.2, 2.5, -0.7])[:, None]
+    W_exact = W_ref[perm] * scales
+    assert amf.amari_distance(W_ref, W_exact) == pytest.approx(0.0, abs=1e-12)
+
+    W_mix = W_exact + 1e-3 * rng.standard_normal((8, 8))
+    assert 0.0 < amf.amari_distance(W_ref, W_mix) < 0.05
+
+    # 1) Comparator mode
+    cdir = tmp_path / "comp" / "iter1000"
+    cdir.mkdir(parents=True)
+    (cdir / "amica_python_jax_chunked_sub-01_seed0_result.json").write_text(json.dumps({
+        "W": W_ref.tolist(), "ll_final": -1.2500, "fit_time_s": 50.0, "n_iter": 1000, "max_iter": 1000, "device": "gpu",
+    }), encoding="utf-8")
+    (cdir / "amica_python_jax_mixed_sub-01_seed0_result.json").write_text(json.dumps({
+        "W": W_mix.tolist(), "ll_final": -1.2503, "fit_time_s": 28.0, "n_iter": 1000, "max_iter": 1000, "device": "gpu",
+        "stop_reason": "max_iter", "stop_iter": 1000, "nvml_peak_vram_gb": 1.8, "estep_path": "triton_pallas",
+    }), encoding="utf-8")
+    csum = amf.audit_comparator_dir(tmp_path / "comp")
+    assert csum["n_pairs"] == 1
+    assert csum["pairs"][0]["abs_norm_ll_diff"] == pytest.approx(3e-4, abs=1e-10)
+    assert csum["pairs"][0]["amari_distance"] < 0.05
+    assert csum["pairs"][0]["matched_corr_median"] > 0.999
+    assert csum["pairs"][0]["matched_corr_worst"] > 0.999
+
+    # 2) Real-EEG v3 mode
+    f64_dir = tmp_path / "f64" / "ds004505"
+    mix_dir = tmp_path / "realeeg_mixed" / "ds004505"
+    f64_dir.mkdir(parents=True)
+    mix_dir.mkdir(parents=True)
+    (f64_dir / "benchmark_sub-01_hp1.0hz_s42_it3000_c64_chunkauto_f64_jax_gpu.json").write_text(json.dumps({
+        "dataset": "ds004505", "subject": "sub-01",
+        "amica": {"dtype": "float64", "runtime_s": 60.0, "n_iter": 3000, "unmixing_matrix_white": W_ref.tolist(),
+                  "convergence": {"log_likelihood": [-2.0, -1.25]}},
+    }), encoding="utf-8")
+    (mix_dir / "benchmark_sub-01_hp1.0hz_s42_it3000_c64_chunkauto_mixed_jax_gpu.json").write_text(json.dumps({
+        "dataset": "ds004505", "subject": "sub-01",
+        "amica": {"dtype": "mixed", "runtime_s": 32.0, "n_iter": 2890, "stop_iter": 2890,
+                  "stop_reason": "converged_minlrate", "nvml_peak_vram_gb": 2.1, "estep_path": "triton_pallas",
+                  "triton_estep_used": True, "unmixing_matrix_white": W_mix.tolist(),
+                  "convergence": {"log_likelihood": [-2.0, -1.2504]}},
+    }), encoding="utf-8")
+    rsum = amf.audit_realeeg_dirs(tmp_path / "f64", tmp_path / "realeeg_mixed")
+    assert rsum["n_pairs"] == 1
+    assert rsum["pairs"][0]["mixed_stop_reason"] == "converged_minlrate"
+    assert rsum["pairs"][0]["mixed_stop_iter"] == 2890
+    assert rsum["pairs"][0]["mixed_estep_path"] == "triton_pallas"
+    assert rsum["pairs"][0]["abs_norm_ll_diff"] == pytest.approx(4e-4, abs=1e-10)
+
+
+def test_mixed_precision_scripts_and_stop_reason_classifier():
+    common = _load_mod("_prb_common_stop", RUNNERS / "_common.py")
+    assert common.classify_jamica_stop_reason(n_iter=3000, max_iter=3000, converged=False) == "max_iter"
+    assert common.classify_jamica_stop_reason(n_iter=2654, max_iter=3000, converged=True, ll_history=[-1.0, -1.0, -1.0]) == "converged_min_dll"
+    assert common.classify_jamica_stop_reason(n_iter=2890, max_iter=3000, converged=True, solver_logs=["Iter 2880: LL = -1.2, lrate = 1.00e-08"]) == "converged_minlrate"
+    assert common.classify_jamica_stop_reason(n_iter=50, max_iter=3000, converged=False) == "non_finite_stop"
+
+    # Real-EEG mixed script: all 96 recordings, dipoles ON, TamIA packed, realeeg_mixed folder
+    rm_sh = (CC_BENCH / "submit_jax_gpu_realeeg_mixed.sh").read_text(encoding="utf-8")
+    assert "#SBATCH --account=aip-kjerbi" in rm_sh
+    assert "#SBATCH --partition=gpubase_bynode_b1" in rm_sh
+    assert "#SBATCH --array=0-2" in rm_sh
+    assert "AMICA_COMPUTE_DIPOLES=1" in rm_sh
+    assert '"--dtype", "mixed"' in rm_sh
+    assert "realeeg_mixed" in rm_sh
+    assert "ds004505" in rm_sh and "ds004504" in rm_sh and "ds004621" in rm_sh
+    assert "XLA_PYTHON_CLIENT_PREALLOCATE=false" in rm_sh
+
+    # All 4 sweep scripts include jamica_mixed
+    for rel in (
+        "submit_chunk_sweep_cpu.sh",
+        "submit_chunk_sweep_gpu.sh",
+        "submit_iter_sweep_65k_cpu.sh",
+        "submit_iter_sweep_65k_gpu.sh",
+    ):
+        txt = (SWEEP / rel).read_text(encoding="utf-8")
+        assert "jamica_mixed" in txt, f"{rel} must include jamica_mixed"
+
+    # All 6 fixed-workload scripts include amica_python_jax_mixed + audit_mixed_vs_f64.py
+    for rel in (
+        "submit_iter_curve_cpu.sh",
+        "submit_iter_curve_gpu.sh",
+        "submit_iter_curve_extra_cpu.sh",
+        "submit_iter_curve_extra_gpu.sh",
+        "submit_cross_recording_cpu.sh",
+        "submit_cross_recording_gpu.sh",
+    ):
+        txt = (CC_BENCH / rel).read_text(encoding="utf-8")
+        assert '"amica_python_jax_mixed"' in txt and "--include-mixed" in txt, f"{rel} missing amica_python_jax_mixed"
+        assert "audit_mixed_vs_f64.py" in txt, f"{rel} missing audit_mixed_vs_f64.py"
+
 
 
 

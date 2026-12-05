@@ -76,8 +76,10 @@ def main() -> None:
 
     import numpy as np
     from _common import (
+        JamicaFitProbe,
         baseline_rss_gb,
         cgroup_peak_gb,
+        classify_jamica_stop_reason,
         compute_iter_timing_breakdown,
         detect_flexiblas_backend,
         input_sha256,
@@ -113,8 +115,14 @@ def main() -> None:
     else:
         chunk_size = "auto" if no_jax else None
 
-    if no_jax:
-        impl = "amica_python_numpy"
+    dtype = str(cfg.get("dtype") or os.environ.get("AMICA_DTYPE", "float64")).strip().lower()
+    _impl_override = os.environ.get("AMICA_IMPL_NAME", "").strip()
+    if _impl_override:
+        impl = _impl_override
+    elif no_jax:
+        impl = "amica_python_numpy_mixed" if dtype == "mixed" else "amica_python_numpy"
+    elif dtype == "mixed":
+        impl = "amica_python_jax_mixed_chunked" if chunk_size is not None else "amica_python_jax_mixed"
     elif chunk_size is not None:
         impl = "amica_python_jax_chunked"
     else:
@@ -161,7 +169,6 @@ def main() -> None:
     if _cfg_fields is None or "fix_init" in _cfg_fields:
         _init_kw["fix_init"] = fix_init
 
-    dtype = str(cfg.get("dtype", "float64"))
     seed = int(cfg.get("seed", 0))
     config = AmicaConfig(
         max_iter=cfg["max_iter"],
@@ -180,18 +187,20 @@ def main() -> None:
     _nvml = start_nvml_sampler(_use_nvml)
     baseline = baseline_rss_gb()
     _thr_obs = start_thread_observer()
+    _fit_probe = JamicaFitProbe(backend=("numpy" if no_jax else "jax"), device=device)
     elapsed: float | None = None
     try:
-        t0 = time.perf_counter()
-        result = model.fit(X)
-        # R1-09: Block on async JAX dispatch for BOTH CPU and GPU before stopping the timer.
-        if not no_jax:
-            try:
-                import jax
-                jax.block_until_ready((result.unmixing_matrix_white_, result.log_likelihood))
-            except Exception:
-                pass
-        elapsed = time.perf_counter() - t0
+        with _fit_probe:
+            t0 = time.perf_counter()
+            result = model.fit(X)
+            # R1-09: Block on async JAX dispatch for BOTH CPU and GPU before stopping the timer.
+            if not no_jax:
+                try:
+                    import jax
+                    jax.block_until_ready((result.unmixing_matrix_white_, result.log_likelihood))
+                except Exception:
+                    pass
+            elapsed = time.perf_counter() - t0
     finally:
         _thr_stats = stop_thread_observer(_thr_obs, fit_wall_s=elapsed)
 
@@ -292,6 +301,16 @@ def main() -> None:
         "effective_chunk_size": effective_block_size,
         "block_size": effective_block_size,
         "dtype": dtype,
+        "estep_path": _fit_probe.estep_path,
+        "triton_estep_used": _fit_probe.triton_estep_used,
+        "stop_iter": int(result.n_iter),
+        "stop_reason": classify_jamica_stop_reason(
+            n_iter=int(result.n_iter),
+            max_iter=int(cfg["max_iter"]),
+            converged=bool(getattr(result, "converged", False)),
+            ll_history=ll_history,
+            solver_logs=_fit_probe.solver_logs,
+        ),
         "float32_matmul_precision": matmul_prec["float32_matmul_precision"],
         "jax_enable_x64": matmul_prec["jax_enable_x64"],
         "flexiblas_backend": detect_flexiblas_backend(),

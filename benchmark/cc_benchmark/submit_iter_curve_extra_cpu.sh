@@ -112,6 +112,7 @@ manifest_out, cached_npz, ds, subj, ncomp, chunk, seeds_s, iters_s, iter_tag = s
 all_impls = [
     "amica_python_jax",
     "amica_python_jax_chunked",
+    "amica_python_jax_mixed",
     "amica_python_numpy",
     "pamica_torch",
     "scott_huberty_torch",
@@ -128,7 +129,7 @@ for r_idx, seed in enumerate(seeds):
     for it in sorted(iters, reverse=True):
         for impl_idx, keep in enumerate(all_impls):
             skip = ["scott_huberty_torch_daarem"] + [
-                x for x in all_impls if x != keep and x != "fortran_amica17"
+                x for x in all_impls if x != keep and x not in ("fortran_amica17", "amica_python_jax_mixed")
             ]
             cmd = [
                 py_exe, script,
@@ -142,6 +143,8 @@ for r_idx, seed in enumerate(seeds):
             ]
             if keep == "fortran_amica17":
                 cmd.append("--include-fortran")
+            if keep == "amica_python_jax_mixed":
+                cmd.append("--include-mixed")
             tasks.append({
                 "task_id": f"{ds}_{keep}_iter{it}_seed{seed}",
                 "impl": keep,
@@ -163,5 +166,9 @@ python "$SLURM_SUBMIT_DIR/packed_node_runner.py" \
     --log-dir "${AMICA_COMPARATOR_RESULTS}/slot_logs" \
     --tmp-root "$TMP_WORK" \
     --fill-idle-slots
+
+python "$SLURM_SUBMIT_DIR/../comparator/audit_mixed_vs_f64.py" \
+    --mode comparator \
+    --root "${AMICA_COMPARATOR_RESULTS}/${AMICA_ITER_TAG}"
 
 echo "=== DONE CPU 1000-iter extra curve (${DS} sub-${SUBJ}). Results under $AMICA_COMPARATOR_RESULTS ==="

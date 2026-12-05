@@ -812,6 +812,176 @@ def nvml_used_gb(enabled: bool, gpu_index: int = 0) -> "float | None":
         return None
 
 
+def classify_jamica_stop_reason(
+    *,
+    n_iter: int | None,
+    max_iter: int | None,
+    converged: bool | None,
+    ll_history=None,
+    solver_logs: list[str] | None = None,
+    min_dll: float = 1e-9,
+    minlrate: float = 1e-8,
+    max_incs: int = 2,
+) -> str:
+    """Classify why a ``jamica`` fit terminated without modifying ``jamica/``.
+
+    Distinguishes:
+      - ``"max_iter"``: ran to the configured ``max_iter`` cap without early stop
+      - ``"converged_min_dll"``: early convergence with trailing ``dLL < min_dll``
+      - ``"converged_minlrate"``: early convergence after learning-rate decay to ``<= minlrate``
+      - ``"converged_grad_norm"``: early convergence via small gradient norm
+      - ``"converged"``: early convergence without a finer disambiguator
+      - ``"non_finite_stop"``: stopped before ``max_iter`` without ``converged=True``
+    """
+    logs = solver_logs or []
+    if any("nan" in m.lower() or "non-finite" in m.lower() or "inf" in m.lower() for m in logs):
+        if not converged:
+            return "non_finite_stop"
+
+    if converged:
+        # Check last logged lrate from jamica.solver ("Iter %4d: LL = ..., lrate = %.2e")
+        last_lrate: float | None = None
+        for msg in reversed(logs):
+            if "lrate =" in msg:
+                try:
+                    tok = msg.split("lrate =", 1)[1].strip().split()[0].rstrip(",")
+                    last_lrate = float(tok)
+                    break
+                except Exception:
+                    pass
+        if last_lrate is not None and last_lrate <= max(minlrate * 10.0, 1e-7):
+            return "converged_minlrate"
+        if ll_history is not None:
+            try:
+                ll = np.asarray(ll_history, dtype=np.float64).ravel()
+                if ll.size >= 2:
+                    diffs = np.diff(ll)
+                    tail = diffs[-max(1, int(max_incs)):]
+                    if np.all(np.isfinite(tail)) and np.all(tail < float(min_dll)):
+                        return "converged_min_dll"
+                    if np.isfinite(diffs[-1]) and diffs[-1] < 0.0:
+                        return "converged_minlrate"
+            except Exception:
+                pass
+        return "converged_grad_norm" if (n_iter is not None and max_iter is not None and int(n_iter) < int(max_iter)) else "converged"
+
+    if n_iter is not None and max_iter is not None and int(n_iter) >= int(max_iter):
+        return "max_iter"
+    if any("reached max_iter" in m.lower() for m in logs):
+        return "max_iter"
+    if n_iter is not None and max_iter is not None and int(n_iter) < int(max_iter):
+        return "non_finite_stop"
+    return "unknown"
+
+
+class JamicaFitProbe:
+    """Context manager recording ``jamica`` E-step path (Triton vs JAX) and solver stop logs.
+
+    Hooks ``jamica.accumulators`` at Python trace/dispatch time only (zero steady-state
+    runtime overhead under ``@jax.jit``) and captures ``jamica.solver`` logger records
+    without modifying ``jamica/``.
+    """
+
+    def __init__(self, *, backend: str = "jax", device: str = "cpu") -> None:
+        self.backend = str(backend).lower()
+        self.device = str(device).lower()
+        self.triton_pallas_called = False
+        self.fused_called = False
+        self.can_use_pallas_returned: list[bool] = []
+        self.solver_logs: list[str] = []
+        self._restorers: list = []
+        self._log_handler = None
+        self._solver_logger = None
+
+    def __enter__(self) -> "JamicaFitProbe":
+        import logging
+
+        probe = self
+
+        class _CaptureHandler(logging.Handler):
+            def emit(self, record):
+                try:
+                    probe.solver_logs.append(record.getMessage())
+                except Exception:
+                    pass
+
+        self._solver_logger = logging.getLogger("jamica.solver")
+        self._log_handler = _CaptureHandler(level=logging.INFO)
+        self._solver_logger.addHandler(self._log_handler)
+
+        try:
+            import jamica.accumulators as acc
+
+            orig_fused = getattr(acc, "fused_component_estep", None)
+            if callable(orig_fused):
+                def _wrapped_fused(*a, **kw):
+                    probe.fused_called = True
+                    return orig_fused(*a, **kw)
+                acc.fused_component_estep = _wrapped_fused
+                self._restorers.append((acc, "fused_component_estep", orig_fused))
+
+            # Hook Pallas/Triton gate & kernel when available on GPU path.
+            orig_can_attr = acc.__dict__.get("can_use_pallas_estep")
+            orig_pallas_attr = acc.__dict__.get("pallas_fused_component_estep")
+            try:
+                import jamica._pallas_ggd as pg
+                orig_pg_can = getattr(pg, "can_use_pallas_estep", None)
+                orig_pg_fn = getattr(pg, "pallas_fused_component_estep", None)
+                if callable(orig_pg_can):
+                    def _wrapped_can(*a, **kw):
+                        ok = bool(orig_pg_can(*a, **kw))
+                        probe.can_use_pallas_returned.append(ok)
+                        if ok:
+                            probe.triton_pallas_called = True
+                        return ok
+                    pg.can_use_pallas_estep = _wrapped_can
+                    self._restorers.append((pg, "can_use_pallas_estep", orig_pg_can))
+                    if orig_can_attr is not None:
+                        acc.can_use_pallas_estep = _wrapped_can
+                        self._restorers.append((acc, "can_use_pallas_estep", orig_can_attr))
+                if callable(orig_pg_fn):
+                    def _wrapped_pallas(*a, **kw):
+                        probe.triton_pallas_called = True
+                        return orig_pg_fn(*a, **kw)
+                    pg.pallas_fused_component_estep = _wrapped_pallas
+                    self._restorers.append((pg, "pallas_fused_component_estep", orig_pg_fn))
+                    if orig_pallas_attr is not None:
+                        acc.pallas_fused_component_estep = _wrapped_pallas
+                        self._restorers.append((acc, "pallas_fused_component_estep", orig_pallas_attr))
+            except Exception:
+                pass
+        except Exception:
+            pass
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        for obj, attr, orig in reversed(self._restorers):
+            try:
+                setattr(obj, attr, orig)
+            except Exception:
+                pass
+        self._restorers.clear()
+        if self._solver_logger is not None and self._log_handler is not None:
+            try:
+                self._solver_logger.removeHandler(self._log_handler)
+            except Exception:
+                pass
+
+    @property
+    def estep_path(self) -> str:
+        if self.triton_pallas_called:
+            return "triton_pallas"
+        if self.fused_called:
+            return "numpy_fused" if self.backend == "numpy" else "jax_fused"
+        if self.backend == "numpy":
+            return "numpy_fused"
+        return "jax_fused" if self.device in ("cpu", "gpu") else "unknown"
+
+    @property
+    def triton_estep_used(self) -> bool:
+        return bool(self.triton_pallas_called)
+
+
 def write_result(output_path: str, result: dict) -> None:
     # Version-stamp every result at this single choke point so all six runners
     # emit a uniform, auditable provenance block for free. setdefault() lets a

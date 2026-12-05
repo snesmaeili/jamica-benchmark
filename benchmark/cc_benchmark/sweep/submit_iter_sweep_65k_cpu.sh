@@ -78,7 +78,7 @@ esac
 
 export SWEEP_RESULTS_DIR="${SWEEP_RESULTS_DIR:-/scratch/$USER/jamica_fir_sweep}"
 mkdir -p "$SWEEP_RESULTS_DIR"
-SWEEP_IMPLS="${SWEEP_IMPLS:-jamica,pamica,pyamica,scott_huberty}"
+SWEEP_IMPLS="${SWEEP_IMPLS:-jamica,jamica_mixed,pamica,pyamica,scott_huberty}"
 ITER_BUDGETS="${SWEEP_ITER_BUDGETS:-500,250,100,50}"
 FIXED_BLOCK="${SWEEP_FIXED_BLOCK:-65536}"
 

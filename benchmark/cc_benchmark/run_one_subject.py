@@ -26,17 +26,27 @@ if _RUNNERS_DIR not in sys.path:
 
 
 def _install_nvml_50ms_hook() -> None:
-    """Wrap ``_runner._measure_peak_memory`` and ``run_benchmark`` for 50 ms NVML polling."""
+    """Wrap ``_runner._measure_peak_memory`` and ``run_benchmark`` for 50 ms NVML polling,
+    stop-reason / stop-iteration logging, and E-step path (Triton vs JAX) detection."""
     if getattr(_runner._measure_peak_memory, "_nvml_50ms_wrapped", False):
         return
-    from _common import nvml_used_gb, start_nvml_sampler, stop_nvml_sampler
+    from _common import (
+        JamicaFitProbe,
+        classify_jamica_stop_reason,
+        nvml_used_gb,
+        start_nvml_sampler,
+        stop_nvml_sampler,
+    )
 
     orig_measure = _runner._measure_peak_memory
     orig_run_benchmark = _runner.run_benchmark
-    last_nvml: dict[str, float | None] = {
+    last_fit: dict[str, object] = {
         "nvml_peak_vram_gb": None,
         "nvml_post_init_gb": None,
         "nvml_interval_s": None,
+        "estep_path": None,
+        "triton_estep_used": False,
+        "solver_logs": [],
     }
 
     def _wrapped_measure(backend, device, fn, /, *args, **kwargs):
@@ -54,26 +64,71 @@ def _install_nvml_50ms_hook() -> None:
             except Exception:
                 nvml_post_init_gb = None
         handle = start_nvml_sampler(use_nvml, interval_s=0.05)
+        probe = JamicaFitProbe(backend=str(backend), device=str(device))
         try:
-            res = orig_measure(backend, device, fn, *args, **kwargs)
+            with probe:
+                res = orig_measure(backend, device, fn, *args, **kwargs)
         finally:
             nvml_peak_vram_gb = stop_nvml_sampler(handle)
-        last_nvml["nvml_peak_vram_gb"] = nvml_peak_vram_gb
-        last_nvml["nvml_post_init_gb"] = nvml_post_init_gb
-        last_nvml["nvml_interval_s"] = 0.05 if use_nvml else None
+        last_fit["nvml_peak_vram_gb"] = nvml_peak_vram_gb
+        last_fit["nvml_post_init_gb"] = nvml_post_init_gb
+        last_fit["nvml_interval_s"] = 0.05 if use_nvml else None
+        last_fit["estep_path"] = probe.estep_path
+        last_fit["triton_estep_used"] = probe.triton_estep_used
+        last_fit["solver_logs"] = list(probe.solver_logs)
         if isinstance(res, dict):
             res["nvml_peak_vram_gb"] = nvml_peak_vram_gb
             res["nvml_post_init_gb"] = nvml_post_init_gb
-            res["nvml_interval_s"] = last_nvml["nvml_interval_s"]
+            res["nvml_interval_s"] = last_fit["nvml_interval_s"]
+            res["estep_path"] = probe.estep_path
+            res["triton_estep_used"] = probe.triton_estep_used
         return res
 
     def _wrapped_run_benchmark(*args, **kwargs):
         out = orig_run_benchmark(*args, **kwargs)
         metrics_dict = out[0] if isinstance(out, tuple) else out
+        ica_obj = out[1] if (isinstance(out, tuple) and len(out) > 1) else None
         if isinstance(metrics_dict, dict):
-            metrics_dict.setdefault("nvml_peak_vram_gb", last_nvml["nvml_peak_vram_gb"])
-            metrics_dict.setdefault("nvml_post_init_gb", last_nvml["nvml_post_init_gb"])
-            metrics_dict.setdefault("nvml_interval_s", last_nvml["nvml_interval_s"])
+            metrics_dict.setdefault("nvml_peak_vram_gb", last_fit["nvml_peak_vram_gb"])
+            metrics_dict.setdefault("nvml_post_init_gb", last_fit["nvml_post_init_gb"])
+            metrics_dict.setdefault("nvml_interval_s", last_fit["nvml_interval_s"])
+            metrics_dict.setdefault("estep_path", last_fit["estep_path"])
+            metrics_dict.setdefault("triton_estep_used", last_fit["triton_estep_used"])
+            if "runtime_s" in metrics_dict:
+                metrics_dict.setdefault("fit_time_s", metrics_dict["runtime_s"])
+            n_iter_actual = metrics_dict.get("n_iter")
+            max_iter = metrics_dict.get("max_iter")
+            metrics_dict.setdefault("stop_iter", int(n_iter_actual) if n_iter_actual is not None else None)
+            amica_res = getattr(ica_obj, "amica_result_", None) if ica_obj is not None else None
+            ll_hist = getattr(amica_res, "log_likelihood", None) if amica_res is not None else None
+            if ll_hist is None and isinstance(metrics_dict.get("convergence"), dict):
+                ll_hist = metrics_dict["convergence"].get("log_likelihood")
+            conv_flag = (
+                bool(getattr(amica_res, "converged", False))
+                if amica_res is not None
+                else bool(metrics_dict.get("converged", metrics_dict.get("converged_before_cap", False)))
+            )
+            metrics_dict.setdefault(
+                "stop_reason",
+                classify_jamica_stop_reason(
+                    n_iter=n_iter_actual,
+                    max_iter=max_iter,
+                    converged=conv_flag,
+                    ll_history=ll_hist,
+                    solver_logs=last_fit.get("solver_logs") or [],
+                ),
+            )
+            # Persist square whitened unmixing matrix for direct mixed-vs-float64 pairing
+            if "unmixing_matrix_white" not in metrics_dict and ica_obj is not None:
+                import numpy as np
+                W_src = getattr(amica_res, "unmixing_matrix_white_", None) if amica_res is not None else None
+                if W_src is None:
+                    W_src = getattr(ica_obj, "unmixing_matrix_", None)
+                if W_src is not None:
+                    try:
+                        metrics_dict["unmixing_matrix_white"] = np.asarray(W_src, dtype=float).tolist()
+                    except Exception:
+                        pass
         return out
 
     _wrapped_measure._nvml_50ms_wrapped = True  # type: ignore[attr-defined]

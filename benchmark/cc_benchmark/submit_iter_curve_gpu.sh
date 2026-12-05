@@ -120,6 +120,7 @@ from pathlib import Path
 manifest_out, cached_npz, ds, subj, level, ncomp, chunk, seeds_s, iters_s = sys.argv[1:10]
 gpu_impls = [
     "amica_python_jax_chunked",
+    "amica_python_jax_mixed",
     "pamica_torch",
     "scott_huberty_torch",
     "pyamica_torch",
@@ -134,8 +135,27 @@ for r_idx, seed in enumerate(seeds):
     for it in sorted(iters, reverse=True):
         for impl_idx, keep in enumerate(gpu_impls):
             skip = ["amica_python_numpy", "amica_python_jax", "scott_huberty_torch_daarem"] + [
-                x for x in gpu_impls if x != keep
+                x for x in gpu_impls if x != keep and x != "amica_python_jax_mixed"
             ]
+            cmd = [
+                py_exe, script,
+                "--dataset", ds,
+                "--subject", str(subj),
+                "--input-level", level,
+                "--n-components", str(ncomp),
+                "--max-iter", str(it),
+                "--seeds", str(seed),
+                "--cached-input", cached_npz,
+                "--no-summary",
+                "--amica-device", "gpu",
+                "--competitor-device", "gpu",
+                "--amica-chunk-size", chunk,
+                "--nvml-crosscheck",
+                "--out-tag", f"itercurve_gpu/iter{it}",
+                "--skip", *skip,
+            ]
+            if keep == "amica_python_jax_mixed":
+                cmd.append("--include-mixed")
             tasks.append({
                 "task_id": f"{keep}_iter{it}_seed{seed}",
                 "impl": keep,
@@ -144,23 +164,7 @@ for r_idx, seed in enumerate(seeds):
                 "max_iter": it,
                 "seed": seed,
                 "env": {"XLA_PYTHON_CLIENT_PREALLOCATE": "false"},
-                "cmd": [
-                    py_exe, script,
-                    "--dataset", ds,
-                    "--subject", str(subj),
-                    "--input-level", level,
-                    "--n-components", str(ncomp),
-                    "--max-iter", str(it),
-                    "--seeds", str(seed),
-                    "--cached-input", cached_npz,
-                    "--no-summary",
-                    "--amica-device", "gpu",
-                    "--competitor-device", "gpu",
-                    "--amica-chunk-size", chunk,
-                    "--nvml-crosscheck",
-                    "--out-tag", f"itercurve_gpu/iter{it}",
-                    "--skip", *skip,
-                ],
+                "cmd": cmd,
             })
 
 Path(manifest_out).write_text(json.dumps(tasks, indent=2), encoding="utf-8")
@@ -176,5 +180,9 @@ python "$SLURM_SUBMIT_DIR/packed_node_runner.py" \
     --log-dir "${AMICA_COMPARATOR_RESULTS}/itercurve_gpu/slot_logs" \
     --tmp-root "$TMP_WORK" \
     --fill-idle-slots
+
+python "$SLURM_SUBMIT_DIR/../comparator/audit_mixed_vs_f64.py" \
+    --mode comparator \
+    --root "${AMICA_COMPARATOR_RESULTS}/itercurve_gpu"
 
 echo "=== DONE whole-node packed TamIA GPU iter curve. Results under $AMICA_COMPARATOR_RESULTS/itercurve_gpu/ ==="

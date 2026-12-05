@@ -20,13 +20,15 @@ import numpy as np
 
 CELL_RE = re.compile(r"^c(?P<chunk>\d+|full)_i(?P<iter>\d+)_r(?P<rep>\d+)$")
 RES_RE = re.compile(
-    r"^(?P<key>amica_python_jax(?:_chunked)?|pamica_torch|pyamica_torch|"
+    r"^(?P<key>amica_python_jax(?:_mixed)?(?:_chunked)?|pamica_torch|pyamica_torch|"
     r"scott_huberty_torch(?:_daarem)?|fortran_amica17|neuromechanist_numpy)"
     r"_(?P<subject>sub-\d+|mne_sample)_seed(?P<seed>\d+)_result\.json$"
 )
 KEY_TO_IMPL = {
     "amica_python_jax": "jamica_fullbatch",
     "amica_python_jax_chunked": "jamica",
+    "amica_python_jax_mixed": "jamica_mixed_fullbatch",
+    "amica_python_jax_mixed_chunked": "jamica_mixed",
     "pamica_torch": "pamica",
     "pyamica_torch": "pyamica",
     "scott_huberty_torch": "amica_python",
@@ -148,6 +150,8 @@ def load_cells(root: Path) -> list[dict]:
                 rows.append({
                     "device": device,
                     "impl": impl,
+                    "dtype": d.get("dtype", "mixed" if "mixed" in impl else "float64"),
+                    "estep_path": d.get("estep_path"),
                     "chunk": chunk,
                     "rep": int(m["rep"]),
                     "subject": rm["subject"],

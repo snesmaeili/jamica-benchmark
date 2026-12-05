@@ -45,8 +45,8 @@ from _common import input_sha256, resolve_amica_threads  # noqa: E402
 
 FULL = "full"
 
-DEFAULT_CPU_IMPLS = ("jamica", "pamica", "pyamica", "scott_huberty", "scott_huberty_daarem", "fortran")
-DEFAULT_GPU_IMPLS = ("jamica", "pamica", "pyamica", "scott_huberty", "scott_huberty_daarem")
+DEFAULT_CPU_IMPLS = ("jamica", "jamica_mixed", "pamica", "pyamica", "scott_huberty", "scott_huberty_daarem", "fortran")
+DEFAULT_GPU_IMPLS = ("jamica", "jamica_mixed", "pamica", "pyamica", "scott_huberty", "scott_huberty_daarem")
 
 
 def _parse_chunks(spec: str) -> list[int | str]:
@@ -204,14 +204,21 @@ def _resolve_impl_spec(
             "(preprint: numeric blocks run only on recordings strictly longer than the block)"
         )
 
-    if impl == "jamica":
+    if impl in ("jamica", "jamica_mixed"):
         env = dict(base)
         env["JAX_PLATFORMS"] = "cuda" if device == "gpu" else "cpu"
         env["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
+        is_mixed = (impl == "jamica_mixed")
+        if is_mixed:
+            env["AMICA_DTYPE"] = "mixed"
         if chunk == FULL:
-            return "amica_python_jax", ip.VENV_AMICA, ip.RUNNERS_DIR / "run_amica_python.py", env, None
+            key = "amica_python_jax_mixed" if is_mixed else "amica_python_jax"
+            env["AMICA_IMPL_NAME"] = key
+            return key, ip.VENV_AMICA, ip.RUNNERS_DIR / "run_amica_python.py", env, None
         env["AMICA_CHUNK_SIZE"] = str(chunk)
-        return "amica_python_jax_chunked", ip.VENV_AMICA, ip.RUNNERS_DIR / "run_amica_python.py", env, _oversized_reason
+        key = "amica_python_jax_mixed_chunked" if is_mixed else "amica_python_jax_chunked"
+        env["AMICA_IMPL_NAME"] = key
+        return key, ip.VENV_AMICA, ip.RUNNERS_DIR / "run_amica_python.py", env, _oversized_reason
 
     if impl == "pamica":
         env = dict(base, TORCH_DEVICE="cuda" if device == "gpu" else "cpu")
@@ -334,7 +341,7 @@ def main() -> int:
     cells += [(args.ladder_chunk, it) for it in ladder if it != args.max_iter]
 
     os.environ["SWEEP_JAX_PLATFORMS"] = "cuda" if args.device == "gpu" else "cpu"
-    identity = _venv_identity(ip.VENV_AMICA) if "jamica" in impls and ip.VENV_AMICA.exists() else {}
+    identity = _venv_identity(ip.VENV_AMICA) if any(x in impls for x in ("jamica", "jamica_mixed")) and ip.VENV_AMICA.exists() else {}
 
     manifest = {
         "_run": ip._orchestrator_run_block(),
@@ -418,7 +425,14 @@ def main() -> int:
                     entry["error"] = f"venv python missing at {py}"
                     manifest["cells"].append(entry)
                     continue
-                cfg = dict(max_iter=it, n_mix=args.n_mix, lrate=args.lrate, do_newton=True, seed=args.seed)
+                cfg = dict(
+                    max_iter=it,
+                    n_mix=args.n_mix,
+                    lrate=args.lrate,
+                    do_newton=True,
+                    seed=args.seed,
+                    dtype=("mixed" if impl == "jamica_mixed" else "float64"),
+                )
                 print(f"[sweep] cell impl={impl} chunk={chunk} iter={it} rep={rep} -> {out_json.name}")
                 if args.dry_run:
                     entry["status"] = "dry_run"

@@ -91,7 +91,7 @@ nvidia-smi --query-gpu=index,name,memory.used,memory.total,compute_mode --format
 SUBJ="${SLURM_ARRAY_TASK_ID:-1}"
 export SWEEP_RESULTS_DIR="${SWEEP_RESULTS_DIR:-/project/aip-kjerbi/$USER/jamica_tamia_sweep}"
 mkdir -p "$SWEEP_RESULTS_DIR"
-SWEEP_IMPLS="${SWEEP_IMPLS:-jamica,pamica,pyamica,scott_huberty}"
+SWEEP_IMPLS="${SWEEP_IMPLS:-jamica,jamica_mixed,pamica,pyamica,scott_huberty}"
 # Launch smallest/slowest blocks first (c=1024 scott_huberty ~1.6-1.9h) so pool finishes <2h.
 CHUNKS="${SWEEP_CHUNKS:-1024,4096,16384,65536,262144,524288,1048576,full}"
 
