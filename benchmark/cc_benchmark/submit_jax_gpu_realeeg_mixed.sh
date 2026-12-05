@@ -22,6 +22,7 @@
 #SBATCH --job-name=jamica_realeeg_mixed
 #SBATCH --account=aip-kjerbi
 #SBATCH --partition=gpubase_bynode_b1
+# GPU allocation: whole-node 4x H100 SXM 80GB on TamIA (aip-kjerbi, gpubase_bynode_b1, 1 GPU + 12 CPUs per run).
 #SBATCH --nodes=1
 #SBATCH --gpus-per-node=h100:4
 #SBATCH --cpus-per-task=48
