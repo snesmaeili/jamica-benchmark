@@ -18,10 +18,13 @@ match the in-tree benchmark.runner convention.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
 import re
+import shutil
+import subprocess
 import sys
 import time
 from importlib import metadata as importlib_metadata
@@ -51,7 +54,11 @@ RESULT_KEYS = (
     "peak_vram_gb", "nvml_peak_vram_gb", "nvml_post_init_gb",
     "ll_final", "ll_history", "W",
     "device", "dtype", "n_iter",
+    "block_size",
+    "steady_iter_s", "steady_iter_mean_s", "first_iter_s",
+    "pre_first_iter_s", "startup_overhead_s", "iter_timing_source",
     "threads_requested", "threads_observed", "threads_active_est",
+    "input_sha256",
     # Written automatically by write_result(); see stack_provenance().
     "provenance",
 )
@@ -363,6 +370,111 @@ def _detect_ptxas_version() -> str | None:
         return None
 
 
+def _detect_cpu_model() -> str | None:
+    """Return human-readable CPU model string (Linux /proc/cpuinfo, lscpu, or platform)."""
+    try:
+        cpuinfo = Path("/proc/cpuinfo")
+        if cpuinfo.is_file():
+            for line in cpuinfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.lower().startswith("model name"):
+                    _, _, val = line.partition(":")
+                    val = val.strip()
+                    if val:
+                        return val
+    except Exception:
+        pass
+    try:
+        lscpu = shutil.which("lscpu")
+        if lscpu:
+            cp = subprocess.run([lscpu], capture_output=True, text=True, timeout=5, check=False)
+            if cp.returncode == 0:
+                for line in cp.stdout.splitlines():
+                    if line.lower().startswith("model name:"):
+                        val = line.split(":", 1)[1].strip()
+                        if val:
+                            return val
+    except Exception:
+        pass
+    proc = platform.processor().strip()
+    return proc or platform.machine() or None
+
+
+def detect_flexiblas_backend() -> str | None:
+    """Return active FlexiBLAS backend name from ``FLEXIBLAS`` env or ``flexiblas print``."""
+    env_val = os.environ.get("FLEXIBLAS", "").strip()
+    if env_val:
+        return env_val
+    flexi_cli = shutil.which("flexiblas")
+    if not flexi_cli:
+        return None
+    try:
+        cp = subprocess.run([flexi_cli, "print"], capture_output=True, text=True, timeout=5, check=False)
+        if cp.returncode == 0 and cp.stdout:
+            m = re.search(r"Active Default:\s*(.+)", cp.stdout)
+            if m:
+                return m.group(1).strip()
+    except Exception:
+        pass
+    return None
+
+
+def _detect_slurm_metadata() -> dict[str, str | None]:
+    """Capture SLURM job metadata when running inside an allocation."""
+    keys = (
+        "SLURM_JOB_ID",
+        "SLURM_ARRAY_JOB_ID",
+        "SLURM_ARRAY_TASK_ID",
+        "SLURM_JOB_NODELIST",
+        "SLURM_CPUS_PER_TASK",
+        "SLURM_JOB_PARTITION",
+        "SLURM_CLUSTER_NAME",
+    )
+    return {k: os.environ.get(k) for k in keys if os.environ.get(k)}
+
+
+def input_sha256(X: np.ndarray) -> str:
+    """Deterministic SHA-256 hex digest of input array shape, dtype, and float64 bytes."""
+    arr = np.ascontiguousarray(X, dtype=np.float64)
+    h = hashlib.sha256()
+    h.update(f"{arr.shape}|{arr.dtype.str}|".encode("ascii"))
+    h.update(arr.tobytes(order="C"))
+    return h.hexdigest()
+
+
+def parse_gnu_time_maxrss_gb(stderr_text: str) -> float | None:
+    """Parse GNU ``/usr/bin/time -v`` Maximum resident set size (kbytes) -> GiB."""
+    m = re.search(r"Maximum resident set size \(kbytes\):\s*(\d+)", stderr_text or "")
+    return float(m.group(1)) / (1024 ** 2) if m else None
+
+
+def detect_torch_matmul_precision(torch_mod) -> dict[str, object]:
+    """Record PyTorch float32 matmul precision & TF32 flags (fair-comparison protocol)."""
+    prec: str | None = None
+    allow_tf32_matmul: bool | None = None
+    allow_tf32_cudnn: bool | None = None
+    try:
+        if hasattr(torch_mod, "get_float32_matmul_precision"):
+            prec = str(torch_mod.get_float32_matmul_precision())
+    except Exception:
+        prec = None
+    try:
+        backends = getattr(torch_mod, "backends", None)
+        cuda_b = getattr(backends, "cuda", None)
+        matmul_b = getattr(cuda_b, "matmul", None)
+        if matmul_b is not None and hasattr(matmul_b, "allow_tf32"):
+            allow_tf32_matmul = bool(matmul_b.allow_tf32)
+        cudnn_b = getattr(backends, "cudnn", None)
+        if cudnn_b is not None and hasattr(cudnn_b, "allow_tf32"):
+            allow_tf32_cudnn = bool(cudnn_b.allow_tf32)
+    except Exception:
+        pass
+    return {
+        "float32_matmul_precision": prec,
+        "allow_tf32_matmul": allow_tf32_matmul,
+        "allow_tf32_cudnn": allow_tf32_cudnn,
+    }
+
+
 def _module_origin(norm_dist: str) -> str | None:
     """Resolve package ``__file__`` without importing the package."""
     mod_name = _DIST_TO_MODULE.get(norm_dist)
@@ -425,6 +537,10 @@ def stack_provenance(*dist_names: str) -> dict:
     block: dict = {
         "python": platform.python_version(),
         "executable": sys.executable,
+        "hostname": platform.node() or None,
+        "cpu_model": _detect_cpu_model(),
+        "slurm": _detect_slurm_metadata(),
+        "flexiblas_backend": detect_flexiblas_backend(),
         "harness_commit": _detect_harness_commit(),
         "gpu_slice": _detect_gpu_slice(),
         "ptxas_version": _detect_ptxas_version(),
@@ -440,13 +556,69 @@ def stack_provenance(*dist_names: str) -> dict:
     return block
 
 
+_LAST_IS_WARMUP: bool = False
+_LAST_TIMING_VALID: bool = True
+_LAST_TIMING_INVALID_REASON: str | None = None
+
+
+def resolve_timing_validity(cfg: dict | None = None) -> tuple[bool, str | None]:
+    """Resolve ``(timing_valid, timing_invalid_reason)`` from runner config or environment."""
+    if isinstance(cfg, dict) and "timing_valid" in cfg:
+        valid = bool(cfg["timing_valid"])
+        reason = cfg.get("timing_invalid_reason")
+        if not valid:
+            reason = str(reason).strip() if reason else (
+                os.environ.get("AMICA_TIMING_INVALID_REASON", "").strip() or "marked timing_valid=false"
+            )
+            return False, reason
+        return True, None
+    raw = os.environ.get("AMICA_TIMING_VALID")
+    if raw is not None and raw.strip() != "":
+        if raw.strip().lower() in ("0", "false", "no", "off"):
+            reason = os.environ.get("AMICA_TIMING_INVALID_REASON", "").strip() or "marked timing_valid=false"
+            return False, reason
+        return True, None
+    return True, None
+
+
+def is_timing_valid_record(doc: dict | None) -> bool:
+    """Return False if a result JSON explicitly marks ``timing_valid=false`` (top-level or nested)."""
+    if not isinstance(doc, dict):
+        return True
+    if "timing_valid" in doc and doc["timing_valid"] is False:
+        return False
+    for k in ("amica", "picard", "infomax", "fastica"):
+        blk = doc.get(k)
+        if isinstance(blk, dict) and "timing_valid" in blk and blk["timing_valid"] is False:
+            return False
+    return True
+
+
+def is_warmup_artifact(path: Path | str | None = None, doc: dict | None = None) -> bool:
+    """Return True if a result file or JSON payload represents an untimed warm-up fit."""
+    if isinstance(doc, dict) and bool(doc.get("is_warmup", False)):
+        return True
+    if path is not None:
+        p = Path(path)
+        if any(part.lower() in ("warmup", "warmups") for part in p.parts):
+            return True
+        if p.name.lower().startswith("warmup_"):
+            return True
+    return False
+
+
 def parse_runner_args() -> tuple[argparse.Namespace, dict]:
+    global _LAST_IS_WARMUP, _LAST_TIMING_VALID, _LAST_TIMING_INVALID_REASON
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", required=True, help=".npz with key X (n_components, n_samples)")
     parser.add_argument("--output", required=True, help="JSON output path")
     parser.add_argument("--config", required=True, help="JSON-encoded config dict")
     args = parser.parse_args()
     cfg = json.loads(args.config)
+    _LAST_IS_WARMUP = bool(cfg.get("is_warmup", False)) or (
+        os.environ.get("AMICA_IS_WARMUP", "0").strip() == "1"
+    )
+    _LAST_TIMING_VALID, _LAST_TIMING_INVALID_REASON = resolve_timing_validity(cfg)
     return args, cfg
 
 
@@ -486,15 +658,10 @@ def baseline_rss_gb() -> float:
     """Pre-fit RSS baseline (GiB) — same high-water source as peak_rss_gb().
 
     Call right before fit() so the value is the post-import / pre-fit floor that
-    delta_rss_gb() subtracts off. (peak_rss_gb is monotonic, so this is the
+    runners subtract from peak_rss_gb(). (peak_rss_gb is monotonic, so this is the
     high-water-so-far = interpreter + data + framework import.)
     """
     return peak_rss_gb()
-
-
-def delta_rss_gb(baseline: float) -> float:
-    """Peak RSS attributable to the fit: current peak minus the pre-fit baseline (GiB)."""
-    return peak_rss_gb() - baseline
 
 
 def cgroup_peak_gb() -> "float | None":
@@ -533,13 +700,104 @@ def cgroup_peak_gb() -> "float | None":
     return None
 
 
+def compute_iter_timing_breakdown(
+    fit_time_s: float | None,
+    n_iter: int | None,
+    iteration_times: list[float] | None,
+    *,
+    source: str | None = None,
+) -> dict[str, float | str | None]:
+    """Separate steady per-iteration time from pre-first-iteration / startup overhead.
+
+    When a package exposes native per-iteration wall timings (``jamica`` via
+    ``result.convergence.iteration_times``; ``pyamica`` via ``time_iters=True``
+    -> ``model.iter_times_``), compute:
+      - ``first_iter_s``: wall time of iteration 0 (includes first-step JIT/warmup
+        when compilation happens lazily inside iteration 0).
+      - ``steady_iter_s``: median of ``iteration_times[1:]`` (robust steady per-iter
+        wall time; falls back to ``iteration_times[0]`` if only 1 iteration ran).
+      - ``steady_iter_mean_s``: mean of ``iteration_times[1:]``.
+      - ``pre_first_iter_s``: ``max(0.0, fit_time_s - sum(iteration_times))``,
+        capturing H2D transfer, pre-loop allocation, eager JIT compile, and post-loop
+        sync outside the timed iteration loop.
+      - ``startup_overhead_s``: ``max(0.0, fit_time_s - len(iteration_times) * steady_iter_s)``,
+        capturing total amortized one-time overhead above steady-state iteration cost.
+
+    For packages that do not expose per-iteration timing hooks (``pamica``,
+    ``scott_huberty``, ``neuromechanist``, ``fortran``), every timing field is
+    ``None`` and ``iter_timing_source="ols_slope_required"`` so downstream
+    aggregators derive steady cost via OLS across the multi-iteration sweep.
+    """
+    if iteration_times:
+        clean = [float(x) for x in iteration_times if x is not None and np.isfinite(float(x))]
+        if clean:
+            first_iter = float(clean[0])
+            steady = clean[1:] if len(clean) > 1 else clean
+            steady_med = float(np.median(steady))
+            steady_mean = float(np.mean(steady))
+            iter_sum = float(np.sum(clean))
+            pre_first = (
+                max(0.0, float(fit_time_s) - iter_sum)
+                if fit_time_s is not None and np.isfinite(float(fit_time_s))
+                else None
+            )
+            startup = (
+                max(0.0, float(fit_time_s) - len(clean) * steady_med)
+                if fit_time_s is not None and np.isfinite(float(fit_time_s))
+                else None
+            )
+            return {
+                "steady_iter_s": steady_med,
+                "steady_iter_mean_s": steady_mean,
+                "first_iter_s": first_iter,
+                "pre_first_iter_s": pre_first,
+                "startup_overhead_s": startup,
+                "iter_timing_source": source or "package_iteration_times",
+            }
+    return {
+        "steady_iter_s": None,
+        "steady_iter_mean_s": None,
+        "first_iter_s": None,
+        "pre_first_iter_s": None,
+        "startup_overhead_s": None,
+        "iter_timing_source": "ols_slope_required",
+    }
+
+
+def _resolve_nvml_device_handle(pynvml, gpu_index: int = 0):
+    """Map logical ``gpu_index`` through ``CUDA_VISIBLE_DEVICES`` to the physical NVML handle.
+
+    On packed 4-GPU nodes (e.g. TamIA 4x H100 where slot ``g`` sets
+    ``CUDA_VISIBLE_DEVICES=g``), NVML ignores ``CUDA_VISIBLE_DEVICES`` and
+    indexes physical devices ``0..3``. Resolving through ``CUDA_VISIBLE_DEVICES``
+    ensures every slot polls its own assigned physical GPU (supporting integer
+    indices as well as ``GPU-...`` / ``MIG-...`` UUIDs).
+    """
+    cvd = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    if cvd and cvd.lower() not in ("all", "void", "nodevfiles"):
+        tokens = [t.strip() for t in cvd.split(",") if t.strip()]
+        if tokens:
+            idx = min(max(0, int(gpu_index)), len(tokens) - 1)
+            tok = tokens[idx]
+            if tok.startswith(("GPU-", "MIG-")):
+                try:
+                    return pynvml.nvmlDeviceGetHandleByUUID(tok)
+                except TypeError:
+                    return pynvml.nvmlDeviceGetHandleByUUID(tok.encode("ascii"))
+            if tok.isdigit():
+                return pynvml.nvmlDeviceGetHandleByIndex(int(tok))
+    return pynvml.nvmlDeviceGetHandleByIndex(int(gpu_index))
+
+
 def start_nvml_sampler(enabled: bool, gpu_index: int = 0, interval_s: float = 0.05):
     """Start a background sampler of whole-GPU 'used' VRAM via NVML; return a handle.
 
-    Framework-neutral cross-check: on a DEDICATED GPU (our `--gres=gpu:h100:1` case)
-    the whole-GPU used peak = our process's total device footprint = allocator tensors
+    Framework-neutral cross-check: on a DEDICATED GPU (single-GPU allocation or
+    packed TamIA 4x H100 slot with ``CUDA_VISIBLE_DEVICES=g``) the whole-GPU used
+    peak = our process's total device footprint = allocator tensors
     (peak_bytes_in_use / max_memory_allocated) PLUS the fixed CUDA-context floor
     (cuDNN/cuBLAS, few-hundred-MB) that the per-framework allocator counters omit.
+    Polls every 50 ms by default (``interval_s=0.05``).
     Returns None if disabled or pynvml/GPU unavailable (caller treats as no cross-check).
     Pass the handle to stop_nvml_sampler() to read the peak. Requires `pip install
     nvidia-ml-py` in the venv; silently degrades to None otherwise.
@@ -550,7 +808,7 @@ def start_nvml_sampler(enabled: bool, gpu_index: int = 0, interval_s: float = 0.
         import threading
         import pynvml
         pynvml.nvmlInit()
-        handle_dev = pynvml.nvmlDeviceGetHandleByIndex(gpu_index)
+        handle_dev = _resolve_nvml_device_handle(pynvml, gpu_index)
         state = {"stop": threading.Event(), "peak": 0.0, "nvml": pynvml, "thread": None}
 
         def _loop():
@@ -601,8 +859,8 @@ def nvml_used_gb(enabled: bool, gpu_index: int = 0) -> "float | None":
         import pynvml
         pynvml.nvmlInit()
         try:
-            used = pynvml.nvmlDeviceGetMemoryInfo(
-                pynvml.nvmlDeviceGetHandleByIndex(gpu_index)).used
+            handle_dev = _resolve_nvml_device_handle(pynvml, gpu_index)
+            used = pynvml.nvmlDeviceGetMemoryInfo(handle_dev).used
             return float(used) / 1024 ** 3
         finally:
             pynvml.nvmlShutdown()
@@ -610,11 +868,189 @@ def nvml_used_gb(enabled: bool, gpu_index: int = 0) -> "float | None":
         return None
 
 
+def classify_jamica_stop_reason(
+    *,
+    n_iter: int | None,
+    max_iter: int | None,
+    converged: bool | None,
+    ll_history=None,
+    solver_logs: list[str] | None = None,
+    min_dll: float = 1e-9,
+    minlrate: float = 1e-8,
+    max_incs: int = 2,
+) -> str:
+    """Classify why a ``jamica`` fit terminated without modifying ``jamica/``.
+
+    Distinguishes:
+      - ``"max_iter"``: ran to the configured ``max_iter`` cap without early stop
+      - ``"converged_min_dll"``: early convergence with trailing ``dLL < min_dll``
+      - ``"converged_minlrate"``: early convergence after learning-rate decay to ``<= minlrate``
+      - ``"converged_grad_norm"``: early convergence via small gradient norm
+      - ``"converged"``: early convergence without a finer disambiguator
+      - ``"non_finite_stop"``: stopped before ``max_iter`` without ``converged=True``
+    """
+    logs = solver_logs or []
+    if any("nan" in m.lower() or "non-finite" in m.lower() or "inf" in m.lower() for m in logs):
+        if not converged:
+            return "non_finite_stop"
+
+    if converged:
+        # Check last logged lrate from jamica.solver ("Iter %4d: LL = ..., lrate = %.2e")
+        last_lrate: float | None = None
+        for msg in reversed(logs):
+            if "lrate =" in msg:
+                try:
+                    tok = msg.split("lrate =", 1)[1].strip().split()[0].rstrip(",")
+                    last_lrate = float(tok)
+                    break
+                except Exception:
+                    pass
+        if last_lrate is not None and last_lrate <= max(minlrate * 10.0, 1e-7):
+            return "converged_minlrate"
+        if ll_history is not None:
+            try:
+                ll = np.asarray(ll_history, dtype=np.float64).ravel()
+                if ll.size >= 2:
+                    diffs = np.diff(ll)
+                    tail = diffs[-max(1, int(max_incs)):]
+                    if np.all(np.isfinite(tail)) and np.all(tail < float(min_dll)):
+                        return "converged_min_dll"
+                    if np.isfinite(diffs[-1]) and diffs[-1] < 0.0:
+                        return "converged_minlrate"
+            except Exception:
+                pass
+        return "converged_grad_norm" if (n_iter is not None and max_iter is not None and int(n_iter) < int(max_iter)) else "converged"
+
+    if n_iter is not None and max_iter is not None and int(n_iter) >= int(max_iter):
+        return "max_iter"
+    if any("reached max_iter" in m.lower() for m in logs):
+        return "max_iter"
+    if n_iter is not None and max_iter is not None and int(n_iter) < int(max_iter):
+        return "non_finite_stop"
+    return "unknown"
+
+
+class JamicaFitProbe:
+    """Context manager recording ``jamica`` E-step path (Triton vs JAX) and solver stop logs.
+
+    Hooks ``jamica.accumulators`` at Python trace/dispatch time only (zero steady-state
+    runtime overhead under ``@jax.jit``) and captures ``jamica.solver`` logger records
+    without modifying ``jamica/``.
+    """
+
+    def __init__(self, *, backend: str = "jax", device: str = "cpu") -> None:
+        self.backend = str(backend).lower()
+        self.device = str(device).lower()
+        self.triton_pallas_called = False
+        self.fused_called = False
+        self.can_use_pallas_returned: list[bool] = []
+        self.solver_logs: list[str] = []
+        self._restorers: list = []
+        self._log_handler = None
+        self._solver_logger = None
+
+    def __enter__(self) -> "JamicaFitProbe":
+        import logging
+
+        probe = self
+
+        class _CaptureHandler(logging.Handler):
+            def emit(self, record):
+                try:
+                    probe.solver_logs.append(record.getMessage())
+                except Exception:
+                    pass
+
+        self._solver_logger = logging.getLogger("jamica.solver")
+        self._log_handler = _CaptureHandler(level=logging.INFO)
+        self._solver_logger.addHandler(self._log_handler)
+
+        try:
+            import jamica.accumulators as acc
+
+            orig_fused = getattr(acc, "fused_component_estep", None)
+            if callable(orig_fused):
+                def _wrapped_fused(*a, **kw):
+                    probe.fused_called = True
+                    return orig_fused(*a, **kw)
+                acc.fused_component_estep = _wrapped_fused
+                self._restorers.append((acc, "fused_component_estep", orig_fused))
+
+            # Hook Pallas/Triton gate & kernel when available on GPU path.
+            orig_can_attr = acc.__dict__.get("can_use_pallas_estep")
+            orig_pallas_attr = acc.__dict__.get("pallas_fused_component_estep")
+            try:
+                import jamica._pallas_ggd as pg
+                orig_pg_can = getattr(pg, "can_use_pallas_estep", None)
+                orig_pg_fn = getattr(pg, "pallas_fused_component_estep", None)
+                if callable(orig_pg_can):
+                    def _wrapped_can(*a, **kw):
+                        ok = bool(orig_pg_can(*a, **kw))
+                        probe.can_use_pallas_returned.append(ok)
+                        if ok:
+                            probe.triton_pallas_called = True
+                        return ok
+                    pg.can_use_pallas_estep = _wrapped_can
+                    self._restorers.append((pg, "can_use_pallas_estep", orig_pg_can))
+                    if orig_can_attr is not None:
+                        acc.can_use_pallas_estep = _wrapped_can
+                        self._restorers.append((acc, "can_use_pallas_estep", orig_can_attr))
+                if callable(orig_pg_fn):
+                    def _wrapped_pallas(*a, **kw):
+                        probe.triton_pallas_called = True
+                        return orig_pg_fn(*a, **kw)
+                    pg.pallas_fused_component_estep = _wrapped_pallas
+                    self._restorers.append((pg, "pallas_fused_component_estep", orig_pg_fn))
+                    if orig_pallas_attr is not None:
+                        acc.pallas_fused_component_estep = _wrapped_pallas
+                        self._restorers.append((acc, "pallas_fused_component_estep", orig_pallas_attr))
+            except Exception:
+                pass
+        except Exception:
+            pass
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        for obj, attr, orig in reversed(self._restorers):
+            try:
+                setattr(obj, attr, orig)
+            except Exception:
+                pass
+        self._restorers.clear()
+        if self._solver_logger is not None and self._log_handler is not None:
+            try:
+                self._solver_logger.removeHandler(self._log_handler)
+            except Exception:
+                pass
+
+    @property
+    def estep_path(self) -> str:
+        if self.triton_pallas_called:
+            return "triton_pallas"
+        if self.fused_called:
+            return "numpy_fused" if self.backend == "numpy" else "jax_fused"
+        if self.backend == "numpy":
+            return "numpy_fused"
+        return "jax_fused" if self.device in ("cpu", "gpu") else "unknown"
+
+    @property
+    def triton_estep_used(self) -> bool:
+        return bool(self.triton_pallas_called)
+
+
 def write_result(output_path: str, result: dict) -> None:
-    # Version-stamp every result at this single choke point so all six runners
-    # emit a uniform, auditable provenance block for free. setdefault() lets a
-    # runner override it deliberately, but nothing does today.
+    # Version-stamp every result at this single choke point so all runners
+    # emit a uniform, auditable provenance block, is_warmup, and timing_valid tags.
     result.setdefault("provenance", stack_provenance())
+    result.setdefault(
+        "is_warmup",
+        bool(_LAST_IS_WARMUP or os.environ.get("AMICA_IS_WARMUP", "0").strip() == "1"),
+    )
+    env_tv, env_reason = resolve_timing_validity()
+    eff_tv = _LAST_TIMING_VALID if (_LAST_TIMING_VALID is False) else env_tv
+    eff_reason = _LAST_TIMING_INVALID_REASON if (_LAST_TIMING_VALID is False) else env_reason
+    result.setdefault("timing_valid", bool(eff_tv))
+    result.setdefault("timing_invalid_reason", None if result["timing_valid"] else eff_reason)
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     with open(output_path, "w") as f:
         json.dump(result, f, indent=2)
@@ -623,7 +1059,9 @@ def write_result(output_path: str, result: dict) -> None:
         return
     vram = result.get("peak_vram_gb")
     vram_s = f"  vram={vram:.2f}GB" if vram is not None else ""
+    ll = result.get("ll_final")
+    ll_s = f"ll={ll:.4f}" if isinstance(ll, (int, float)) else "ll=N/A"
     print(f"[{result['implementation']}] {result['fit_time_s']:.2f}s  "
           f"peak={result['peak_rss_gb']:.2f}GB  "
           f"delta={result.get('delta_rss_gb', float('nan')):.2f}GB{vram_s}  "
-          f"ll={result['ll_final']:.4f}  -> {output_path}")
+          f"{ll_s}  -> {output_path}")

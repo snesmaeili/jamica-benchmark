@@ -1,86 +1,103 @@
 #!/bin/bash
-# Peak host RSS across the six paired ds004505 recordings, full batch vs blocked.
+# Whole-node packed peak host RSS across 6 paired ds004505 recordings on fir,
+# jamica full-batch vs blocked JAX vs NumPy backend (18 runs packed onto 1 exclusive node).
 #
-# Re-measures the campaign behind the manuscript's memory paragraph, which
-# predates the E-step blocking change and now understates it badly: on sub-01
-# the same comparison is 11.39 GiB full batch against 2.43 GiB blocked, where
-# the archived campaign reported 11.32 against 6.63 and the paragraph quotes a
-# median reduction of 54% (range 42-63%).
+# Runs ONLY the three jamica arms (amica_python_jax, amica_python_jax_chunked,
+# amica_python_numpy) for 60 iterations with AMICA_DISABLE_EARLYSTOP=1 (R1-10)
+# on full recordings (no crop) with package-default chunk_size="auto" for blocked/NumPy.
+# Does NOT require competitor or pAMICA venvs (R1-22).
 #
-# One recording is not six. The paragraph states a range and a median across
-# recordings, so rewriting it from a single re-measured point would be inventing
-# the other five.
-#
-# Memory is iteration-independent -- the peak is set by the array sizes, not the
-# loop count -- so 60 iterations suffices and matches what five of the six
-# archived runs used. Only the two jamica arms run: the paragraph compares this
-# package's full-batch and automatic-blocking paths with each other, not with
-# other implementations.
+# Whole-node packing: all 18 runs (6 subjects x 3 arms) execute simultaneously
+# on dedicated CCDs (0..17 at T=8, or half-CCDs at T=4) with --fill-idle-slots
+# keeping the full node under constant load (~10-15 min wall -> ~0.25 node-h / 48 core-h).
 #
 #SBATCH --job-name=amica_mem_recheck
 #SBATCH --account=rrg-kjerbi_cpu
+#SBATCH --exclude=fc30620
+#SBATCH --nodes=1
+#SBATCH --exclusive
+#SBATCH --mem=0
 #SBATCH --time=01:30:00
-#SBATCH --ntasks=1
-#SBATCH --cpus-per-task=8
-#SBATCH --mem=40G
-#SBATCH --array=1-6
-#SBATCH --output=%x-%A_%a.out
-#SBATCH --error=%x-%A_%a.err
+#SBATCH --output=%x-%j.out
+#SBATCH --error=%x-%j.err
 set -o pipefail
 
 cd "$SLURM_SUBMIT_DIR"
 source fir_env.sh || exit 1
 
-# --- which jamica is measured -------------------------------------------------
-# Default: the `jamica` release installed in this checkout's .venv_fir by
-# fir_env.sh (pinned in pins.toml, [[venv]] fir). Set AMICA_SRC to a source
-# checkout to measure that instead: implementation_perf.py puts it on PYTHONPATH
-# for OUR runner only. It must not go on PYTHONPATH globally -- scott-huberty's
-# package is a different project (imported as `amica`), and a global path would
-# shadow whatever shares a module name with the checkout.
 REPO_ROOT="${REPO_ROOT:-$(cd "$SLURM_SUBMIT_DIR/../.." && pwd)}"
-export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}/bin/python}"
-if [ -z "${COMPETITORS_VENV:-}" ]; then
-    if [ -x "$REPO_ROOT/.venv_competitors/bin/python" ]; then
-        COMPETITORS_VENV="$REPO_ROOT/.venv_competitors/bin/python"
-    else
-        COMPETITORS_VENV="/scratch/$USER/jamica/.venv_competitors/bin/python"
-    fi
-fi
-export COMPETITORS_VENV
-if [ -z "${PAMICA_VENV:-}" ]; then
-    if [ -x "$REPO_ROOT/.venv_pamica/bin/python" ]; then
-        PAMICA_VENV="$REPO_ROOT/.venv_pamica/bin/python"
-    else
-        PAMICA_VENV="/scratch/$USER/jamica-benchmark/.venv_pamica/bin/python"
-    fi
-fi
-export PAMICA_VENV
-for _v in "$AMICA_PYTHON_VENV" "$COMPETITORS_VENV" "$PAMICA_VENV"; do
-    [ -x "$_v" ] || { echo "FATAL: no interpreter at $_v" >&2; exit 1; }
-done
-
-# installed == intended: assert each competitor venv holds the pinned commit
-# from pins.toml before the first fit. Catches silent upstream HEAD drift and a
-# clobbered install (e.g. the pyamica/pyAMICA name collision).
-"$COMPETITORS_VENV" "$SLURM_SUBMIT_DIR/check_env.py" verify --venv competitors || exit 1
-"$PAMICA_VENV"      "$SLURM_SUBMIT_DIR/check_env.py" verify --venv pamica      || exit 1
-
-# The measured jamica: the pinned release imported from the venv, or AMICA_SRC at
-# the pinned commit (assert_jamica.sh). Fails fast rather than benchmark the
-# wrong code, and prints the identity into the job log.
+export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV:-$REPO_ROOT/.venv_fir_cuda129_ac8bbc3}/bin/python}"
+[ -x "$AMICA_PYTHON_VENV" ] || { echo "FATAL: no interpreter at $AMICA_PYTHON_VENV" >&2; exit 1; }
 source "$SLURM_SUBMIT_DIR/assert_jamica.sh" || exit 1
-# ---------------------------------------------------------------------------
 
-SUBJECT="$SLURM_ARRAY_TASK_ID"
+export AMICA_THREADS="${AMICA_THREADS:-8}"
+export AMICA_DISABLE_EARLYSTOP="${AMICA_DISABLE_EARLYSTOP:-1}"
+export GNU_TIME_BIN="${GNU_TIME_BIN:-/usr/bin/time}"
+
 export AMICA_COMPARATOR_RESULTS="${AMICA_MEM_RESULTS:-${AMICA_RESULTS_DIR:-/scratch/$USER/amica_mem}}/mem_recheck"
 mkdir -p "$AMICA_COMPARATOR_RESULTS"
 
-# Walltime: the archived runs were 60 iterations at 64 components on recordings
-# of 0.8-1.4 M samples. At the measured per-iteration cost (1.45 s blocked,
-# 1.99 s full batch at 785k samples, scaling with sample count) the pair comes
-# to roughly 12 minutes plus preprocessing. 90 minutes is generous.
-echo "=== memory re-check: ds004505 sub-0${SUBJECT}, 64 components, 60 iterations ==="
-python ../comparator/implementation_perf.py     --dataset ds004505     --subject "$SUBJECT"     --input-level "${AMICA_INPUT_LEVEL:-bids}"     --n-components 64     --max-iter 60     --amica-device cpu --competitor-device cpu     --amica-chunk-size auto     --out-tag "mem_recheck/sub-0${SUBJECT}"     --skip amica_python_numpy pyamica_torch scott_huberty_torch scott_huberty_torch_daarem pamica_torch
+for SUBJ in 1 2 3 4 5 6; do
+    srun --nodes=1 --ntasks=1 --cpu-bind=cores python ../comparator/implementation_perf.py \
+        --dataset ds004505 --subject "$SUBJ" --input-level "${AMICA_INPUT_LEVEL:-bids}" \
+        --n-components 64 --max-iter 60 --out-tag "mem_recheck/sub-0${SUBJ}" --prepare-only
+done
 
-echo "=== DONE sub-0${SUBJECT}. Results under $AMICA_COMPARATOR_RESULTS/ ==="
+TMP_WORK="${SLURM_TMPDIR:-/tmp}/mem_recheck_${SLURM_JOB_ID:-$$}"
+mkdir -p "$TMP_WORK"
+MANIFEST_JSON="${TMP_WORK}/tasks_mem_recheck.json"
+
+python - "$MANIFEST_JSON" "$AMICA_COMPARATOR_RESULTS" "${AMICA_INPUT_LEVEL:-bids}" <<'PYGEN'
+import json, sys
+from pathlib import Path
+
+manifest_out, res_root, level = sys.argv[1:4]
+py_exe = sys.executable
+script = str((Path("..") / "comparator" / "implementation_perf.py").resolve())
+arms = ["amica_python_jax", "amica_python_jax_chunked", "amica_python_numpy"]
+other_skip = [
+    "pyamica_torch", "scott_huberty_torch",
+    "scott_huberty_torch_daarem", "pamica_torch",
+]
+
+tasks = []
+for s_idx, subj in enumerate(range(1, 7)):
+    npz = f"{res_root}/mem_recheck/sub-0{subj}/input_sub-0{subj}.npz"
+    for a_idx, arm in enumerate(arms):
+        skip = other_skip + [x for x in arms if x != arm]
+        tasks.append({
+            "task_id": f"sub0{subj}_{arm}",
+            "impl": arm,
+            "impl_idx": s_idx * len(arms) + a_idx,
+            "round_idx": 0,
+            "cmd": [
+                py_exe, script,
+                "--dataset", "ds004505", "--subject", str(subj),
+                "--input-level", level, "--n-components", "64", "--max-iter", "60",
+                "--cached-input", npz, "--no-summary",
+                "--amica-device", "cpu", "--competitor-device", "cpu",
+                "--amica-chunk-size", "auto",
+                "--out-tag", f"mem_recheck/sub-0{subj}",
+                "--skip", *skip,
+            ],
+        })
+
+Path(manifest_out).write_text(json.dumps(tasks, indent=2), encoding="utf-8")
+print(f"[submit_mem_recheck] generated {len(tasks)} packed CPU tasks -> {manifest_out}")
+PYGEN
+
+python "$SLURM_SUBMIT_DIR/packed_node_runner.py" \
+    --mode cpu \
+    --threads "$AMICA_THREADS" \
+    --manifest "$MANIFEST_JSON" \
+    --out-manifest "${AMICA_COMPARATOR_RESULTS}/batch_manifest_mem_recheck_${SLURM_JOB_ID:-local}.json" \
+    --log-dir "${AMICA_COMPARATOR_RESULTS}/slot_logs" \
+    --tmp-root "$TMP_WORK" \
+    --fill-idle-slots
+
+# Review A / Decision 2: compute per-pair |dLL|, ||dW||_F/||W||_F, and worst Hungarian row |r|.
+python "$SLURM_SUBMIT_DIR/../comparator/audit_mem_pairs.py" \
+    --root "${AMICA_COMPARATOR_RESULTS}/mem_recheck" \
+    --out "${AMICA_COMPARATOR_RESULTS}/mem_recheck_pair_parity.json"
+
+echo "=== DONE packed memory re-check + paired parity audit. Results under $AMICA_COMPARATOR_RESULTS/ ==="

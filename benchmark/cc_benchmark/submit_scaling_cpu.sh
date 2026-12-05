@@ -1,4 +1,11 @@
 #!/bin/bash
+# ==============================================================================
+# STATUS: REMOVED FROM CAMPAIGN (Review A, Decision 33)
+# ==============================================================================
+# Supplementary Figure S2 is CUT (Main Fig 4C plots submit_mem_recheck.sh).
+# Stale reference at scripts/paper/figures/make_main_figures.py:3092 is queued
+# for Phase 2 deletion/cleanup. Do NOT submit.
+# ==============================================================================
 # Tier-2 scaling sweep (CPU): peak host RSS vs n_samples (T) for the full-batch E-step (expected
 # ~O(T)) and vs chunk_size at full T (expected bounded ~O(B), confirming the O(B*M*C*K) claim).
 # AMICA-JAX on CPU, ds004505 sub-01, 60 iter (past the newt_start=50 Newton allocation).

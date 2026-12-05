@@ -39,9 +39,12 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from scipy.optimize import linear_sum_assignment
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+from metrics import matched_min_corr  # noqa: E402
+
 RUNNER = HERE / "runners" / "run_pamica.py"
 
 # The shared protocol. Identical for every implementation in the table, and the
@@ -62,28 +65,26 @@ BLOCK_SIZES = [512, 4096, 16384, 65536]
 
 
 def worst_matched_r(a, b) -> float | None:
-    """Worst Hungarian-matched, sign-aligned correlation between unmixing rows."""
-    A, B = np.asarray(a, float), np.asarray(b, float)
-    if A.shape != B.shape:
-        return None
-    A = A - A.mean(axis=1, keepdims=True)
-    B = B - B.mean(axis=1, keepdims=True)
-    A /= np.linalg.norm(A, axis=1, keepdims=True)
-    B /= np.linalg.norm(B, axis=1, keepdims=True)
-    C = np.abs(A @ B.T)
-    r, c = linear_sum_assignment(-C)
-    return float(np.min(C[r, c]))
+    """Worst Hungarian-matched, sign-aligned centered Pearson |r| between unmixing rows."""
+    val = matched_min_corr(a, b, metric="pearson")
+    return None if not np.isfinite(val) else float(val)
 
 
 def run(cfg: dict, out_path: Path, input_path: Path, device: str) -> dict | None:
     if out_path.exists():
         print(f"  reusing {out_path.name}")
     else:
+        env = {**os.environ, "TORCH_DEVICE": device}
+        # R1-05: forward block_size via both env and --config (run_pamica reads both).
+        if "block_size" in cfg and cfg["block_size"] is not None:
+            env["AMICA_PAMICA_BLOCK_SIZE"] = str(cfg["block_size"])
+        else:
+            env.pop("AMICA_PAMICA_BLOCK_SIZE", None)
         cp = subprocess.run(
             [sys.executable, str(RUNNER), "--input", str(input_path),
              "--output", str(out_path), "--config", json.dumps(cfg)],
             capture_output=True, text=True, timeout=7200,
-            env={**os.environ, "TORCH_DEVICE": device})
+            env=env)
         if cp.returncode != 0:
             print(f"  FAILED: {cp.stderr.strip()[-400:]}")
             return None
@@ -92,6 +93,10 @@ def run(cfg: dict, out_path: Path, input_path: Path, device: str) -> dict | None
     if "error" in d:
         print(f"  ERROR: {d['error']}")
         return None
+    if "block_size" in cfg and cfg["block_size"] is not None:
+        eff_bs = (d.get("effective_config") or {}).get("block_size", d.get("block_size"))
+        if eff_bs != int(cfg["block_size"]):
+            print(f"  WARNING: requested block_size={cfg['block_size']} but runner recorded {eff_bs}")
     return d
 
 

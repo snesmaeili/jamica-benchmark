@@ -58,6 +58,16 @@ def _flatten_one(json_path: Path) -> tuple[dict, list[dict]]:
     contam = synth.get("contamination") or {}
     post_snr = (contam.get("post_preprocess") or {}).get("empirical_snr_db")
 
+    timing_valid = True
+    timing_invalid_reason = None
+    for obj in (doc, payload):
+        if isinstance(obj, dict) and "timing_valid" in obj:
+            timing_valid = bool(obj["timing_valid"])
+            timing_invalid_reason = None if timing_valid else (
+                obj.get("timing_invalid_reason") or "marked timing_valid=false"
+            )
+            break
+
     row = {
         "condition": synth.get("condition_id"),
         "seed": synth.get("seed"),
@@ -74,7 +84,10 @@ def _flatten_one(json_path: Path) -> tuple[dict, list[dict]]:
         "n_iter_actual": payload.get("actual_n_iter") if payload.get("actual_n_iter") is not None else payload.get("n_iter"),
         "max_iter": payload.get("max_iter"),
         "converged_before_cap": payload.get("converged_before_cap"),
-        "fit_runtime_s": payload.get("runtime_s"),
+        "stop_reason": payload.get("stop_reason"),
+        "timing_valid": timing_valid,
+        "timing_invalid_reason": timing_invalid_reason,
+        "fit_runtime_s": (payload.get("runtime_s") if timing_valid else None),
         "hostname": payload.get("hostname"),
         "slurm_job_id": payload.get("slurm_job_id"),
         "empirical_snr_db": post_snr,

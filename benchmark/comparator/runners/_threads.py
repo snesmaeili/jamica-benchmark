@@ -22,8 +22,12 @@ except ImportError:  # Windows
 
 
 # Environment variables controlling OpenMP / BLAS / NumExpr thread pools.
+# OMP_THREAD_LIMIT sets OpenMP's hard thread-limit-var ICV at library load time
+# (before importing torch/libgomp), capping downstream runtime calls such as
+# pyamica/_core.py:916's unconditional torch.set_num_threads(_physical_core_count()).
 BLAS_OMP_ENV_VARS: tuple[str, ...] = (
     "OMP_NUM_THREADS",
+    "OMP_THREAD_LIMIT",
     "MKL_NUM_THREADS",
     "OPENBLAS_NUM_THREADS",
     "NUMEXPR_NUM_THREADS",

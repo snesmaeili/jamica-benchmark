@@ -1,4 +1,11 @@
 #!/bin/bash
+# ==============================================================================
+# STATUS: REMOVED FROM CAMPAIGN (Review A, Decision 33)
+# ==============================================================================
+# Supplementary Figure S4 (figS4_posterior_dynamics) is CUT, and Main Figure 5
+# (five_panel layout) does not plot DEMO_NPZ (~0.50 GPU-h exp / 2.25 GPU-h cap).
+# Do NOT submit.
+# ==============================================================================
 # Multi-model demo fit (Figure 7 posterior panel, Figure S4) on the released jamica:
 # ds004505 sub-04, H in {1,2,3}, 64 PCs, first 600 s at 250 Hz, 2,000 iterations, three
 # mixture components, seed 0 -- the archived amica-mm submit_multimodel_demo.sh protocol.

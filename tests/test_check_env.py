@@ -68,10 +68,10 @@ def test_specs_version_pins_and_git_pins(capsys):
     assert ce.cmd_specs(ce.load_venv(PINS, "pamica")) == 0
     assert capsys.readouterr().out.strip() == \
         "git+https://github.com/sccn/pAMICA.git@d2edec8af67bc3a2285e43efe7ca33f04b096ada"
-    # fir jamica is a git commit pin (install = "git") -> `git+url@commit` (fa1fe4b)
+    # fir jamica is a git commit pin (install = "git") -> `git+url@commit` (ac8bbc3)
     assert ce.cmd_specs(ce.load_venv(PINS, "fir")) == 0
     assert capsys.readouterr().out.strip() == \
-        "git+https://github.com/snesmaeili/jamica.git@fa1fe4b46f2b223207204e2db7855163606c76b2"
+        "git+https://github.com/snesmaeili/jamica.git@ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c"
     # neuromechanist is a git commit pin -> `git+url@commit`
     assert ce.cmd_specs(ce.load_venv(PINS, "neuromechanist")) == 0
     assert capsys.readouterr().out.strip() == \
@@ -221,18 +221,37 @@ def test_strict_requires_a_committed_published_lock(monkeypatch, tmp_path, capsy
     venv = ce.load_venv(PINS, "fir")
     dists = [_FakeDist(
         "jamica", "0.3.0", "git+https://github.com/snesmaeili/jamica.git",
-        "fa1fe4b46f2b223207204e2db7855163606c76b2",
+        "ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c",
     )]
     _patch_installed(monkeypatch, ce, dists)
     assert ce.cmd_verify(venv, strict=True) == 1
     assert "no committed published lock" in capsys.readouterr().err
 
 
+def test_verify_layered_venv_prefers_first_on_sys_path(monkeypatch):
+    """A .pth-layered venv shadowing an older base-venv git install must resolve
+    to the first distribution yielded by importlib.metadata.distributions()."""
+    ce = load_check_env()
+    venv = ce.load_venv(PINS, "fir")
+    dists = [
+        _FakeDist(
+            "jamica", "0.3.0", "https://github.com/snesmaeili/jamica.git",
+            "ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c",
+        ),
+        _FakeDist(
+            "jamica", "0.3.0", "https://github.com/snesmaeili/jamica.git",
+            "0" * 40,
+        ),
+    ]
+    _patch_installed(monkeypatch, ce, dists)
+    assert ce.cmd_verify(venv) == 0
+
+
 def test_pin_prints_single_field(capsys):
     ce = load_check_env()
     fir = ce.load_venv(PINS, "fir")
     assert ce.cmd_pin(fir, "jamica", "commit") == 0
-    assert capsys.readouterr().out.strip() == "fa1fe4b46f2b223207204e2db7855163606c76b2"
+    assert capsys.readouterr().out.strip() == "ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c"
     comp = ce.load_venv(PINS, "competitors")
     assert ce.cmd_pin(comp, "pyamica", "version") == 0
     assert capsys.readouterr().out.strip() == "0.3.0"
@@ -261,3 +280,47 @@ def test_every_pins_venv_pkg_has_a_pin():
             # each package is pinned by a PyPI version OR a full 40-char git SHA
             assert pkg.get("version") or len(pkg.get("commit", "")) == 40, \
                 (venv["name"], pkg["name"])
+
+
+def test_fir_published_lock_covers_all_11_stack_packages_and_catches_onnxruntime_drift(
+    monkeypatch, capsys
+):
+    """locks/published/fir.lock.json must lock all 11 pins.toml fir stack packages
+    and --strict must fail on a mismatch in newly locked packages (e.g. onnxruntime)."""
+    ce = load_check_env()
+    fir = ce.load_venv(PINS, "fir")
+    published = json.loads((ce.PUBLISHED_LOCKS_DIR / "fir.lock.json").read_text())["stack"]
+
+    assert set(published.keys()) == set(fir["stack"].keys())
+    assert len(published) == 11
+    for pkg in published:
+        assert pkg in ce.STACK, f"{pkg} missing from check_env.STACK"
+
+    dists = [_FakeDist(
+        "jamica", "0.3.0", "https://github.com/snesmaeili/jamica.git",
+        "ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c",
+    )]
+    _patch_installed(monkeypatch, ce, dists)
+
+    base_stack = {
+        "jax": "0.10.2+computecanada",
+        "jaxlib": "0.10.2+computecanada",
+        "numpy": "2.4.2+computecanada",
+        "scipy": "1.17.0+computecanada",
+        "mne": "1.12.1",
+        "mne-bids": "0.19.0",
+        "nibabel": "5.3.2+computecanada",
+        "python-picard": "0.8.2",
+        "scikit-learn": "1.8.0+computecanada",
+        "mne-icalabel": "0.10.0",
+        "onnxruntime": "1.23.2+computecanada",
+    }
+    monkeypatch.setattr(ce, "_stack_versions", lambda: dict(base_stack))
+    assert ce.cmd_verify(fir, strict=True) == 0
+    capsys.readouterr()
+
+    # Drift in one of the 5 newly locked packages (onnxruntime 1.22.1 vs 1.23.2) -> FATAL
+    drifted = dict(base_stack, onnxruntime="1.22.1+computecanada")
+    monkeypatch.setattr(ce, "_stack_versions", lambda: drifted)
+    assert ce.cmd_verify(fir, strict=True) == 1
+    assert "stack drift onnxruntime 1.22.1+computecanada != published 1.23.2" in capsys.readouterr().err

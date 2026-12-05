@@ -31,9 +31,16 @@ import argparse
 import glob
 import json
 import os
+import sys
 from collections import defaultdict
+from pathlib import Path
 
 import numpy as np
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+from metrics import ols_iter_cost  # noqa: E402
 
 # Okabe-Ito, matching the rest of the figure set (make_main_figures.py).
 BLUE = "#0072B2"
@@ -79,12 +86,11 @@ def load_panel(root: str) -> dict[str, list[tuple[int, float]]]:
 
 
 def slope_s_per_iter(points: list[tuple[int, float]]) -> float:
-    """Least squares over every point, not a two-point difference."""
+    """Least squares over every point via shared ols_iter_cost (R1-13)."""
     if len(points) < 2:
         return float("nan")
-    x = np.array([p[0] for p in points], dtype=float)
-    y = np.array([p[1] for p in points], dtype=float)
-    return float(np.polyfit(x, y, 1)[0])
+    res = ols_iter_cost([p[0] for p in points], [p[1] for p in points])
+    return float(res["s_per_iter"])
 
 
 def canary_drift(path: str) -> str | None:

@@ -1,37 +1,42 @@
 #!/bin/bash
-# Cross-implementation agreement on the two replication recordings (Supplementary
-# Table S5), GPU half. Same protocol as submit_cross_recording_cpu.sh (100
-# iterations, all GPU-capable implementations), on one H100.
+# ==============================================================================
+# STATUS: REMOVED FROM CAMPAIGN (Review A 1.15 — Table S5 deleted)
+# ==============================================================================
+# Replaced by the 1,000-iteration cross-recording runs in
+# submit_iter_curve_extra_gpu.sh. Queued for Phase 2 deletion alongside
+# scripts/paper/figures/make_tab_cross_recording.py. Do NOT submit.
+# ==============================================================================
+# Whole-node packed cross-recording agreement on TamIA (Supplementary Table S5, GPU).
 #
-#   task 0: ds004504 sub-37, 15 components
-#   task 1: ds004621 sub-01, 64 components
-#
-# Result layout: $AMICA_COMPARATOR_RESULTS/<dataset>/gpu/<impl>_sub-NN_seed0_result.json
+# Runs both replication recordings (ds004504 sub-37 15 PCs; ds004621 sub-01 64 PCs)
+# across all 5 GPU implementations (10 runs, 100 iters, AMICA_DISABLE_EARLYSTOP=1,
+# --agreement-mode shared W_0=I, NVML whole-GPU cross-check) packed onto 1 whole
+# TamIA 4x H100 node (aip-kjerbi, gpubase_bynode_b1, 1 GPU + 12 CPUs/run, caches
+# in $SLURM_TMPDIR, XLA_PYTHON_CLIENT_PREALLOCATE=false, rotating impl <-> GPU).
 #
 #SBATCH --job-name=jamica_crossrec_gpu
-#SBATCH --account=def-kjerbi_gpu
-#SBATCH --partition=gpubase_bygpu_b1
-# GPU allocation: full H100 for uncontended paper timing (smoke jobs use 3g.40gb MIG slice).
-#SBATCH --gres=gpu:h100:1
+#SBATCH --account=aip-kjerbi
+#SBATCH --partition=gpubase_bynode_b1
+# GPU allocation: whole-node 4x H100 SXM 80GB on TamIA (aip-kjerbi, gpubase_bynode_b1, 1 GPU + 12 CPUs per run).
+#SBATCH --nodes=1
+#SBATCH --gpus-per-node=h100:4
+#SBATCH --cpus-per-task=48
 #SBATCH --time=01:00:00
-#SBATCH --ntasks=1
-#SBATCH --cpus-per-task=4
-#SBATCH --mem=32G
-#SBATCH --array=0-1
-#SBATCH --output=%x-%A_%a.out
-#SBATCH --error=%x-%A_%a.err
+#SBATCH --output=%x-%j.out
+#SBATCH --error=%x-%j.err
 set -o pipefail
 
 cd "$SLURM_SUBMIT_DIR"          # benchmark/cc_benchmark/
-source fir_env.sh || exit 1
+source tamia_env.sh || exit 1
 
 REPO_ROOT="${REPO_ROOT:-$(cd "$SLURM_SUBMIT_DIR/../.." && pwd)}"
-export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}/bin/python}"
+export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV}/bin/python}"
+_TAMIA_USER_ROOT="${TAMIA_BENCH_ROOT:-/project/aip-kjerbi/$USER/jamica_opt_bench}"
 if [ -z "${COMPETITORS_VENV:-}" ]; then
     if [ -x "$REPO_ROOT/.venv_competitors/bin/python" ]; then
         COMPETITORS_VENV="$REPO_ROOT/.venv_competitors/bin/python"
     else
-        COMPETITORS_VENV="/scratch/$USER/jamica/.venv_competitors/bin/python"
+        COMPETITORS_VENV="${_TAMIA_USER_ROOT}/.venv_competitors/bin/python"
     fi
 fi
 export COMPETITORS_VENV
@@ -39,57 +44,102 @@ if [ -z "${PAMICA_VENV:-}" ]; then
     if [ -x "$REPO_ROOT/.venv_pamica/bin/python" ]; then
         PAMICA_VENV="$REPO_ROOT/.venv_pamica/bin/python"
     else
-        PAMICA_VENV="/scratch/$USER/jamica-benchmark/.venv_pamica/bin/python"
+        PAMICA_VENV="${_TAMIA_USER_ROOT}/.venv_pamica/bin/python"
     fi
 fi
 export PAMICA_VENV
 for _v in "$AMICA_PYTHON_VENV" "$COMPETITORS_VENV" "$PAMICA_VENV"; do
     [ -x "$_v" ] || { echo "FATAL: no interpreter at $_v" >&2; exit 1; }
 done
-"$COMPETITORS_VENV" "$SLURM_SUBMIT_DIR/check_env.py" verify --venv competitors || exit 1
-"$PAMICA_VENV"      "$SLURM_SUBMIT_DIR/check_env.py" verify --venv pamica      || exit 1
+
+STRICT_FLAG="--strict"
+[ "${AMICA_ALLOW_STACK_DRIFT:-0}" = "1" ] && STRICT_FLAG=""
+"$COMPETITORS_VENV" "$SLURM_SUBMIT_DIR/check_env.py" verify --venv competitors $STRICT_FLAG || exit 1
+"$PAMICA_VENV"      "$SLURM_SUBMIT_DIR/check_env.py" verify --venv pamica      $STRICT_FLAG || exit 1
 source "$SLURM_SUBMIT_DIR/assert_jamica.sh" || exit 1
 
-# The fits must run on the GPU in every venv; a silent CPU fallback would still
-# produce agreement numbers, just not the ones this table reports.
-gpu_check() {
-    "$1" - "$2" <<'PYCHK'
-import importlib.util as u, sys
-label = sys.argv[1]
-ok = True
-if u.find_spec("jax") is not None:
-    import jax
-    devs = jax.devices()
-    ok = any(getattr(d, "platform", "") in ("gpu", "cuda", "rocm") for d in devs)
-    print(f"  {label} jax devices: {devs}")
-if u.find_spec("torch") is not None:
-    import torch
-    ok = torch.cuda.is_available()
-    print(f"  {label} torch {torch.__version__} cuda: {ok}")
-sys.exit(0 if ok else 1)
-PYCHK
-}
-gpu_check "$AMICA_PYTHON_VENV" jamica      || { echo "FATAL: jamica venv cannot see the GPU" >&2; exit 1; }
-gpu_check "$COMPETITORS_VENV"  competitors || { echo "FATAL: competitors venv cannot see the GPU" >&2; exit 1; }
-gpu_check "$PAMICA_VENV"       pamica      || { echo "FATAL: pamica venv cannot see the GPU" >&2; exit 1; }
+export AMICA_DISABLE_EARLYSTOP="${AMICA_DISABLE_EARLYSTOP:-1}"
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
 
-case "$SLURM_ARRAY_TASK_ID" in
-    0) DS=ds004504; SUBJ=37; NCOMP=15 ;;
-    1) DS=ds004621; SUBJ=1;  NCOMP=64 ;;
-    *) echo "FATAL: unexpected array index $SLURM_ARRAY_TASK_ID" >&2; exit 1 ;;
-esac
+OUT_BASE="${CROSSREC_RESULTS_DIR:-/project/aip-kjerbi/$USER/jamica_v030/cross_recording}"
+mkdir -p "$OUT_BASE/ds004504" "$OUT_BASE/ds004621"
 
-export AMICA_COMPARATOR_RESULTS="${CROSSREC_RESULTS_DIR:-/scratch/$USER/jamica_v030/cross_recording}/$DS"
-mkdir -p "$AMICA_COMPARATOR_RESULTS"
+AMICA_COMPARATOR_RESULTS="$OUT_BASE/ds004504" JAX_PLATFORMS=cpu python ../comparator/implementation_perf.py \
+    --dataset ds004504 --subject 37 --input-level bids --n-components 15 --max-iter 100 \
+    --out-tag gpu --prepare-only
+AMICA_COMPARATOR_RESULTS="$OUT_BASE/ds004621" JAX_PLATFORMS=cpu python ../comparator/implementation_perf.py \
+    --dataset ds004621 --subject 1 --input-level bids --n-components 64 --max-iter 100 \
+    --out-tag gpu --prepare-only
 
-echo "=== cross-recording agreement (GPU): $DS sub-$SUBJ, $NCOMP components, 100 iterations ==="
-nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader || true
-python ../comparator/implementation_perf.py \
-    --dataset "$DS" --subject "$SUBJ" --input-level bids \
-    --n-components "$NCOMP" --max-iter 100 \
-    --amica-device gpu --competitor-device gpu \
-    --amica-chunk-size auto --nvml-crosscheck \
-    --out-tag gpu \
-    --skip amica_python_numpy amica_python_jax
+TMP_WORK="${SLURM_TMPDIR:-/tmp}/crossrec_gpu_${SLURM_JOB_ID:-$$}"
+mkdir -p "$TMP_WORK"
+MANIFEST_JSON="${TMP_WORK}/tasks_crossrec_gpu.json"
 
-echo "=== DONE $DS. Results under $AMICA_COMPARATOR_RESULTS/gpu/ ==="
+python - "$MANIFEST_JSON" "$OUT_BASE" <<'PYGEN'
+import json, sys
+from pathlib import Path
+
+manifest_out, out_base = sys.argv[1:3]
+gpu_impls = [
+    "amica_python_jax_chunked",
+    "amica_python_jax_mixed",
+    "pamica_torch",
+    "scott_huberty_torch",
+    "pyamica_torch",
+]
+recs = [
+    ("ds004504", 37, 15, f"{out_base}/ds004504/gpu/input_sub-37.npz"),
+    ("ds004621", 1,  64, f"{out_base}/ds004621/gpu/input_sub-01.npz"),
+]
+py_exe = sys.executable
+script = str((Path("..") / "comparator" / "implementation_perf.py").resolve())
+
+tasks = []
+for r_idx, (ds, subj, ncomp, npz) in enumerate(recs):
+    for impl_idx, keep in enumerate(gpu_impls):
+        skip = ["amica_python_numpy", "amica_python_jax", "scott_huberty_torch_daarem"] + [
+            x for x in gpu_impls if x != keep and x != "amica_python_jax_mixed"
+        ]
+        cmd = [
+            py_exe, script,
+            "--dataset", ds, "--subject", str(subj), "--input-level", "bids",
+            "--n-components", str(ncomp), "--max-iter", "100",
+            "--cached-input", npz, "--no-summary",
+            "--amica-device", "gpu", "--competitor-device", "gpu",
+            "--amica-chunk-size", "auto", "--nvml-crosscheck", "--agreement-mode",
+            "--out-tag", "gpu",
+            "--skip", *skip,
+        ]
+        if keep == "amica_python_jax_mixed":
+            cmd.append("--include-mixed")
+        tasks.append({
+            "task_id": f"{ds}_{keep}",
+            "impl": keep,
+            "impl_idx": impl_idx,
+            "round_idx": r_idx,
+            "env": {
+                "AMICA_COMPARATOR_RESULTS": f"{out_base}/{ds}",
+                "XLA_PYTHON_CLIENT_PREALLOCATE": "false",
+            },
+            "cmd": cmd,
+        })
+
+Path(manifest_out).write_text(json.dumps(tasks, indent=2), encoding="utf-8")
+print(f"[submit_cross_recording_gpu] generated {len(tasks)} packed TamIA GPU tasks -> {manifest_out}")
+PYGEN
+
+python "$SLURM_SUBMIT_DIR/packed_node_runner.py" \
+    --mode gpu \
+    --n-gpus 4 \
+    --total-cores 48 \
+    --manifest "$MANIFEST_JSON" \
+    --out-manifest "${OUT_BASE}/batch_manifest_crossrec_gpu_${SLURM_JOB_ID:-local}.json" \
+    --log-dir "${OUT_BASE}/slot_logs_gpu" \
+    --tmp-root "$TMP_WORK" \
+    --fill-idle-slots
+
+python "$SLURM_SUBMIT_DIR/../comparator/audit_mixed_vs_f64.py" \
+    --mode comparator \
+    --root "$OUT_BASE"
+
+echo "=== DONE packed TamIA cross-recording GPU agreement. Results under $OUT_BASE/ ==="

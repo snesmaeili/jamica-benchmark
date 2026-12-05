@@ -183,14 +183,16 @@ produced a *negative* per-iteration cost in an earlier GPU campaign.
 
 ## Profiling the package itself
 
-These ship with the package rather than living here, because they profile it
-rather than compare it:
+These profiling scripts live in the `jamica` repository under `benchmarks/`
+(`jamica` PR #56 moved them out of the installed package), rather than here,
+because they profile `jamica` itself rather than comparing implementations.
+Run them from a `jamica` repository checkout:
 
 ```bash
-python -m jamica.benchmark.profile_cpu       # where an iteration's time goes
-python -m jamica.benchmark.profile_memory    # where a fit's peak memory goes
-python -m jamica.benchmark.profile_scaling   # how cost scales with samples and rank
-python scripts/regression_vs_ref.py         # this checkout vs any baseline commit
+python benchmarks/profile_cpu.py       # where an iteration's time goes
+python benchmarks/profile_memory.py    # where a fit's peak memory goes
+python benchmarks/profile_scaling.py   # how cost scales with samples and rank
+python scripts/regression_vs_ref.py    # this checkout vs any baseline commit
 ```
 
 `regression_vs_ref.py` is the one to reach for when asking whether an

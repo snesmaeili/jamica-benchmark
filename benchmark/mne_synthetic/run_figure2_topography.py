@@ -581,6 +581,7 @@ def run(
     config_path: Path,
     output_dir: Path,
     *,
+    data_seed: int = DATA_SEED,
     force_regenerate: bool = False,
     warmup_jit: bool = True,
 ) -> dict:
@@ -594,7 +595,7 @@ def run(
     bundle = generate(
         config,
         condition_id="clean",
-        seed=DATA_SEED,
+        seed=int(data_seed),
         cache_dir=cache_dir,
         force=force_regenerate,
         verbose=True,
@@ -676,7 +677,7 @@ def run(
             "forward_orientation": config["forward"]["orientation"],
             "condition": "clean",
             "source_waveform": config["sources"]["waveform"],
-            "data_seed": DATA_SEED,
+            "data_seed": int(data_seed),
             "n_true_sources": n_components,
             "n_channels": len(raw.ch_names),
             "channel_names": list(raw.ch_names),
@@ -794,9 +795,16 @@ def main() -> None:
         default=THIS_DIR / "configs" / "benchmark_v2.json",
     )
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--data-seed", type=int, default=DATA_SEED,
+                        help=f"Synthetic data generation seed (default: {DATA_SEED})")
     parser.add_argument("--force-regenerate", action="store_true")
     args = parser.parse_args()
-    result = run(args.config, args.output_dir, force_regenerate=args.force_regenerate)
+    result = run(
+        args.config,
+        args.output_dir,
+        data_seed=args.data_seed,
+        force_regenerate=args.force_regenerate,
+    )
     print(json.dumps(result, indent=2))
 
 

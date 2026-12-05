@@ -1,4 +1,10 @@
 #!/bin/bash
+# ==============================================================================
+# STATUS: REMOVED FROM CAMPAIGN (Review A, Decision 3)
+# ==============================================================================
+# The single-model seed-robustness study (125 H100 tasks; ~5.0 GPU-h exp /
+# 187.5 GPU-h cap) has been DROPPED from the paper. Do NOT submit.
+# ==============================================================================
 # Initialisation robustness of the single-model benchmark (Discussion, Table
 # tennis): the 25 ds004505 participants refitted from five random seeds each,
 # same protocol as submit_jax_gpu_v3.sh (3,000 iterations, 64 PCs, JAX-GPU).

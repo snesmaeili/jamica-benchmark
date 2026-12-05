@@ -2,28 +2,29 @@
 # Shared configuration for the local-machine benchmark scripts.
 #
 # The cluster side has fir_env.sh; this is its counterpart for a workstation or
-# laptop. Everything is overridable from the environment, so a collaborator with
-# a different layout sets variables rather than editing scripts.
+# laptop (POSIX Linux/macOS and Git Bash/MSYS on Windows). Everything is
+# overridable from the environment so a collaborator with a different layout
+# sets variables rather than editing scripts.
 #
 # Source it, do not execute it:  source env.sh
 
-# Where the package under test lives. The runner imports `amica` from whichever
-# interpreter AMICA_PYTHON_VENV points at, so an editable install of this repo
-# is what makes local changes visible to the benchmark.
-: "${AMICA_REPO:=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../amica-python" && pwd)}"
 : "${BENCH_REPO:=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+: "${AMICA_REPO:=$(cd "$BENCH_REPO/../jamica" 2>/dev/null && pwd || echo "$BENCH_REPO")}"
 
-# Interpreters. The competitors need their own environment: pAMICA requires
-# Python >= 3.12 and a newer torch than the older implementations were built
-# against, so it cannot share one with them unless that venv is already 3.12+.
-: "${AMICA_PYTHON_VENV:=$AMICA_REPO/.venv-dev/Scripts/python.exe}"
-: "${COMPETITORS_VENV:=C:/amica-venvs/comp/Scripts/python.exe}"
-: "${PAMICA_VENV:=$COMPETITORS_VENV}"
+# Portable venv executable suffix (Windows Git Bash/MSYS vs POSIX).
+case "${OSTYPE:-$(uname -s)}" in
+    msys*|cygwin*|MINGW*|MSYS*) _VENV_PY="Scripts/python.exe" ;;
+    *)                          _VENV_PY="bin/python" ;;
+esac
 
-# MNE's sample dataset, used as the local fixture. Set this explicitly rather
-# than relying on MNE's stored config, which goes stale whenever the data moves
-# between drives and then fails in a way that looks like a benchmark bug.
-: "${MNE_DATASETS_SAMPLE_PATH:=E:/mne_data}"
+# Interpreters. Competitors live in dedicated venvs to isolate JAX vs PyTorch
+# and Python 3.11 vs 3.12 (pAMICA requires Python >= 3.12).
+: "${AMICA_PYTHON_VENV:=$BENCH_REPO/.venv/$_VENV_PY}"
+: "${COMPETITORS_VENV:=$BENCH_REPO/.venv_competitors/$_VENV_PY}"
+: "${PAMICA_VENV:=$BENCH_REPO/.venv_pamica/$_VENV_PY}"
+
+# MNE's sample dataset, used as the local fixture.
+: "${MNE_DATASETS_SAMPLE_PATH:=$HOME/mne_data}"
 
 # Fixture. 30 components x 166,800 samples is the shape the cross-implementation
 # comparison uses, so local numbers stay comparable with the published table.
@@ -38,6 +39,6 @@ export PY
 
 if [ ! -x "$PY" ]; then
     echo "env.sh: no interpreter at $PY" >&2
-    echo "  set AMICA_PYTHON_VENV to a python with an editable install of amica" >&2
+    echo "  set AMICA_PYTHON_VENV to a python with jamica installed" >&2
     return 1 2>/dev/null || exit 1
 fi

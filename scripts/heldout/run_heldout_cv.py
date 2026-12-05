@@ -202,6 +202,10 @@ def run(args):
             command=sys.argv, repositories=repositories
         ),
     }
+    from amica_python.benchmark.provenance import detect_jamica_commit
+    _j_commit, _j_commit_src = detect_jamica_commit()
+    payload["jamica_commit"] = _j_commit
+    payload["jamica_commit_source"] = _j_commit_src
     _atomic_write(args.output, payload)
 
     info = raw.info.copy()

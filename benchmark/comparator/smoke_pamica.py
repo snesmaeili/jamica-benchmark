@@ -54,33 +54,35 @@ def main() -> int:
     d, E = np.linalg.eigh(np.cov(X))
     X = (E @ np.diag(d ** -0.5) @ E.T) @ X
 
-    tmp = Path(tempfile.mkdtemp(prefix="pamica_smoke_"))
-    inp, outp = tmp / "input.npz", tmp / "result.json"
-    np.savez(inp, X=X)
+    with tempfile.TemporaryDirectory(prefix="pamica_smoke_") as tmp_str:
+        tmp = Path(tmp_str)
+        inp, outp = tmp / "input.npz", tmp / "result.json"
+        np.savez(inp, X=X)
 
-    cfg = {"max_iter": max_iter, "n_mix": 3, "lrate": 0.1, "do_newton": True, "seed": 0}
-    cmd = [sys.executable, str(RUNNER), "--input", str(inp),
-           "--output", str(outp), "--config", json.dumps(cfg)]
-    print(f"[smoke] device={device} {n_comp}x{n_samples} max_iter={max_iter}")
+        cfg = {"max_iter": max_iter, "n_mix": 3, "lrate": 0.1, "do_newton": True, "seed": 0}
+        cmd = [sys.executable, str(RUNNER), "--input", str(inp),
+               "--output", str(outp), "--config", json.dumps(cfg)]
+        print(f"[smoke] device={device} {n_comp}x{n_samples} max_iter={max_iter}")
 
-    cp = subprocess.run(cmd, capture_output=True, text=True, timeout=3600,
-                        env={**os.environ, "TORCH_DEVICE": device})
-    print("--- runner stdout ---")
-    print(cp.stdout.strip() or "(empty)")
-    if cp.returncode != 0:
-        print("--- runner stderr ---")
-        print(cp.stderr.strip()[-3000:])
-        print(f"FAIL: runner exited {cp.returncode}")
-        return 1
+        cp = subprocess.run(cmd, capture_output=True, text=True, timeout=3600,
+                            env={**os.environ, "TORCH_DEVICE": device})
+        print("--- runner stdout ---")
+        print(cp.stdout.strip() or "(empty)")
+        if cp.returncode != 0:
+            print("--- runner stderr ---")
+            print(cp.stderr.strip()[-3000:])
+            print(f"FAIL: runner exited {cp.returncode}")
+            return 1
 
-    res = json.loads(outp.read_text())
+        res = json.loads(outp.read_text())
+
     if "error" in res:
         print(f"FAIL: runner reported error: {res['error']}")
         return 1
 
     W = np.asarray(res["W"], dtype=float)
     print("\n--- result ---")
-    for k in ("implementation", "pamica_version", "device", "dtype", "n_iter",
+    for k in ("implementation", "pamica_version", "device", "dtype", "n_iter", "block_size",
               "fit_time_s", "ll_final", "ll_last_iterate", "stop_reason",
               "converged_before_cap", "peak_rss_gb", "delta_rss_gb", "peak_vram_gb"):
         print(f"  {k:22} {res.get(k)}")
@@ -93,7 +95,7 @@ def main() -> int:
     null = [k for k in keys
             if res.get(k) is None and k not in (
                 "peak_vram_gb", "nvml_peak_vram_gb", "nvml_post_init_gb",
-                "threads_observed", "threads_active_est",
+                "threads_observed", "threads_active_est", "block_size",
             )]
     if missing:
         problems.append(f"missing RESULT_KEYS: {missing}")

@@ -1,4 +1,11 @@
 #!/bin/bash
+# ==============================================================================
+# STATUS: REMOVED FROM CAMPAIGN (Review A, Decision 33)
+# ==============================================================================
+# Supplementary Figure S2 (figS2_computational_scaling) is CUT, and no other
+# figure or table uses submit_scaling_gpu.sh (~0.50 GPU-h exp / 1.50 GPU-h cap).
+# Do NOT submit.
+# ==============================================================================
 # Tier-2 scaling sweep (GPU): runtime (steady_iter_s) + peak VRAM vs n_samples (T) and vs
 # n_components (C), AMICA-JAX auto-chunk on one H100, ds004505 sub-01, low iter (per-iter runtime
 # is stable + peak memory is iteration-independent). Each config -> its own --output-dir.
