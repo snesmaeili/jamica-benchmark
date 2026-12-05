@@ -79,19 +79,17 @@ def entropy_histogram(
 ) -> float:
     """1D differential entropy from an unclipped histogram, in **bits** (base-2 log).
 
-    Shared D11 estimator used by ``complete_mir``, ``complete_mir_from_ica``,
-    and ``scripts/heldout/core.py::complete_mir_from_fitted_ica``:
+    Shared estimator used by ``complete_mir`` and ``complete_mir_from_ica``:
 
         h_MM_bits(X) = -sum_{p_k > 0} p_k * log2(p_k)
                        + (K_nonzero - 1) / (2 * N * ln 2)
                        + log2(bin_width)
 
-    Design (D11 / R4-05 / R5-09):
+    Design:
       * Base-2 logarithm (``np.log2``) directly in bits.
       * No ``±5 SD`` clipping: bins span ``[min(x), max(x)]`` so heavy-tailed
         ICA sources are not piled into boundary bins. The ``clip_sd`` parameter
-        is retained only for call-signature backwards compatibility (e.g.
-        ``scripts/heldout/core.py``) and is ignored.
+        is retained only for call-signature backwards compatibility and is ignored.
       * Miller-Madow first-order bias correction (Miller 1955; Paninski 2003)
         by default (``bias_correction="miller_madow"``; pass ``"none"`` for
         raw plug-in MLE).

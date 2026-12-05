@@ -19,7 +19,7 @@ and orthogonal QR ``w0`` across all solvers.
 Usage
 -----
     python benchmark/mne_synthetic/run_one_synthetic.py \\
-        --config benchmark/mne_synthetic/configs/benchmark_v2.json \\
+        --config benchmark/mne_synthetic/configs/benchmark.json \\
         --condition clean --seed 101 --method jax_gpu \\
         --results-dir results/v2
 

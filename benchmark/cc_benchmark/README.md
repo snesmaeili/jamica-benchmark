@@ -1,153 +1,101 @@
-# cc_benchmark — running the benchmark
+# `benchmark/cc_benchmark` — Cluster Benchmark Campaign
 
-## On Compute Canada (SLURM)
+Slurm submission scripts, environment guards, and lockfiles for the real-EEG,
+cross-implementation, memory, and block-size benchmark campaigns.
 
-Submit one job per backend via the `submit_*.sh` scripts.
-They read `fir_env.sh` for module loads, venv, and dataset paths.
+## Cluster Split & Environment Setup
 
-```bash
-sbatch submit_jax_gpu_v3.sh        # 25-subject array, H100, JAX-GPU
-sbatch submit_jax_cpu_v3.sh        # 25-subject array, JAX-CPU
-sbatch submit_numpy_cpu_v3.sh      # 25-subject array, NumPy-CPU
-sbatch submit_infomax_cpu_v3.sh    # baseline: MNE Infomax
-sbatch submit_picard_cpu_v3.sh     # baseline: Picard
-sbatch submit_fastica_cpu_v3.sh    # baseline: FastICA
-```
+- **`fir` (CPU):** `--account=rrg-kjerbi_cpu`, `--exclude=fc30620`, whole-node
+  exclusive (`192` cores), sources `fir_env.sh`.
+- **`tamia` (GPU):** `--account=aip-kjerbi`, `--partition=gpubase_bynode_b1`,
+  `--gpus-per-node=h100:4` (`48` CPUs), caches in `$SLURM_TMPDIR`,
+  `XLA_PYTHON_CLIENT_PREALLOCATE=false`, no `JAX_COMPILATION_CACHE_DIR`,
+  sources `tamia_env.sh`.
+- **Pin & release guarantee:** `pins.toml` pins `jamica` to
+  `08205729a8cddd27d8b2d010668cc8ca2bcbc769` (`version = "0.3.0"`,
+  `provisional = false`). `jamica v0.4.0` will be tagged from this commit with
+  zero `jamica/` code changes (`git diff 0820572 v0.4.0 -- jamica/` empty).
 
-Results land in `$AMICA_RESULTS_DIR` (defaults to `$SCRATCH/amica_python_validation_v3`).
-
----
-
-## Cross-implementation memory comparison (AMICA vs the other AMICA implementations)
-
-`submit_mem_compare.sh` (CPU peak RSS) and `submit_mem_gpu.sh` (GPU peak VRAM) compare
-AMICA-Python's memory against the other AMICA reimplementations — **pyamica**
-(DerAndereJohannes), **scott-huberty/amica**, **neuromechanist/pyAMICA**, and optionally the
-reference **Fortran AMICA 1.7**. AMICA-Python is measured in **both** configs (full-batch and
-chunked = its memory/speed dial). Peak RSS uses the `resource.getrusage` high-water mark; GPU
-VRAM uses each framework's allocator peak (XLA `peak_bytes_in_use` / torch
-`max_memory_allocated`) with preallocation/caching disabled. Memory is iteration-independent,
-so the comparison runs **1 subject at ~100 iter**.
+One-time setup on a login node:
 
 ```bash
-# 0) one-time: build the competitors venv (.venv_competitors) on the LOGIN node (an env build)
-bash setup_competitors.sh
-
-# 1) configure (account / BIDS_ROOT / dataset / subject) in env.local
-cp env.template env.local && nano env.local
-
-# 2) submit (fir #SBATCH defaults; override per-site with `sbatch --account=... --partition=... --gres=...`)
-sbatch submit_mem_compare.sh    # CPU: AMICA full-batch + chunked, pyamica, scott, neuromechanist[, Fortran]
-sbatch submit_mem_gpu.sh        # GPU: AMICA-JAX(auto) vs pyamica vs scott (VRAM)
+cp env.template env.local     # configure accounts, dataset roots, results dir
+bash setup_competitors.sh     # pyamica + scott-huberty/amica (py3.11)
+bash setup_pamica.sh          # sccn/pAMICA (py3.12)
+bash setup_neuromechanist.sh  # optional snapshot
 ```
 
-- **Dataset is configurable** via `AMICA_MEM_DATASET`: `mne_sample` for a zero-setup run any
-  user can do immediately (MNE auto-downloads the sample), or `ds004505` for the paper data.
-  `AMICA_MEM_SUBJECT` / `AMICA_MEM_NCOMP` / `AMICA_MEM_ITER` / `AMICA_MEM_CHUNK` tune the run.
-- **Fortran is optional**: export `AMICA17_BIN=/path/to/amica17` (built with `openmpi` +
-  `flexiblas`) to include it; otherwise it is skipped.
-- CPU results land under `…/comparator/cpu/`, GPU under `…/comparator/gpu/`.
-- **Aggregate + figure run locally** (the cluster is compute-only) — `rsync` the JSONs back, then:
+## Real-EEG Scripts
 
-  ```bash
-  python benchmark/comparator/aggregate_pilot.py --root <results>/comparator/cpu --impls all
-  python benchmark/comparator/plot_pilot.py      --root <results>/comparator/cpu
-  ```
-
-  producing the runtime + peak-RSS (absolute/delta) + VRAM figure (fig12) and the per-impl CSVs.
-
----
-
-## Locally (e.g. RTX 4070)
-
-The runner is a normal Python script — no SLURM needed.
-
-### Quick smoke test (MNE sample data, auto-downloads ~1.5 GB)
+### TamIA GPU (`timing_valid=true`)
 
 ```bash
-cd /path/to/amica-python
-AMICA_COMPUTE_DIPOLES=0 \
-  .venv/bin/python -m amica_python.benchmark.runner \
-    --dataset mne \
-    --subject 1 \
-    --backend jax \
-    --device gpu \
-    --n-iter 3000 \
-    --schema-version v3 \
-    --output-dir ./local_results
+sbatch submit_jax_gpu.sh                  # ds004505 (25 subjects, f64)
+sbatch submit_jax_gpu_ds004504.sh         # ds004504 (29 subjects, f64)
+sbatch submit_jax_gpu_ds004621.sh         # ds004621 (42 subjects, f64)
+sbatch submit_jax_gpu_realeeg_mixed.sh    # all 96 recordings, mixed precision
 ```
 
-### Full benchmark on ds004505 (actual paper data)
+### `fir` CPU — Quality-Only (`timing_valid=false`) vs Timed (`timing_valid=true`)
 
-**One-time dataset download** (~10 GB total for 25 subjects):
+- **Quality-only (48 fits/node, `AMICA_TIMING_VALID=0`, reason `"48 fits per node; 8645355"`):**
+  `submit_realeeg_cpu_unified.sh` (preferred unified batch across all 3 cohorts),
+  or per-method scripts `submit_{jax,numpy,picard,infomax,fastica}_cpu.sh`,
+  `submit_comparators_ds004504.sh`, `submit_comparators_ds004621.sh`.
+  `amica_python.benchmark.aggregate` retains quality metrics and nulls runtime
+  columns on `timing_valid=false` rows in `benchmark_results.csv`.
+- **Valid real-EEG CPU timing (8 fits/node, 1 per NUMA domain, `AMICA_TIMING_VALID=1`):**
+  `submit_realeeg_cpu_timed.sh` (5 representative recordings × 6 methods,
+  aggregated into `benchmark_timing_results.csv`).
+
+## Cross-Implementation Timing, Memory & Sweeps (`timing_valid=true`)
 
 ```bash
-.venv/bin/python -c "
-import openneuro
-openneuro.download('ds004505', target_dir='/your/path/ds004505')
-"
+# Iteration curves (fir 8/node + Fortran alone; tamia 4x H100)
+sbatch submit_iter_curve_cpu.sh
+sbatch submit_iter_curve_extra_cpu.sh
+sbatch submit_iter_curve_gpu.sh
+sbatch submit_iter_curve_extra_gpu.sh
+
+# Memory checks (CPU RSS + GPU VRAM)
+sbatch submit_mem_recheck.sh              # fir
+sbatch submit_mem_gpu.sh                  # tamia
+
+# Interference verification checks
+sbatch submit_interference_check_cpu.sh
+sbatch submit_interference_check_cpu_layouts.sh
+sbatch submit_interference_check_cpu_numa8.sh
+sbatch submit_interference_check_cpu_4c48.sh
+sbatch submit_interference_check_gpu.sh
+
+# Block-size & 65k iteration sweeps
+cd sweep
+sbatch submit_chunk_sweep_cpu.sh
+sbatch submit_chunk_sweep_cpu_fortran.sh
+sbatch submit_iter_sweep_65k_cpu.sh
+sbatch submit_iter_sweep_65k_cpu_fortran.sh
+sbatch submit_numpy_sweep_optA_cpu.sh
+sbatch submit_chunk_sweep_gpu.sh
+sbatch submit_iter_sweep_65k_gpu.sh
 ```
 
-**Run one subject:**
+## Results Storage & Aggregation
 
-```bash
-export BIDS_ROOT_DS4505=/your/path/ds004505
-
-AMICA_COMPUTE_DIPOLES=0 \
-  .venv/bin/python -m amica_python.benchmark.runner \
-    --dataset ds004505 \
-    --subject 1 \
-    --backend jax \
-    --device gpu \
-    --n-iter 3000 \
-    --input-level bids \
-    --schema-version v3 \
-    --output-dir ./local_results
-```
-
-**Run all 25 subjects (sequential):**
-
-```bash
-for i in $(seq 1 25); do
-  AMICA_COMPUTE_DIPOLES=0 \
-    .venv/bin/python -m amica_python.benchmark.runner \
-      --dataset ds004505 --subject $i \
-      --backend jax --device gpu --n-iter 3000 \
-      --input-level bids --schema-version v3 \
-      --output-dir ./local_results
-done
-```
-
-### Aggregate results into CSVs
+Outputs write to `$SCRATCH` (purged after ~60 days idle), should be copied to
+`/project` + local storage on completion, and will be archived on Zenodo at
+publication. No result files are committed to this repository.
 
 ```bash
 python -m amica_python.benchmark.aggregate \
-    --results-dir ./local_results --output-dir ./local_results
+  --results-dir "$AMICA_RESULTS_DIR" --output-dir "$AMICA_RESULTS_DIR"
 ```
 
-This writes the three CSVs the figure scripts consume: `benchmark_results.csv`,
-`component_metrics.csv`, `iteration_trace.csv`.
+## Local Smoke Run (No Slurm)
 
----
-
-## Key flags
-
-| Flag | Default | Notes |
-|---|---|---|
-| `--dataset` | `mne` | `mne` (sample) or `ds004505` (paper benchmark) |
-| `--subject` | `1` | 1–25 for ds004505; ignored for `mne` |
-| `--backend` | `jax` | `jax` or `numpy` |
-| `--device` | `cpu` | `cpu` or `gpu` |
-| `--n-iter` | `500` | Paper used `3000` |
-| `--input-level` | `auto` | `bids` for paper-exact preprocessing |
-| `--schema-version` | `legacy` | `v3` for paper-compatible JSON |
-| `--output-dir` | `$AMICA_RESULTS_DIR` or `./results` | Where JSON files land |
-
-## Caveats
-
-- `AMICA_COMPUTE_DIPOLES=0` skips MRI dipole fitting (needs fsaverage + slow BEM).
-  Set to `1` only if you have `mne-icalabel` + a headmodel available.
-- `n_components` defaults to `min(64, n_channels)`.
-  If OOM on consumer GPU, reduce with a code edit in `runner.py:run_benchmark`.
-- MNE sample has ~60 EEG channels — fine for RTX 4070 (8 GB).
-- ds004505 subjects typically have 118 channels → 64 components (capped).
+```bash
+AMICA_COMPUTE_DIPOLES=0 \
+  python -m amica_python.benchmark.runner \
+    --dataset mne --subject 1 \
+    --backend jax --device cpu --n-iter 100 \
+    --output-dir /tmp/jamica_smoke_out
+```

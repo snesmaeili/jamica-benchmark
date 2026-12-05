@@ -2,17 +2,20 @@
 """Create the prespecified Python/Fortran parity manifest.
 
 Covers:
-  - 12 single-model deterministic synthetic cells (category=single_model)
+  - 12 single-model deterministic synthetic cells (category=single_model; K=3
+    Newton fixed-init runs 2,000 iterations per the manuscript protocol)
   - 6 symmetric multi-model cells (category=symmetric_single_model_check;
     M in {2,3} x 3 seeds under fix_init=1 where EM symmetry collapses all M
-    models to identical copies of the single model — NOT true multi-model
-    separation; see docs/backlog/parity.md R3-02)
+    models identically)
   - 1 independent-sphering rectangular-PCA synthetic cell (category=single_model)
   - 5 free-init single-model synthetic cells (category=free_init, seeds 0..4)
-  - 1 real-EEG rectangular-PCA cell (category=single_model, ds004505 sub-01 pcakeep=32)
+  - 1 real-EEG rectangular-PCA cell (category=single_model, ds004505 sub-01,
+    64 PCs, 100 iterations per the manuscript protocol)
+  - 2 Fortran build-variant check cells (seeding_only, seeding_reduction_guards;
+    paired with single_K3_newton_no-reject which uses all_four_changes)
   - 1 GPU-vs-Fortran cell (category=gpu, device=gpu, K=3, newton, fix_init=1)
 
-CPU cells occupy contiguous task indices 1..25; the GPU cell is index 26.
+CPU cells occupy contiguous task indices 1..27; the GPU cell is index 28.
 """
 
 from __future__ import annotations
@@ -23,10 +26,11 @@ from pathlib import Path
 
 
 def manifest_rows():
-    # 1..12: Original 12 single-model deterministic synthetic cells
+    # 1..12: 12 single-model deterministic synthetic cells (K=3 Newton fixed-init = 2,000 iters)
     for num_mix in (1, 3, 5):
         for do_newton in (True, False):
             for do_reject in (False, True):
+                max_iter = 2000 if (num_mix == 3 and do_newton and not do_reject) else 200
                 yield {
                     "cell_id": (
                         f"single_K{num_mix}_"
@@ -44,12 +48,10 @@ def manifest_rows():
                     "pcakeep": 6,
                     "device": "cpu",
                     "seed": 42,
-                    "max_iter": 200,
+                    "max_iter": max_iter,
+                    "fortran_build_variant": "all_four_changes",
                 }
-    # 13..18: 6 fix_init=1 multi-model cells — explicitly labelled
-    # symmetric_single_model_check because fix_init=1 collapses all M models
-    # identically under EM symmetry (no true multi-model parity claim until
-    # jamica supports 3D per-model initialization; docs/backlog/parity.md:8).
+    # 13..18: 6 fix_init=1 symmetric multi-model check cells
     for num_models in (2, 3):
         for seed in (0, 1, 2):
             yield {
@@ -66,6 +68,7 @@ def manifest_rows():
                 "device": "cpu",
                 "seed": seed,
                 "max_iter": 300,
+                "fortran_build_variant": "all_four_changes",
             }
     # 19: Independent ZCA sphering + rectangular PCA (pcakeep=4 < 8 channels)
     yield {
@@ -82,6 +85,7 @@ def manifest_rows():
         "device": "cpu",
         "seed": 42,
         "max_iter": 200,
+        "fortran_build_variant": "all_four_changes",
     }
     # 20..24: 5 free-init synthetic cells (converged-solution parity with spread)
     for seed in range(5):
@@ -99,10 +103,11 @@ def manifest_rows():
             "device": "cpu",
             "seed": seed,
             "max_iter": 500,
+            "fortran_build_variant": "all_four_changes",
         }
-    # 25: Real-EEG rectangular PCA (ds004505 sub-01, pcakeep=32 < n_channels, indep ZCA sphere)
+    # 25: Real-EEG rectangular PCA (ds004505 sub-01, 64 PCs, 100 iterations per paper)
     yield {
-        "cell_id": "real_ds004505_sub01_pca32_newton",
+        "cell_id": "real_ds004505_sub01_pca64_newton",
         "category": "single_model",
         "fixture_type": "ds004505_sub01",
         "num_models": 1,
@@ -111,12 +116,31 @@ def manifest_rows():
         "do_reject": 0,
         "fix_init": 1,
         "shared_sphere": 0,
-        "pcakeep": 32,
+        "pcakeep": 64,
         "device": "cpu",
         "seed": 42,
-        "max_iter": 200,
+        "max_iter": 100,
+        "fortran_build_variant": "all_four_changes",
     }
-    # 26: GPU-vs-Fortran parity cell
+    # 26..27: Additional Fortran build-variant checks (seeding_only, seeding_reduction_guards)
+    for variant in ("seeding_only", "seeding_reduction_guards"):
+        yield {
+            "cell_id": f"single_K3_newton_build_{variant}",
+            "category": "fortran_build_variant",
+            "fixture_type": "synthetic",
+            "num_models": 1,
+            "num_mix": 3,
+            "do_newton": 1,
+            "do_reject": 0,
+            "fix_init": 1,
+            "shared_sphere": 1,
+            "pcakeep": 6,
+            "device": "cpu",
+            "seed": 42,
+            "max_iter": 2000,
+            "fortran_build_variant": variant,
+        }
+    # 28: GPU-vs-Fortran parity cell
     yield {
         "cell_id": "gpu_K3_newton_no-reject",
         "category": "gpu",
@@ -131,6 +155,7 @@ def manifest_rows():
         "device": "gpu",
         "seed": 42,
         "max_iter": 200,
+        "fortran_build_variant": "all_four_changes",
     }
 
 

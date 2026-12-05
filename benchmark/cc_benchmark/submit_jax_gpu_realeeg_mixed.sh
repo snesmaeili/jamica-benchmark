@@ -30,7 +30,7 @@
 #SBATCH --array=0-2
 #SBATCH --output=%x-%A_%a.out
 #SBATCH --error=%x-%A_%a.err
-set -o pipefail
+set -euo pipefail
 
 cd "$SLURM_SUBMIT_DIR"          # benchmark/cc_benchmark/
 source tamia_env.sh || exit 1

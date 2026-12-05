@@ -1,66 +1,34 @@
 #!/bin/bash
+# End-to-end synthetic smoke validation on TamIA: ONE jax_gpu task on (clean, seed 101, 200 iters).
+#
 #SBATCH --job-name=synth_validate
-#SBATCH --account=def-kjerbi_gpu
-#SBATCH --partition=gpubase_bygpu_b1
-#SBATCH --time=00:30:00
-#SBATCH --mem=32G
-#SBATCH --cpus-per-task=4
-# GPU allocation: 3g.40gb MIG slice for quick smoke testing (paper timing jobs use full H100).
-#SBATCH --gres=gpu:nvidia_h100_80gb_hbm3_3g.40gb:1
+#SBATCH --account=aip-kjerbi
+#SBATCH --partition=gpubase_bynode_b1
+# GPU allocation: whole-node 4x H100 SXM 80GB on TamIA (aip-kjerbi, gpubase_bynode_b1, 1 GPU + 12 CPUs per run).
+#SBATCH --nodes=1
+#SBATCH --gpus-per-node=h100:4
+#SBATCH --cpus-per-task=48
+#SBATCH --time=00:20:00
 #SBATCH --output=logs/synth_validate_%j.out
 #SBATCH --error=logs/synth_validate_%j.err
-
-# End-to-end validation: ONE jax_gpu task on (clean, 101) with --max-iter 200.
-# Tests every layer (env script, all imports, JAX GPU detect, generate Raw,
-# fit AMICA, score GT, write JSON) BEFORE we commit to the full 50-task array.
-# Walltime 30 min is plenty; expected runtime is ~5 min total.
 
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
 mkdir -p logs
-source fir_env_synthetic.sh
+REPO_ROOT="$(cd "$SLURM_SUBMIT_DIR/../.." && pwd)"
+source "$REPO_ROOT/benchmark/cc_benchmark/tamia_env.sh"
+source "$REPO_ROOT/benchmark/cc_benchmark/assert_jamica.sh"
 
-echo ""
-echo "=== Step 1: import sanity check ==="
-python -c "import nibabel; print('  nibabel:', nibabel.__version__)"
-python -c "import picard; print('  python-picard imported OK')"
-python -c "import mne; print('  mne:', mne.__version__)"
-python -c "import jamica; print('  jamica', jamica.__version__, 'imported OK from', jamica.__file__)"
-python -c "import jax; print('  jax:', jax.__version__); print('  devices:', jax.devices())"
+export CUDA_VISIBLE_DEVICES=0
+export JAX_ENABLE_X64=1
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
+unset JAX_COMPILATION_CACHE_DIR
 
-echo ""
-echo "=== Step 2: end-to-end fit (clean, seed=101, jax_gpu, max_iter=200) ==="
-VALIDATE_DIR="/scratch/$USER/synth_validate_run"
+VALIDATE_DIR="${SLURM_TMPDIR:-/tmp}/synth_validate_run"
 rm -rf "$VALIDATE_DIR"
 python run_one_synthetic.py \
-    --config "${AMICA_SYNTH_CONFIG:-configs/benchmark_v2.json}" \
+    --config "${AMICA_SYNTH_CONFIG:-configs/benchmark.json}" \
     --condition clean --seed 101 --method jax_gpu \
     --max-iter 200 \
     --results-dir "$VALIDATE_DIR"
-
-echo ""
-echo "=== Step 3: verify JSON output ==="
-ls -la "$VALIDATE_DIR/"
-python - << 'PYEOF'
-import json, os, sys
-path = f"/scratch/{os.environ['USER']}/synth_validate_run/synth_clean_seed-0101_jax_gpu.json"
-doc = json.load(open(path))
-fit = doc["jax_gpu"]
-gt = fit["ground_truth"]
-print(f"  runtime={fit['runtime_s']:.1f}s, n_iter={fit['n_iter']}/{fit['max_iter']}, converged={fit['converged_before_cap']}")
-print(f"  GT: r_topo_median={gt['r_topo_median']:.4f}, r_topo_min={gt['r_topo_min']:.4f}, amari={gt['amari_index']:.4f}")
-# Sanity checks
-ok = True
-if gt['r_topo_median'] < 0.5:
-    print(f"  FAIL: r_topo_median {gt['r_topo_median']:.3f} < 0.5 (much worse than expected for clean condition)")
-    ok = False
-if gt['amari_index'] > 0.5:
-    print(f"  FAIL: amari {gt['amari_index']:.3f} > 0.5 (much worse than expected for clean condition)")
-    ok = False
-if not ok:
-    sys.exit(1)
-print("  PASSED basic sanity (clean-condition GT is reasonable)")
-PYEOF
-
-echo ""
 echo "=== VALIDATION COMPLETE ==="

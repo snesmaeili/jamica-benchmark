@@ -24,7 +24,7 @@ _HERE = Path(__file__).resolve().parent
 # producers lived in the Overleaf clone. The file is carried here and is
 # byte-identical, so read the copy in this repository rather than a sibling
 # checkout that a collaborator will not have.
-SRC = REPO_ROOT / "benchmark/zenodo_figures/estimates_realeeg.csv"
+SRC = _WORKSPACE / "estimates_realeeg.csv"
 DEST = out("tab_secondary_outcomes.tex")
 
 DATASET_DISPLAY = {
@@ -69,7 +69,13 @@ def fmt_signed(value: float, digits: int = 3) -> str:
     return f"{value:+.{digits}f}"
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    import argparse
+    from _paths import add_path_args, configure_paths
+    ap = argparse.ArgumentParser()
+    add_path_args(ap)
+    args, _ = ap.parse_known_args(argv)
+    configure_paths(args.results_root, args.out)
     rows = list(csv.DictReader(SRC.open(encoding="utf-8")))
     index = {(r["dataset"], r["comparator"], r["metric"]): r for r in rows}
 

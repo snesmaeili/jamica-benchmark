@@ -26,10 +26,10 @@ _HERE = Path(__file__).resolve().parent
 DEST = out("tab_synthetic_recovery.tex")
 
 ROOTS = {
-    ("Laplacian", "3k"): "results/v030/agg/synth/amica_python_synthetic_v1",
-    ("Laplacian", "10k"): "results/v030/agg/synth/amica_python_synthetic_v1_lap_amica10k",
-    ("Mixture", "3k"): "results/v030/agg/synth/amica_python_synthetic_v1_mixed",
-    ("Mixture", "10k"): "results/v030/agg/synth/amica_python_synthetic_v1_mixed_amica10k",
+    ("Laplacian", "3k"): "agg/synth/synthetic",
+    ("Laplacian", "10k"): "agg/synth/synthetic_amica10k",
+    ("Mixture", "3k"): "agg/synth/synthetic",
+    ("Mixture", "10k"): "agg/synth/synthetic_amica10k",
 }
 CONDITIONS = [("clean", "clean"), ("noise", "noise"), ("noise_eog", "noise+EOG"),
               ("noise_ecg", "noise+ECG"), ("full", "full")]
@@ -71,7 +71,13 @@ def cell(vals: list[float], digits: int) -> str:
     return f"${med:.{digits}f}$ (${q[2] - q[0]:.{digits}f}$)"
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    import argparse
+    from _paths import add_path_args, configure_paths
+    ap = argparse.ArgumentParser()
+    add_path_args(ap)
+    args, _ = ap.parse_known_args(argv)
+    configure_paths(args.results_root, args.out)
     # cell() renders an em-dash for an empty series, so with the synthetic
     # archive absent every cell in the table becomes "--" and only the summary
     # print at the end crashes, on an unrelated-looking StatisticsError. Check

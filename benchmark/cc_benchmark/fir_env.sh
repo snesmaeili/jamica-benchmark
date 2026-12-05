@@ -69,6 +69,10 @@ if [ -n "${AMICA_BENCH_VENV:-}" ]; then
     VENV_PATH="$AMICA_BENCH_VENV"
 elif [ -n "${AMICA_VENV:-}" ]; then
     VENV_PATH="$AMICA_VENV"
+elif [ -d "$REPO_ROOT/.venv_fir_cuda129_0820572" ]; then
+    VENV_PATH="$REPO_ROOT/.venv_fir_cuda129_0820572"
+elif [ -d "${_DEFAULT_SCRATCH}/jamica-benchmark/.venv_fir_cuda129_0820572" ]; then
+    VENV_PATH="${_DEFAULT_SCRATCH}/jamica-benchmark/.venv_fir_cuda129_0820572"
 elif [ -d "$REPO_ROOT/.venv_fir_cuda129" ]; then
     VENV_PATH="$REPO_ROOT/.venv_fir_cuda129"
 else

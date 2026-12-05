@@ -14,7 +14,7 @@
 #   * amica-python (scott-huberty):        e15e158 (v0.1.2, PyTorch EM + DAAREM)
 #   * pyamica (DerAndereJohannes):         a8a4d7e (v0.3.0, PyTorch)
 #   * Fortran AMICA 1.7 (patched):         fortran/amica17 (sha256 below)
-#   * jamica (snesmaeili/jamica:main):     ac8bbc3 (FROZEN campaign commit, #60 squash)
+#   * jamica (snesmaeili/jamica:main):     0820572 (FROZEN campaign commit, #62 squash)
 #
 # To adopt a newer upstream: change the pin here, rebuild via setup_*.sh (which
 # re-writes the lock), re-run the parity check, and re-record — numbers are not
@@ -81,13 +81,14 @@ packages = [
   { name = "pamica", module = "pamica", url = "https://github.com/sccn/pAMICA.git", commit = "d2edec8af67bc3a2285e43efe7ca33f04b096ada" },
 ]
 
-# .venv_fir_cuda129_ac8bbc3 / .venv_tamia_ac8bbc3 (Python 3.11, CUDA 12.9) —
+# .venv_fir_cuda129_0820572 / .venv_tamia_0820572 (Python 3.11, CUDA 12.9) —
 # `jamica`, the package under test, pinned to the FROZEN snesmaeili/jamica:main
-# commit ac8bbc3 (#60 squash; no jamica default changes before the benchmark campaign).
+# commit 0820572 (#62 squash; version "0.3.0" as pyproject.toml reports; at release
+# `git diff 0820572 v0.4.0 -- jamica/` must be empty).
 # fir_env.sh / tamia_env.sh activate AMICA_BENCH_VENV with `module purge && module load
 # StdEnv/2023 python/3.11 cuda/12.9`, and check_env.py verify asserts the installed
 # commit on every job. Real-EEG comparator & ICLabel packages (python-picard,
-# scikit-learn, mne-icalabel, onnxruntime) are pinned in `stack` below (R4-17).
+# scikit-learn, mne-icalabel, onnxruntime) are pinned in `stack` below.
 # Note: Alliance StdEnv/2023 Gentoo Python (cp311) disables PyPI manylinux
 # binary tags and carries onnxruntime {1.17.3, 1.18.0, 1.22.1, 1.23.2}+cc
 # in its wheelhouse, so onnxruntime is pinned to 1.23.2.
@@ -97,5 +98,5 @@ python = "3.11"
 modules = { StdEnv = "2023", python = "3.11", cuda = "12.9" }
 stack = { jax = "0.10.2", jaxlib = "0.10.2", numpy = "2.4.2", scipy = "1.17.0", mne = "1.12.1", mne-bids = "0.19.0", nibabel = "5.3.2", python-picard = "0.8.2", scikit-learn = "1.8.0", mne-icalabel = "0.10.0", onnxruntime = "1.23.2" }
 packages = [
-  { name = "jamica", module = "jamica", version = "0.3.0", install = "git", url = "https://github.com/snesmaeili/jamica.git", commit = "ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c", provisional = false, frozen_note = "Frozen jamica origin/main commit ac8bbc3 (#60 squash) for the paper benchmark campaign." },
+  { name = "jamica", module = "jamica", version = "0.3.0", install = "git", url = "https://github.com/snesmaeili/jamica.git", commit = "08205729a8cddd27d8b2d010668cc8ca2bcbc769", provisional = false, frozen_note = "Frozen jamica origin/main commit 0820572 (#62 squash) for the paper benchmark campaign." },
 ]

@@ -1,30 +1,27 @@
 #!/bin/bash
-#SBATCH --account=def-kjerbi_gpu
-#SBATCH --cpus-per-task=4
-#SBATCH --mem=32G
-# GPU allocation: full H100 for uncontended paper timing (smoke jobs use 3g.40gb MIG slice).
-#SBATCH --gres=gpu:h100:1
-#SBATCH --time=08:00:00
-#SBATCH --array=1-25
+#SBATCH --account=aip-kjerbi
+#SBATCH --partition=gpubase_bynode_b1
+# GPU allocation: whole-node 4x H100 SXM 80GB on TamIA (aip-kjerbi, gpubase_bynode_b1, 1 GPU + 12 CPUs per run).
+#SBATCH --nodes=1
+#SBATCH --gpus-per-node=h100:4
+#SBATCH --cpus-per-task=48
+#SBATCH --time=03:00:00
+#SBATCH --array=0-1
 #SBATCH --output=logs/%x-%A_%a.out
 #SBATCH --error=logs/%x-%A_%a.err
 
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
-source conf/narval.env
+source benchmark/cc_benchmark/tamia_env.sh
 export JAX_PLATFORMS=cuda
-# Ensure package-style imports (e.g. `from scripts.parity ...`) resolve when
-# invoked as `python -u <script>` (Python sets sys.path[0] to the script's dir,
-# not the project root).
-export PYTHONPATH="$SLURM_SUBMIT_DIR:${PYTHONPATH:-}"
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
+unset JAX_COMPILATION_CACHE_DIR
 
 mkdir -p logs
 
-# Export current array subject ID (e.g. sub-01) for array-aware scripts.
-SUBJECT=$(printf "sub-%02d" "$SLURM_ARRAY_TASK_ID")
-export SUBJECTS=$SUBJECT
-echo "=== $(date) === Job $SLURM_JOB_ID, task $SLURM_ARRAY_TASK_ID ($SUBJECT) ==="
+echo "=== $(date) === Job $SLURM_ARRAY_JOB_ID task $SLURM_ARRAY_TASK_ID on $(hostname) ==="
 echo "Script: $SCRIPT"
+echo "Args:   ${ARGS:-}"
 
 python -u "$SCRIPT" ${ARGS:-}
 

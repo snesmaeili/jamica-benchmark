@@ -1,45 +1,85 @@
-"""Where the figure and table producers read data from and write assets to.
+"""Shared path resolution for paper figure and table generators.
 
-These scripts were written inside the Overleaf clone, where the validation
-workspace happened to sit three or four levels up, so each one anchored itself
-with ``Path(__file__).parents[3]``. That anchor is meaningless here, and it was
-never checked -- a wrong parent count silently resolves to some other directory
-and the script fails later with a confusing "no such file".
+All benchmark results and generated manuscript outputs live OUTSIDE this git
+repository. Configure via CLI flags (``--results-root`` and ``--out``) or via
+environment variables:
 
-Two roots, both overridable, so the same script runs from a bare clone, from
-the validation workspace, or against an extracted data archive:
+``JAMICA_BENCH_RESULTS`` (fallback: ``AMICA_BENCH_DATA``)
+    Directory containing completed benchmark results from the cluster campaign
+    (on the cluster during runs: ``/scratch/$USER/...``; archived to
+    ``/project`` and local storage, and published to Zenodo at release).
 
-``DATA_ROOT``
-    Where the benchmark result trees live. Defaults to this repository, which
-    carries the small aggregated inputs. Point ``AMICA_BENCH_DATA`` at the
-    validation workspace or an extracted data archive to reach the bulk trees
-    (the multi-model ``.npz`` fits are ~485 MB and are not in git).
-
-``OUT_ROOT``
-    Where emitted ``.tex`` and figure files land. Defaults to
-    ``results/paper_assets/`` here rather than the Overleaf project root, so
-    running a producer never writes outside the repository by surprise. Set
-    ``AMICA_BENCH_TEX_OUT`` to the Overleaf clone to regenerate the manuscript
-    assets in place.
+``JAMICA_BENCH_OUT`` (fallback: ``AMICA_BENCH_TEX_OUT``)
+    Output directory for emitted PDFs, PNGs, and ``.tex`` tables. Defaults to
+    ``<results-root>/paper_assets`` so generated files never land inside the
+    repository tree.
 """
 
 from __future__ import annotations
 
+import argparse
 import os
+import tempfile
 from pathlib import Path
 
 # scripts/paper/figures/_paths.py -> figures -> paper -> scripts -> repo root
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
-DATA_ROOT = Path(os.environ.get("AMICA_BENCH_DATA") or REPO_ROOT).resolve()
 
-OUT_ROOT = Path(
-    os.environ.get("AMICA_BENCH_TEX_OUT") or REPO_ROOT / "results" / "paper_assets"
-).resolve()
+def _default_results_root() -> Path:
+    env_val = os.environ.get("JAMICA_BENCH_RESULTS") or os.environ.get("AMICA_BENCH_DATA")
+    if env_val:
+        return Path(env_val).expanduser().resolve()
+    return (Path(tempfile.gettempdir()) / "jamica_bench_results").resolve()
+
+
+def _default_out_root(results_root: Path) -> Path:
+    env_val = os.environ.get("JAMICA_BENCH_OUT") or os.environ.get("AMICA_BENCH_TEX_OUT")
+    if env_val:
+        return Path(env_val).expanduser().resolve()
+    return (results_root / "paper_assets").resolve()
+
+
+DATA_ROOT = _default_results_root()
+OUT_ROOT = _default_out_root(DATA_ROOT)
+
+
+def configure_paths(
+    results_root: str | Path | None = None,
+    out_root: str | Path | None = None,
+) -> tuple[Path, Path]:
+    """Update module-level ``DATA_ROOT`` and ``OUT_ROOT`` from CLI arguments."""
+    global DATA_ROOT, OUT_ROOT
+    if results_root is not None:
+        DATA_ROOT = Path(results_root).expanduser().resolve()
+    if out_root is not None:
+        OUT_ROOT = Path(out_root).expanduser().resolve()
+    elif results_root is not None and not (
+        os.environ.get("JAMICA_BENCH_OUT") or os.environ.get("AMICA_BENCH_TEX_OUT")
+    ):
+        OUT_ROOT = (DATA_ROOT / "paper_assets").resolve()
+    return DATA_ROOT, OUT_ROOT
+
+
+def add_path_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
+    """Attach standard ``--results-root`` and ``--out`` options to a CLI parser."""
+    parser.add_argument(
+        "--results-root",
+        type=Path,
+        default=None,
+        help="Root directory of benchmark results outside the repo (default: $JAMICA_BENCH_RESULTS).",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="Output directory for emitted figures/tables outside the repo (default: $JAMICA_BENCH_OUT or <results-root>/paper_assets).",
+    )
+    return parser
 
 
 def data(*parts: str) -> Path:
-    """Resolve a workspace-relative data path against ``DATA_ROOT``."""
+    """Resolve a relative data path against ``DATA_ROOT``."""
     return DATA_ROOT.joinpath(*parts)
 
 

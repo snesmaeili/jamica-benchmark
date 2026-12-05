@@ -23,7 +23,7 @@ from scipy.special import gammaln
 from _paths import DATA_ROOT as WORKSPACE, REPO_ROOT
 
 HERE = Path(__file__).resolve().parent
-RESULT_DIR = WORKSPACE / "ablation_results/m1_reject0"
+RESULT_DIR = WORKSPACE / "realeeg_f64/ds004505"
 JSON_PATH = RESULT_DIR / "benchmark_sub-01_hp1.0hz_jax_gpu.json"
 ICA_PATH = RESULT_DIR / "benchmark_sub-01_hp1.0hz_jax_gpu_ica.fif"
 RAW_PATH = (
@@ -31,8 +31,8 @@ RAW_PATH = (
     / "datasets/ds004505/raw_bids/sub-01/eeg"
     / "sub-01_task-TableTennis_eeg.fdt"
 )
-CSV_PATH = HERE / "fig1_empirical_densities.csv"
-AUDIT_PATH = HERE / "fig1_empirical_densities_audit.json"
+CSV_PATH = WORKSPACE / "fig1/fig1_empirical_densities.csv"
+AUDIT_PATH = WORKSPACE / "fig1/fig1_empirical_densities_audit.json"
 
 
 def sha256(path: Path) -> str:
@@ -59,7 +59,19 @@ def mixture_pdf(
     return output
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    import argparse
+    from _paths import add_path_args, configure_paths
+    global WORKSPACE, RESULT_DIR, CSV_PATH, AUDIT_PATH
+    ap = argparse.ArgumentParser()
+    add_path_args(ap)
+    args = ap.parse_args(argv)
+    data_root, out_root = configure_paths(args.results_root, args.out)
+    WORKSPACE = data_root
+    RESULT_DIR = data_root / "realeeg_f64/ds004505"
+    CSV_PATH = out_root / "fig1_empirical_densities.csv"
+    AUDIT_PATH = out_root / "fig1_empirical_densities_audit.json"
+    out_root.mkdir(parents=True, exist_ok=True)
     for path in (JSON_PATH, ICA_PATH, RAW_PATH):
         if not path.exists():
             raise FileNotFoundError(path)

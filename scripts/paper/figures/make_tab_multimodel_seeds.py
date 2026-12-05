@@ -18,8 +18,8 @@ _HERE = Path(__file__).resolve().parent
 DEST = out("tab_multimodel_seeds.tex")
 
 # jamica 0.3.0 campaign: ten seeds under one root (seed0 = the main-text control).
-PUBLISHED = _WS / "results/v030/fir/multimodel/synthetic/seed0/synthetic_summary.json"
-SEEDS_DIR = _WS / "results/v030/fir/multimodel/synthetic"
+PUBLISHED = _WS / "fir/multimodel/synthetic/seed0/synthetic_summary.json"
+SEEDS_DIR = _WS / "fir/multimodel/synthetic"
 
 
 # The table states "N of M seeds" in its own footnote, so a silently short run
@@ -66,7 +66,13 @@ def dll(run: dict, cond: str, H: int) -> float:
     return d[H]["ll"] - d[1]["ll"]
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    import argparse
+    from _paths import add_path_args, configure_paths
+    ap = argparse.ArgumentParser()
+    add_path_args(ap)
+    args, _ = ap.parse_known_args(argv)
+    configure_paths(args.results_root, args.out)
     runs = load_runs()
     rows = []
     for s in sorted(runs):

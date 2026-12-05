@@ -125,13 +125,31 @@ def _figure2_algorithm_name(method: str) -> str:
     return "AMICA-Python" if method.startswith("AMICA-Python") else method
 
 
+def _valid_timing_rows(bench_df: pd.DataFrame) -> pd.DataFrame:
+    """Return only rows with valid, finite fit runtimes.
+
+    Excludes any row stamped ``timing_valid == False`` (e.g. packed 48/node
+    real-EEG CPU quality runs). Valid CPU timing comes exclusively from
+    ``fixed_workload`` (``itercurve`` / ``itercurve_extra``) or
+    ``realeeg_cpu_timed`` (``benchmark_timing_results.csv``).
+    """
+    if bench_df.empty or "fit_runtime_s" not in bench_df.columns:
+        return bench_df.iloc[0:0].copy()
+    df = bench_df.copy()
+    if "timing_valid" in df.columns:
+        tv = df["timing_valid"]
+        valid_mask = tv.isna() | tv.map(
+            lambda v: str(v).strip().lower() not in {"false", "0", "no"}
+        )
+        df = df.loc[valid_mask].copy()
+    return df.dropna(subset=["fit_runtime_s"]).copy()
+
+
 def _algorithm_summary_for_quality(bench_df: pd.DataFrame) -> pd.DataFrame:
     """Across-subject algorithm means for Figure 2.
 
-    Figure 2 follows Frank 2022's algorithm-comparison framing. AMICA JAX-GPU
-    and NumPy-CPU are backend-parity checks, not independent ICA algorithms, so
-    they are collapsed to one AMICA point and one subject-algorithm observation
-    per subject in the cutoff regressions.
+    Quality panels omit ``fit_runtime_s`` so packed ``timing_valid=false``
+    real-EEG CPU rows (whose timing columns are nulled) render cleanly.
     """
     if "method" not in bench_df.columns:
         return pd.DataFrame()
@@ -140,7 +158,6 @@ def _algorithm_summary_for_quality(bench_df: pd.DataFrame) -> pd.DataFrame:
         for c in (
             "mir_kbits_s",
             "remnant_pmi_percent",
-            "fit_runtime_s",
             "iclabel_brain_percent",
             "n_iter_actual",
             "max_iter",
@@ -185,7 +202,6 @@ def _method_summary(bench_df: pd.DataFrame) -> pd.DataFrame:
         for c in (
             "mir_kbits_s",
             "remnant_pmi_percent",
-            "fit_runtime_s",
             "iclabel_brain_percent",
             "n_iter_actual",
             "max_iter",
@@ -803,7 +819,7 @@ def plot_quality_summary(
         figure2_comp_df["method"] = figure2_comp_df["method"].map(_figure2_algorithm_name)
 
     summary = _algorithm_summary_for_quality(bench_df)
-    required = {"method", "mir_kbits_s", "remnant_pmi_percent", "fit_runtime_s"}
+    required = {"method", "mir_kbits_s", "remnant_pmi_percent"}
     if summary.empty or not required.issubset(summary.columns):
         return None, "no methods with both MIR/PMI and near-dipolar data"
 
@@ -978,8 +994,6 @@ def plot_mir_comparison(bench_df: pd.DataFrame, out_dir: Path, captions_dir: Pat
             "remnant_pmi_percent_std",
             "iclabel_brain_percent",
             "iclabel_brain_percent_std",
-            "fit_runtime_s",
-            "fit_runtime_s_std",
             "n_iter_actual",
             "n_iter_actual_std",
             "max_iter",
@@ -1151,17 +1165,14 @@ def plot_mir_comparison(bench_df: pd.DataFrame, out_dir: Path, captions_dir: Pat
 def plot_runtime_summary(bench_df: pd.DataFrame, out_dir: Path, captions_dir: Path) -> tuple[Path | None, str]:
     """Figure 5: per-method fit runtime as median + IQR with per-subject dots.
 
-    Audit-driven change: the previous mean +/- SD was misleading for Infomax
-    (SD > mean from a single outlier subject), so we now report median (IQR)
-    with a strip of individual subject points and an explicit failed-to-
-    converge count drawn from ``converged_before_cap`` / ``n_iter_actual``.
+    Consumes ONLY ``timing_valid=true`` rows (``realeeg_cpu_timed``,
+    ``fixed_workload``, or TamIA GPU); rows stamped ``timing_valid=false`` are
+    excluded automatically.
     """
     set_paper_style()
-    if "fit_runtime_s" not in bench_df.columns:
-        return None, "no runtime data"
-    df_raw = bench_df.dropna(subset=["fit_runtime_s"]).copy()
+    df_raw = _valid_timing_rows(bench_df)
     if df_raw.empty:
-        return None, "no runtime data"
+        return None, "no valid timing data"
 
     group_cols = [c for c in ("method", "backend", "device") if c in df_raw.columns]
     # Build per-method stats (median + IQR + min/max + convergence failures).
@@ -1840,6 +1851,8 @@ def main():
     captions_dir = args.captions_dir or (out_dir / "captions")
 
     bench_df = pd.read_csv(results_dir / "benchmark_results.csv")
+    timing_path = results_dir / "benchmark_timing_results.csv"
+    timing_df = pd.read_csv(timing_path) if timing_path.exists() else _valid_timing_rows(bench_df)
     comp_df = pd.read_csv(results_dir / "component_metrics.csv")
     iter_path = results_dir / "iteration_trace.csv"
     iter_df = pd.read_csv(iter_path) if iter_path.exists() else pd.DataFrame()
@@ -1849,7 +1862,7 @@ def main():
     results["fig01"] = plot_cumulative_dipolarity(comp_df, bench_df, out_dir, captions_dir)
     results["fig02"] = plot_quality_summary(bench_df, comp_df, out_dir, captions_dir)
     results["fig04"] = plot_mir_comparison(bench_df, out_dir, captions_dir)
-    results["fig05"] = plot_runtime_summary(bench_df, out_dir, captions_dir)
+    results["fig05"] = plot_runtime_summary(timing_df, out_dir, captions_dir)
     if not iter_df.empty:
         results["fig07"] = plot_amica_convergence(iter_df, out_dir, captions_dir, bench_df=bench_df)
     results["fig08"] = plot_data_sufficiency(bench_df, out_dir, captions_dir)
@@ -1976,9 +1989,9 @@ def plot_comparator_runtime_memory(
     if bench_df.empty or not needed.issubset(bench_df.columns):
         return None, "no runtime/memory data"
 
-    df = bench_df.dropna(subset=["fit_runtime_s"]).copy()
+    df = _valid_timing_rows(bench_df)
     if df.empty:
-        return None, "no runtime data"
+        return None, "no valid runtime data"
 
     methods = sorted(df["method"].unique())
     devices = {

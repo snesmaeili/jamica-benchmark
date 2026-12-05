@@ -284,12 +284,14 @@ def test_capture_effective_chunk_size_with_fit_ica():
     assert prov["effective_chunk_size"] == 128
 
 
-def test_make_main_figures_imports_and_wires_s4():
+def test_make_main_figures_imports_and_valid_timing():
     fig_dir = REPO / "scripts" / "paper" / "figures"
     script_path = fig_dir / "make_main_figures.py"
     source = script_path.read_text(encoding="utf-8")
     ast.parse(source)
     assert "figdata/synth/amica-capsule" not in source
+    assert "load_scaling_rows" not in source
+    assert "make_supplementary_figure4" not in source
 
     if str(fig_dir) not in sys.path:
         sys.path.insert(0, str(fig_dir))
@@ -302,9 +304,11 @@ def test_make_main_figures_imports_and_wires_s4():
     assert mod.JAMICA_RELEASE["tree_digest"]["n_py_files"] > 0
     defaults = mod._amica_config_defaults()
     assert defaults["min_dll"] == 1e-9
+    assert hasattr(mod, "load_valid_timing_rows")
     main_src = inspect.getsource(mod.main)
-    assert "make_supplementary_figure4()" in main_src
-    assert "DEMO_NPZ" in main_src
+    assert "add_path_args" in main_src
+    paths_src = (fig_dir / "_paths.py").read_text(encoding="utf-8")
+    assert "--results-root" in paths_src and "--out" in paths_src
 
 
 def test_no_cuda_12_6_or_forbidden_accounts_in_runnable_code():
@@ -360,10 +364,10 @@ def test_comparator_pins_daarem_and_common_provenance():
     assert by_pkg["amica-python"]["commit"].startswith("e15e158")
     assert by_pkg["amica-python"]["version"] == "0.1.2"
     assert by_pkg["pyamica"]["commit"].startswith("a8a4d7e")
-    assert by_pkg["jamica"]["commit"] == "ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c"
+    assert by_pkg["jamica"]["commit"] == "08205729a8cddd27d8b2d010668cc8ca2bcbc769"
     assert by_pkg["jamica"]["install"] == "git"
     assert by_pkg["jamica"]["provisional"] is False
-    assert "ac8bbc3" in by_pkg["jamica"]["frozen_note"]
+    assert "0820572" in by_pkg["jamica"]["frozen_note"]
 
     impl_perf = (REPO / "benchmark" / "comparator" / "implementation_perf.py").read_text(encoding="utf-8")
     assert "scott_huberty_torch_daarem" in impl_perf
@@ -403,7 +407,7 @@ def test_gpu_scripts_use_explicit_h100_or_mig_gres_comment_and_xla_flags():
             bad.append(f"{rel}: missing {want_gres}")
         if "# GPU allocation:" not in text:
             bad.append(f"{rel}: missing '# GPU allocation:' comment")
-        sources_env = any(s in text for s in ("fir_env.sh", "tamia_env.sh", "fir_env_synthetic.sh", "reval_env.sh", "narval.env"))
+        sources_env = any(s in text for s in ("fir_env.sh", "tamia_env.sh", "fir_env_synthetic.sh"))
         if not sources_env:
             if "StdEnv/2023 python/3.11" not in text or "cuda/12.9" not in text:
                 bad.append(f"{rel}: missing StdEnv/2023 python/3.11 cuda/12.9")
@@ -427,13 +431,13 @@ def test_detect_jamica_commit_ignores_enclosing_repo_for_site_packages(monkeypat
             if name == "direct_url.json":
                 return json.dumps({
                     "url": "https://github.com/snesmaeili/jamica.git",
-                    "vcs_info": {"vcs": "git", "commit_id": "ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c"},
+                    "vcs_info": {"vcs": "git", "commit_id": "08205729a8cddd27d8b2d010668cc8ca2bcbc769"},
                 })
             return None
 
     monkeypatch.setattr(prov.importlib.metadata, "distribution", lambda name: _FakeDist())
     sha, src = prov.detect_jamica_commit(fake_file)
-    assert sha == "ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c"
+    assert sha == "08205729a8cddd27d8b2d010668cc8ca2bcbc769"
     assert src == "direct_url"
 
     # Also verify comparator runner package_identity() resolves direct_url.json cleanly
@@ -445,4 +449,4 @@ def test_detect_jamica_commit_ignores_enclosing_repo_for_site_packages(monkeypat
     monkeypatch.setattr(common_mod.importlib_metadata, "distribution", lambda name: _FakeDist())
     pkg_id = common_mod.package_identity("jamica", module_name="jamica")
     assert pkg_id["package_version"] == "0.3.0"
-    assert pkg_id["package_commit"] == "ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c"
+    assert pkg_id["package_commit"] == "08205729a8cddd27d8b2d010668cc8ca2bcbc769"

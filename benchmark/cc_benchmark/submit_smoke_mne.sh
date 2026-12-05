@@ -1,11 +1,13 @@
 #!/bin/bash
 #SBATCH --job-name=amica_smoke_mne
 #SBATCH --account=rrg-kjerbi_cpu
+#SBATCH --exclude=fc30620
 #SBATCH --time=00:30:00
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16G
 #SBATCH --output=%x-%j.out
 #SBATCH --error=%x-%j.err
+set -euo pipefail
 
 # Smoke test: MNE sample dataset, NumPy CPU, 50 iterations
 # Purpose: validate the full pipeline works before scaling up.

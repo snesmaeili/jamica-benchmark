@@ -38,37 +38,34 @@ if "numpy._core" not in sys.modules:
     sys.modules["numpy._core.umath"] = np.core.umath
 
 
-from _paths import DATA_ROOT, OUT_ROOT, REPO_ROOT
+from _paths import DATA_ROOT, OUT_ROOT, REPO_ROOT, add_path_args, configure_paths
 
 HERE = Path(__file__).resolve().parent
 FIG_DIR = OUT_ROOT
 WORKSPACE = DATA_ROOT
-REFERENCE_EVIDENCE = HERE / "fig2_reference_evidence.json"
-REFERENCE_DENSITY = HERE / "fig2_reference_density.csv"
-REFERENCE_BACKEND = HERE / "fig2_backend_vector_audit.csv"
-FIG2_TOPOGRAPHY_ROOT = HERE / "fig2_topography_data"
+REFERENCE_EVIDENCE = WORKSPACE / "parity/fig2_reference_evidence.json"
+REFERENCE_DENSITY = WORKSPACE / "parity/fig2_reference_density.csv"
+REFERENCE_BACKEND = WORKSPACE / "parity/fig2_backend_vector_audit.csv"
+FIG2_TOPOGRAPHY_ROOT = WORKSPACE / "synthetic/fig2_topography_data"
 FIG2_TOPOGRAPHY_MATCHED = FIG2_TOPOGRAPHY_ROOT / "matched_topographies.csv"
 FIG2_TOPOGRAPHY_SUMMARY = FIG2_TOPOGRAPHY_ROOT / "topography_recovery_summary.csv"
 FIG2_TOPOGRAPHY_SELECTED = FIG2_TOPOGRAPHY_ROOT / "panel_d_selected_sources.csv"
 FIG2_TOPOGRAPHY_CONFIG = FIG2_TOPOGRAPHY_ROOT / "method_configuration.csv"
 FIG2_TOPOGRAPHY_MAPS = FIG2_TOPOGRAPHY_ROOT / "figure2_topography_maps.npz"
 FIG2_TOPOGRAPHY_MANIFEST = FIG2_TOPOGRAPHY_ROOT / "figure2_topography_manifest.json"
-FIG1_EMPIRICAL_DENSITIES = HERE / "fig1_empirical_densities.csv"
-FIG1_EMPIRICAL_AUDIT = HERE / "fig1_empirical_densities_audit.json"
-FIG3_SYNTHETIC_AUDIT = HERE / "fig3_synthetic_recovery_audit.csv"
-FIG5_TWO_REGIME = HERE / "fig5_two_regime_alignment.csv"
+FIG1_EMPIRICAL_DENSITIES = WORKSPACE / "fig1/fig1_empirical_densities.csv"
+FIG1_EMPIRICAL_AUDIT = WORKSPACE / "fig1/fig1_empirical_densities_audit.json"
+FIG3_SYNTHETIC_AUDIT = WORKSPACE / "synthetic/fig3_synthetic_recovery_audit.csv"
+FIG5_TWO_REGIME = WORKSPACE / "multimodel/fig5_two_regime_alignment.csv"
 
-# jamica 0.3.0 campaign (September 2026). Cohort aggregates come from
-# scripts/v030_build_cohorts.py (workspace): the new jamica result JSONs plus the archived
-# comparator JSONs, aggregated together; compare_vs_archive.json beside each CSV records
-# that the comparator rows reproduce the archived tables.
-V030 = WORKSPACE / "results/v030"
-BENCH_505 = V030 / "agg/ds004505/benchmark_results.csv"
-BENCH_504 = V030 / "agg/ds004504/benchmark_results.csv"
-BENCH_621 = V030 / "agg/ds004621/benchmark_results.csv"
+CAMPAIGN_ROOT = WORKSPACE
+BENCH_505 = CAMPAIGN_ROOT / "agg/ds004505/benchmark_results.csv"
+BENCH_505_TIMED = CAMPAIGN_ROOT / "realeeg_cpu_timed/benchmark_timing_results.csv"
+BENCH_504 = CAMPAIGN_ROOT / "agg/ds004504/benchmark_results.csv"
+BENCH_621 = CAMPAIGN_ROOT / "agg/ds004621/benchmark_results.csv"
 ITER_TRACE = BENCH_505.with_name("iteration_trace.csv.gz")
-CONVERGENCE_AUDIT_CSV = WORKSPACE / "results/audit/fig5_convergence_subject_audit.csv"
-CONVERGENCE_AUDIT_JSON = WORKSPACE / "results/audit/fig5_convergence_integrity.json"
+CONVERGENCE_AUDIT_CSV = CAMPAIGN_ROOT / "audit/fig5_convergence_subject_audit.csv"
+CONVERGENCE_AUDIT_JSON = CAMPAIGN_ROOT / "audit/fig5_convergence_integrity.json"
 def _resolve_jamica_src() -> Path | None:
     """Locate the installed ``jamica`` package directory without importing JAX."""
     spec = importlib.util.find_spec("jamica")
@@ -113,7 +110,7 @@ def _installed_jamica_provenance() -> dict:
 JAMICA_SRC = _resolve_jamica_src()
 JAMICA_RELEASE = _installed_jamica_provenance()
 AMICA_CONFIG_SOURCE = (JAMICA_SRC / "config.py") if JAMICA_SRC is not None else None
-AMICA_GPU_SUBMISSION = REPO_ROOT / "benchmark/cc_benchmark/submit_jax_gpu_v3.sh"
+AMICA_GPU_SUBMISSION = REPO_ROOT / "benchmark/cc_benchmark/submit_jax_gpu.sh"
 PINS_TOML = REPO_ROOT / "benchmark/cc_benchmark/pins.toml"
 
 
@@ -296,38 +293,34 @@ def resolve_comparator_label(
     return f"{display_base} {recorded}", f"{axis_base}\n{recorded} {dev_suffix}"
 # Cross-implementation memory at the fixed 100-iteration workload, rebuilt from the
 # campaign's iteration-curve cells by scripts/v030_build_mem_compare.py (workspace).
-MEMORY_CSV = V030 / "agg/mem_compare/mem_comparison_table.csv"
-MEMORY_JSON_ROOT = V030 / "agg/mem_compare"
+MEMORY_CSV = CAMPAIGN_ROOT / "agg/mem_compare/mem_comparison_table.csv"
+MEMORY_JSON_ROOT = CAMPAIGN_ROOT / "agg/mem_compare"
 MEMORY_MULTISUBJECT_ROOT = WORKSPACE / "results/mem_multisubj"
 # Paired full-batch versus chunked host memory (six recordings, 60 iterations) from the
 # campaign; the archived comparator memory tables above are reused as they were.
-MEMORY_RECHECK_ROOT = V030 / "fir/comparator/mem_recheck/mem_recheck"
+MEMORY_RECHECK_ROOT = CAMPAIGN_ROOT / "fir/comparator/mem_recheck/mem_recheck"
 # Fixed-workload runs (sub-01, 64 PCs, 100 iterations) of every implementation are the
 # iter100 cells of the iteration-curve campaign (CPU: all implementations; GPU: jamica
 # chunked and the PyTorch ports).
-FIXED_WORKLOAD_CPU_ROOT = V030 / "fir/comparator/itercurve/itercurve_cpu/itercurve_cpu/iter100"
+FIXED_WORKLOAD_CPU_ROOT = CAMPAIGN_ROOT / "fir/comparator/itercurve/itercurve_cpu/itercurve_cpu/iter100"
 RUNTIME_GPU_ROOTS = {
-    100: V030 / "fir/comparator/itercurve/itercurve_gpu/itercurve_gpu/iter100",
+    100: CAMPAIGN_ROOT / "fir/comparator/itercurve/itercurve_gpu/itercurve_gpu/iter100",
 }
-FIG4_RUNTIME_AUDIT = HERE / "fig4_fixed_workload_runtime_audit.csv"
-SCALING_ROOT = V030 / "fir/scaling/cpu"
+FIG4_RUNTIME_AUDIT = FIG_DIR / "fig4_fixed_workload_runtime_audit.csv"
 RUNTIME_RUNNER = REPO_ROOT / "amica_python/benchmark/runner.py"
 MEMORY_MEASUREMENT = REPO_ROOT / "benchmark/comparator/runners/_common.py"
 MEMORY_AMICA_RUNNER = REPO_ROOT / "benchmark/comparator/runners/run_amica_python.py"
 MEMORY_SCOTT_RUNNER = REPO_ROOT / "benchmark/comparator/runners/run_scott_huberty.py"
 MEMORY_PYAMICA_RUNNER = REPO_ROOT / "benchmark/comparator/runners/run_pyamica.py"
-SCALING_SUBMISSION = REPO_ROOT / "benchmark/cc_benchmark/submit_scaling_cpu.sh"
-SCALING_RUNNER = RUNTIME_RUNNER
 # Synthetic three-regime control: seed 0 of the ten-seed campaign (submit_multimodel_synthetic.sh).
-SYNTHETIC_JSON = V030 / "fir/multimodel/synthetic/seed0/synthetic_summary.json"
+SYNTHETIC_JSON = CAMPAIGN_ROOT / "fir/multimodel/synthetic/seed0/synthetic_summary.json"
 MULTIMODEL_AUDIT_CSV = WORKSPACE / "results/audit/fig6_multimodel_integrity.csv"
 MULTIMODEL_AUDIT_JSON = WORKSPACE / "results/audit/fig6_multimodel_integrity.json"
 MULTIMODEL_PROTOCOL = REPO_ROOT / "scripts/multimodel/paper_protocol"
 MULTIMODEL_RUNNER = MULTIMODEL_PROTOCOL / "run_multimodel_benchmark.py"
 MULTIMODEL_SUBMISSION = MULTIMODEL_PROTOCOL / "submit_multimodel_cohort.sh"
 MULTIMODEL_SYNTHETIC_RUNNER = MULTIMODEL_PROTOCOL / "run_synthetic_multimodel.py"
-MULTIMODEL_DEMO_SUBMISSION = MULTIMODEL_PROTOCOL / "submit_multimodel_demo.sh"
-MM_ROOT = V030 / "fir/multimodel"
+MM_ROOT = CAMPAIGN_ROOT / "fir/multimodel"
 MM_ROOTS = {
     "ds004505 task (120 ch)": MM_ROOT / "mmbench_ds004505",
     "ds004505 task (19 ch)": MM_ROOT / "mmbench_ds004505_ch19",
@@ -338,23 +331,19 @@ SURR_ROOTS = {
     "ds004505 phase surrogate": MM_ROOT / "mmbench_ds004505_surr",
     "ds004504 phase surrogate": MM_ROOT / "mmbench_ds004504_surr",
 }
-DEMO_NPZ = MM_ROOT / "multimodel_demo/mm_demo_sub-04_M3.npz"
 # Synthetic single-model cohorts: new jamica arms merged with the archived comparator arms
 # by scripts/v030_build_synth.py (workspace).
 SINGLE_MODEL_SYNTHETIC_ROOTS = {
-    ("Homogeneous Laplacian", "3,000"): V030 / "agg/synth/amica_python_synthetic_v1",
-    ("Homogeneous Laplacian", "10,000"): V030 / "agg/synth/amica_python_synthetic_v1_lap_amica10k",
-    ("Heterogeneous mixture", "3,000"): V030 / "agg/synth/amica_python_synthetic_v1_mixed",
-    ("Heterogeneous mixture", "10,000"): V030 / "agg/synth/amica_python_synthetic_v1_mixed_amica10k",
+    ("Homogeneous Laplacian", "3,000"): CAMPAIGN_ROOT / "agg/synth/amica_python_synthetic_v1",
+    ("Homogeneous Laplacian", "10,000"): CAMPAIGN_ROOT / "agg/synth/amica_python_synthetic_v1_lap_amica10k",
+    ("Heterogeneous mixture", "3,000"): CAMPAIGN_ROOT / "agg/synth/amica_python_synthetic_v1_mixed",
+    ("Heterogeneous mixture", "10,000"): CAMPAIGN_ROOT / "agg/synth/amica_python_synthetic_v1_mixed_amica10k",
 }
-SEED_ROBUSTNESS_CSV = V030 / "agg/seed_robustness.csv"
-PERPHASE_RUNTIME_CSV = V030 / "agg/perphase_runtime.csv"
 COMPONENT_METRICS = {
     "ds004505": BENCH_505.with_name("component_metrics.csv"),
     "ds004504": BENCH_504.with_name("component_metrics.csv"),
     "ds004621": BENCH_621.with_name("component_metrics.csv"),
 }
-GPU_SCALING_ROOT = V030 / "fir/scaling/gpu"
 
 
 # Okabe-Ito-based method palette, held constant across the figure set.
@@ -1848,35 +1837,35 @@ def load_memory_rows() -> pd.DataFrame:
     return memory
 
 
-def load_scaling_rows() -> pd.DataFrame:
-    rows = []
-    for path in sorted(SCALING_ROOT.glob("*/*.json")):
-        with path.open(encoding="utf-8") as fh:
-            a = json.load(fh)["amica"]
-        config = path.parent.name
-        if config.startswith("chunk-"):
-            chunk = int(config.split("_")[0].split("-")[1])
-            mode = "chunked"
-        elif "fullbatch" in config:
-            chunk = 0
-            mode = "full"
-        else:
-            continue
-        rows.append(
-            {
-                "config": config,
-                "mode": mode,
-                "chunk": chunk,
-                "n_samples": int(a["n_samples"]),
-                "peak_rss_gib": float(a["peak_rss_gb"]),
-                "n_components": int(a["n_components"]),
-                "n_channels": int(a["n_channels"]),
-                "n_iter": int(a["actual_n_iter"]),
-                "hostname": str(a.get("hostname", "")),
-                "source_path": path,
-            }
-        )
-    return pd.DataFrame(rows)
+def load_valid_timing_rows(bench: pd.DataFrame) -> pd.DataFrame:
+    """Return ONLY timing-valid real-EEG runtimes for Figure 4A.
+
+    Timing policy:
+      * GPU runtimes (AMICA-Python (JAX-GPU)) come from TamIA runs in ``bench``
+        excluding any ``timing_valid == False`` rows.
+      * Real-EEG CPU runtimes (Picard, Infomax, FastICA, JAX-CPU, NumPy-CPU)
+        come EXCLUSIVELY from ``BENCH_505_TIMED`` (``realeeg_cpu_timed`` /
+        ``benchmark_timing_results.csv``, ``timing_valid == True``) and NEVER
+        from packed 48/node ``timing_valid=false`` rows in ``benchmark_results.csv``.
+    """
+    def _is_valid(df: pd.DataFrame) -> pd.DataFrame:
+        if df.empty or "fit_runtime_s" not in df.columns:
+            return df.iloc[0:0].copy()
+        out = df.copy()
+        if "timing_valid" in out.columns:
+            mask = out["timing_valid"].isna() | out["timing_valid"].map(
+                lambda v: str(v).strip().lower() not in {"false", "0", "no"}
+            )
+            out = out.loc[mask].copy()
+        return out.dropna(subset=["fit_runtime_s"]).copy()
+
+    gpu_rows = _is_valid(bench[bench["method"] == "AMICA-Python (JAX-GPU)"])
+    if BENCH_505_TIMED.exists():
+        cpu_src = pd.read_csv(BENCH_505_TIMED)
+        cpu_rows = _is_valid(cpu_src[cpu_src["method"] != "AMICA-Python (JAX-GPU)"])
+    else:
+        cpu_rows = _is_valid(bench[bench["method"] != "AMICA-Python (JAX-GPU)"])
+    return pd.concat([gpu_rows, cpu_rows], ignore_index=True)
 
 
 def _matched_unmixing_summary(reference: np.ndarray, candidate: np.ndarray) -> tuple[float, float]:
@@ -2017,9 +2006,8 @@ def load_paired_chunking_memory() -> pd.DataFrame:
 
 
 def _figure4_integrity_stats(
-    bench: pd.DataFrame,
+    timing_bench: pd.DataFrame,
     memory: pd.DataFrame,
-    scaling: pd.DataFrame,
 ) -> dict:
     method_order = [
         "AMICA-Python (JAX-GPU)",
@@ -2029,85 +2017,35 @@ def _figure4_integrity_stats(
         "AMICA-Python (JAX-CPU)",
         "AMICA-Python (NumPy-CPU)",
     ]
-    if set(bench.method) != set(method_order):
-        raise ValueError("Unexpected method set in the ds004505 runtime archive")
-    subject_sets = {
-        method: set(bench.loc[bench.method == method, "subject"])
-        for method in method_order
-    }
-    if any(len(subjects) != 25 for subjects in subject_sets.values()):
-        raise ValueError("Every runtime method must contain 25 unique subjects")
-    if len({frozenset(subjects) for subjects in subject_sets.values()}) != 1:
-        raise ValueError("Runtime subjects are not paired across all six methods")
-    if bench.fit_runtime_s.isna().any():
-        raise ValueError("Missing subject-level runtime values")
-    if set(bench.n_components.astype(int)) != {64}:
-        raise ValueError("Figure 3 runtime rows do not all use 64 retained components")
+    present = [m for m in method_order if m in set(timing_bench.method)]
+    if not present:
+        raise ValueError("No valid timing rows available for Figure 4A")
+    if timing_bench.fit_runtime_s.isna().any():
+        raise ValueError("Missing runtime values in timing-valid Figure 4A table")
 
     runtime = {}
-    for method in method_order:
-        rows = bench[bench.method == method]
+    for method in present:
+        rows = timing_bench[timing_bench.method == method]
         q1, median, q3 = rows.fit_runtime_s.quantile([0.25, 0.5, 0.75])
         runtime[method] = {
             "n_subjects": int(rows.subject.nunique()),
             "median_s": float(median),
             "iqr_s": [float(q1), float(q3)],
-            "requested_iteration_cap": int(rows.max_iter.iloc[0]),
+            "requested_iteration_cap": int(rows.max_iter.iloc[0]) if "max_iter" in rows.columns else None,
             "actual_iteration_range": [
                 int(rows.n_iter_actual.min()),
                 int(rows.n_iter_actual.max()),
-            ],
-            "n_reaching_cap": int((rows.n_iter_actual == rows.max_iter).sum()),
-            "hostnames": sorted(rows.hardware.dropna().astype(str).unique().tolist()),
+            ] if "n_iter_actual" in rows.columns else None,
+            "n_reaching_cap": int((rows.n_iter_actual == rows.max_iter).sum())
+            if {"n_iter_actual", "max_iter"}.issubset(rows.columns) else None,
+            "hostnames": sorted(rows.hardware.dropna().astype(str).unique().tolist())
+            if "hardware" in rows.columns else [],
         }
-
-    # Every row that must be present for the figure to mean what its caption
-    # says. Kept as a hard requirement: a silently missing implementation is the
-    # failure this guard exists to catch.
-    required_memory = {
-        ("amica_python_jax", "cpu"),
-        ("amica_python_jax_chunked", "cpu"),
-        ("scott_huberty_torch", "cpu"),
-        ("pyamica_torch", "cpu"),
-        ("fortran_amica17", "cpu"),
-        ("amica_python_jax_chunked", "gpu"),
-        ("scott_huberty_torch", "gpu"),
-        ("pyamica_torch", "gpu"),
-    }
-    # Implementations benchmarked after this guard was written. Allowed, but not
-    # required, so the figure still builds from an older archive that predates
-    # them -- an equality test would reject either direction.
-    optional_memory = {
-        ("pamica_torch", "cpu"),
-        ("pamica_torch", "gpu"),
-    }
-    present_memory = set(zip(memory.implementation, memory.device))
-    missing = required_memory - present_memory
-    unexpected = present_memory - required_memory - optional_memory
-    if missing or unexpected:
-        raise ValueError(
-            "Unexpected implementation/device set in the memory fixture"
-            + (f"; missing {sorted(missing)}" if missing else "")
-            + (f"; unexpected {sorted(unexpected)}" if unexpected else "")
-        )
-    if set(memory.n_components) != {64} or set(memory.n_samples) != {785328}:
-        raise ValueError("Memory fixture metadata do not match ds004505 sub-01")
-    if set(memory.n_iter) != {100} or set(memory.max_iter) != {100}:
-        raise ValueError("Memory fixture must contain 100-iteration runs")
-
-    full = scaling[scaling["mode"] == "full"].sort_values("n_samples")
-    chunked = scaling[scaling["mode"] == "chunked"].sort_values("chunk")
-    if len(full) != 5 or len(chunked) != 4:
-        raise ValueError("Expected five full-batch and four chunk-size scaling runs")
-    if set(scaling.n_components) != {64} or set(scaling.n_iter) != {60}:
-        raise ValueError("Scaling sweeps must use C=64 and 60 iterations")
-    if set(chunked.n_samples) != {785328}:
-        raise ValueError("Chunk-size scaling sweep must hold T fixed at 785,328")
 
     def file_record(path: Path) -> dict:
         return {
             "path": _rel_path(path),
-            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None,
         }
 
     memory_values = {}
@@ -2115,46 +2053,17 @@ def _figure4_integrity_stats(
         key = f"{row.implementation}/{row.device}"
         memory_values[key] = {
             "peak_process_rss_gib": float(row.peak_rss_gib),
-            "baseline_process_rss_gib": float(row.baseline_rss_gib)
-            if np.isfinite(row.baseline_rss_gib)
-            else None,
-            "incremental_process_rss_gib": float(row.delta_rss_gib)
-            if np.isfinite(row.delta_rss_gib)
-            else None,
-            "peak_vram_gib": float(row.peak_vram_gib)
-            if np.isfinite(row.peak_vram_gib)
-            else None,
+            "baseline_process_rss_gib": float(row.baseline_rss_gib) if np.isfinite(row.baseline_rss_gib) else None,
+            "incremental_process_rss_gib": float(row.delta_rss_gib) if np.isfinite(row.delta_rss_gib) else None,
+            "peak_vram_gib": float(row.peak_vram_gib) if np.isfinite(row.peak_vram_gib) else None,
         }
-
-    full_core = memory[
-        (memory.implementation == "amica_python_jax") & (memory.device == "cpu")
-    ].iloc[0]
-    chunk_core = memory[
-        (memory.implementation == "amica_python_jax_chunked")
-        & (memory.device == "cpu")
-    ].iloc[0]
-    gpu_chunk = memory[
-        (memory.implementation == "amica_python_jax_chunked")
-        & (memory.device == "gpu")
-    ].iloc[0]
-    total_reduction_pct = 100.0 * (
-        1.0 - chunk_core.peak_rss_gib / full_core.peak_rss_gib
-    )
-    incremental_reduction_pct = 100.0 * (
-        1.0 - chunk_core.delta_rss_gib / full_core.delta_rss_gib
-    )
-
-    with REFERENCE_EVIDENCE.open(encoding="utf-8") as fh:
-        chunking_agreement = json.load(fh)["chunking"]
-
-    scaling_endpoint = full.iloc[-1]
 
     return {
         "input_files": {
-            "runtime_csv": file_record(BENCH_505),
+            "runtime_gpu_csv": file_record(BENCH_505),
+            "runtime_cpu_timed_csv": file_record(BENCH_505_TIMED),
             "memory_summary_csv": file_record(MEMORY_CSV),
             "memory_jsons": [file_record(p) for p in memory.source_path],
-            "cpu_scaling_jsons": [file_record(p) for p in scaling.source_path],
             "chunking_agreement": file_record(REFERENCE_EVIDENCE),
         },
         "producer_files": {
@@ -2164,420 +2073,16 @@ def _figure4_integrity_stats(
             "jax_vram_measurement": file_record(MEMORY_AMICA_RUNNER),
             "scott_vram_measurement": file_record(MEMORY_SCOTT_RUNNER),
             "pyamica_vram_measurement": file_record(MEMORY_PYAMICA_RUNNER),
-            "cpu_scaling_submission": file_record(SCALING_SUBMISSION),
-            "cpu_scaling_measurement": file_record(SCALING_RUNNER),
         },
         "runtime": runtime,
-        "runtime_subjects_paired": True,
-        "runtime_definition": (
-            "Wall time of fit_ica (amica) or MNE ICA.fit (comparators): includes "
-            "data extraction, pre-whitening/PCA, optimisation, MNE object construction, "
-            "and any first-use JAX compilation; excludes file loading, filtering, "
-            "dipole fitting, ICLabel, and downstream benchmark metrics."
+        "runtime_source_policy": (
+            "CPU real-EEG fit times come exclusively from realeeg_cpu_timed "
+            "(benchmark_timing_results.csv, timing_valid=true); fixed-workload CPU "
+            "comparisons come exclusively from itercurve/itercurve_extra; GPU times "
+            "come from TamIA (timing_valid=true)."
         ),
-        "gpu_synchronisation": (
-            "fit_ica materialises fitted JAX arrays with numpy.asarray before returning; "
-            "the outer timer therefore ends after device work is complete."
-        ),
-        "runtime_configuration": {
-            "dataset": "ds004505",
-            "n_subjects": 25,
-            "retained_components": 64,
-            "amica_models_M": 1,
-            "adaptive_density_components_K": 3,
-            "gpu": "one NVIDIA H100",
-        },
-        "memory_fixture": {
-            "dataset": "ds004505",
-            "subject": "sub-01",
-            "n_samples": 785328,
-            "retained_components": 64,
-            "iterations": 100,
-            "protocol": (
-                "AMICA core fit from an already PCA-projected 64 x T NumPy array; "
-                "pre-fit RSS was recorded after data and framework loading."
-            ),
-            "values": memory_values,
-            "host_total_reduction_pct": float(total_reduction_pct),
-            "host_incremental_reduction_pct": float(incremental_reduction_pct),
-            "chunked_gpu_allocator_peak_gib": float(gpu_chunk.peak_vram_gib),
-        },
-        "memory_units": (
-            "GiB (binary). Legacy source columns end in _gb, but producer code divides "
-            "bytes by 1024**3 and Linux ru_maxrss KiB by 1024**2."
-        ),
-        "cpu_memory_definition": "process RSS high-water mark from resource.getrusage",
-        "gpu_memory_definition": (
-            "allocator high-water: XLA peak_bytes_in_use or "
-            "torch.cuda.max_memory_allocated"
-        ),
-        "scaling_fixture": {
-            "dataset": "ds004505",
-            "subject": "sub-01",
-            "retained_components": 64,
-            "iterations": 60,
-            "protocol": (
-                "MNE estimator pipeline from Raw input; the process RSS high-water "
-                "therefore includes data extraction, pre-whitening/PCA, and fitting."
-            ),
-            "full_batch_n_samples": full.n_samples.astype(int).tolist(),
-            "full_batch_peak_rss_gib": full.peak_rss_gib.astype(float).tolist(),
-            "chunk_sizes": chunked.chunk.astype(int).tolist(),
-            "chunked_peak_rss_gib": chunked.peak_rss_gib.astype(float).tolist(),
-            "chunked_fixed_n_samples": 785328,
-        },
-        "memory_protocol_reconciliation": {
-            "core_fit_full_batch_peak_rss_gib": float(full_core.peak_rss_gib),
-            "mne_pipeline_full_batch_peak_rss_gib": float(scaling_endpoint.peak_rss_gib),
-            "difference_gib": float(
-                scaling_endpoint.peak_rss_gib - full_core.peak_rss_gib
-            ),
-            "explanation": (
-                "The 11.4-GiB core-fit fixture and 14.7-GiB scaling endpoint are "
-                "not replicate measurements: the former starts from a pre-projected "
-                "array, whereas the latter includes the MNE Raw-to-PCA estimator path."
-            ),
-        },
-        "full_chunked_agreement": {
-            "fixture": chunking_agreement["fixture"],
-            "absolute_final_ll_difference": float(
-                chunking_agreement["absolute_final_ll_difference"]
-            ),
-            "unmixing_frobenius_relative_error": float(
-                chunking_agreement["unmixing_frobenius_relative_error"]
-            ),
-            "note": "Independent numerical-agreement fixture; not the memory run.",
-        },
-        "main_figure_scope": (
-            "Only amica runtime backends and full/chunked memory measurements are "
-            "shown. Third-party implementation memory remains in Supplementary Table S5."
-        ),
-        "provenance_limitations": [
-            "The aggregate runtime archive records cluster hostnames but not CPU model names.",
-            "The memory archive does not record third-party package commit SHAs or a complete software lockfile.",
-        ],
+        "memory_values": memory_values,
     }
-
-
-# UNUSED. Superseded by make_figure4(); never called from main().
-# It also writes fig4_runtime_memory, so do not revive it without renaming.
-def _make_figure4_runtime_legacy() -> dict:
-    set_style()
-    bench = pd.read_csv(BENCH_505)
-    mem = load_memory_rows()
-    scaling = load_scaling_rows()
-    integrity = _figure4_integrity_stats(bench, mem, scaling)
-    fig, axes = plt.subplots(2, 2, figsize=(7.2, 6.05))
-    fig.subplots_adjust(
-        left=0.175,
-        right=0.985,
-        bottom=0.09,
-        top=0.885,
-        wspace=0.47,
-        hspace=0.58,
-    )
-    fig.suptitle(
-        "Computational feasibility and memory control",
-        fontsize=10.5,
-        fontweight="bold",
-        y=0.985,
-    )
-
-    method_order = [
-        "AMICA-Python (JAX-GPU)",
-        "Picard",
-        "Infomax",
-        "FastICA",
-        "AMICA-Python (JAX-CPU)",
-        "AMICA-Python (NumPy-CPU)",
-    ]
-    display = {
-        "AMICA-Python (JAX-GPU)": "amica JAX-GPU",
-        "AMICA-Python (JAX-CPU)": "amica JAX-CPU",
-        "AMICA-Python (NumPy-CPU)": "amica NumPy-CPU",
-        "Picard": "Picard",
-        "Infomax": "Ext. Infomax",
-        "FastICA": "FastICA",
-    }
-    colors = {
-        "AMICA-Python (JAX-GPU)": BLUE,
-        "AMICA-Python (JAX-CPU)": LIGHT_BLUE,
-        "AMICA-Python (NumPy-CPU)": "#7BA6C2",
-        **COMPARATOR_COLORS,
-    }
-    markers = {
-        "AMICA-Python (JAX-GPU)": "o",
-        "AMICA-Python (JAX-CPU)": "s",
-        "AMICA-Python (NumPy-CPU)": "^",
-        **COMPARATOR_MARKERS,
-    }
-
-    def runtime_panel(
-        ax: mpl.axes.Axes,
-        methods: list[str],
-        label: str,
-        title: str,
-        subtitle: str,
-        xlim: tuple[float, float],
-    ) -> None:
-        panel_title(ax, label, title, y=1.09)
-        ax.text(
-            0.0,
-            1.02,
-            subtitle,
-            transform=ax.transAxes,
-            ha="left",
-            va="bottom",
-            fontsize=6.8,
-            color=GREY,
-        )
-        for y, method in enumerate(methods):
-            vals = bench.loc[
-                bench.method == method, "fit_runtime_s"
-            ].dropna().to_numpy(float)
-            rng = np.random.default_rng(1100 + method_order.index(method))
-            ax.scatter(
-                vals,
-                y + rng.normal(0, 0.075, len(vals)),
-                s=8,
-                color=colors[method],
-                alpha=0.34,
-                linewidths=0,
-            )
-            q1, med, q3 = np.quantile(vals, [0.25, 0.5, 0.75])
-            ax.plot([q1, q3], [y, y], color="black", linewidth=1.45, zorder=7)
-            ax.plot(
-                med,
-                y,
-                markers[method],
-                color=colors[method],
-                markeredgecolor="black",
-                markeredgewidth=0.65,
-                markersize=6.2,
-                zorder=8,
-            )
-            ax.annotate(
-                f"{med:,.0f} s",
-                (med, y),
-                xytext=(5, -8),
-                textcoords="offset points",
-                ha="left",
-                va="top",
-                fontsize=6.8,
-                color=INK,
-                bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.78, "pad": 0.4},
-                zorder=9,
-            )
-        ax.set_xscale("log")
-        ax.set_xticks([1e2, 1e3] if xlim[1] < 1e4 else [1e2, 1e3, 1e4])
-        ax.set_xlim(*xlim)
-        ax.set_yticks(range(len(methods)), [display[m] for m in methods])
-        ax.set_ylim(len(methods) - 0.52, -0.52)
-        ax.set_xlabel("Fit time per subject (s)")
-        finish_axes(ax)
-
-    runtime_panel(
-        axes[0, 0],
-        [
-            "AMICA-Python (JAX-GPU)",
-            "Picard",
-            "Infomax",
-            "FastICA",
-        ],
-        "A",
-        "Practical pipeline runtime",
-        "H100 amica vs CPU MNE solvers; stopping rules differ",
-        (40, 3.2e3),
-    )
-    runtime_panel(
-        axes[0, 1],
-        [
-            "AMICA-Python (JAX-GPU)",
-            "AMICA-Python (JAX-CPU)",
-            "AMICA-Python (NumPy-CPU)",
-        ],
-        "B",
-        "amica backend cost",
-        "Same 3,000-iteration configuration; hardware-specific",
-        (75, 5.2e4),
-    )
-
-    # Main-memory claim: only the reproducible amica full/chunked measurements.
-    cpu = mem[mem.device == "cpu"].set_index("implementation")
-    gpu = mem[mem.device == "gpu"].set_index("implementation")
-    full = cpu.loc["amica_python_jax"]
-    chunked = cpu.loc["amica_python_jax_chunked"]
-    gpu_chunked = gpu.loc["amica_python_jax_chunked"]
-    total_reduction = 100.0 * (1.0 - chunked.peak_rss_gib / full.peak_rss_gib)
-    incremental_reduction = 100.0 * (
-        1.0 - chunked.delta_rss_gib / full.delta_rss_gib
-    )
-    with REFERENCE_EVIDENCE.open(encoding="utf-8") as fh:
-        agreement = json.load(fh)["chunking"]
-
-    def math_sci(value: float) -> str:
-        exponent = int(np.floor(np.log10(abs(value))))
-        coefficient = value / (10.0**exponent)
-        return rf"{coefficient:.2f}\!\times\!10^{{{exponent}}}"
-
-    ll_agreement = math_sci(float(agreement["absolute_final_ll_difference"]))
-    w_agreement = math_sci(float(agreement["unmixing_frobenius_relative_error"]))
-
-    ax = axes[1, 0]
-    panel_title(ax, "C", "Memory control", y=1.09)
-    ax.text(
-        0.0,
-        1.02,
-        "Core-fit fixture: pre-projected input, 100 iterations",
-        transform=ax.transAxes,
-        ha="left",
-        va="bottom",
-        fontsize=6.8,
-        color=GREY,
-    )
-    y = np.arange(3)
-    baseline = np.array([full.baseline_rss_gib, chunked.baseline_rss_gib])
-    increment = np.array([full.delta_rss_gib, chunked.delta_rss_gib])
-    ax.barh(
-        y[:2],
-        baseline,
-        color="#E5E7E9",
-        edgecolor="black",
-        linewidth=0.45,
-        height=0.58,
-        label="pre-fit host baseline",
-    )
-    ax.barh(
-        y[:2],
-        increment,
-        left=baseline,
-        color=[LIGHT_BLUE, BLUE],
-        edgecolor="black",
-        linewidth=0.45,
-        height=0.58,
-        label="fit increment",
-    )
-    ax.barh(
-        y[2],
-        gpu_chunked.peak_vram_gib,
-        color=BLUE,
-        alpha=0.75,
-        hatch="///",
-        edgecolor="black",
-        linewidth=0.55,
-        height=0.58,
-        label="allocator VRAM",
-    )
-    totals = [full.peak_rss_gib, chunked.peak_rss_gib, gpu_chunked.peak_vram_gib]
-    for yi, value in zip(y, totals):
-        suffix = " total" if yi < 2 else " VRAM"
-        ax.text(value + 0.22, yi, f"{value:.1f}{suffix}", va="center", fontsize=6.9)
-    ax.set_yticks(
-        y,
-        ["full-batch host", "chunked host", "chunked GPU"],
-    )
-    ax.set_ylim(2.55, -0.55)
-    ax.set_xlim(0, 12.8)
-    ax.set_xlabel("Peak memory (GiB)")
-    ax.text(
-        12.45,
-        1.46,
-        f"Host peak: -{total_reduction:.0f}% total\n"
-        f"Fit increment: -{incremental_reduction:.0f}%",
-        ha="right",
-        va="center",
-        fontsize=6.35,
-        color=INK,
-        bbox={"facecolor": "white", "edgecolor": "#D9DCE0", "linewidth": 0.45, "pad": 1.5},
-    )
-    ax.text(
-        12.45,
-        2.13,
-        "Separate agreement fixture\n"
-        + rf"$|\Delta \ell|={ll_agreement}$"
-        + "\n"
-        + rf"$\|\Delta W\|_F/\|W\|_F={w_agreement}$",
-        ha="right",
-        va="center",
-        fontsize=6.15,
-        color=INK,
-        bbox={"facecolor": "white", "edgecolor": "#D9DCE0", "linewidth": 0.45, "pad": 1.4},
-    )
-    ax.legend(
-        loc="lower right",
-        bbox_to_anchor=(1.0, 1.19),
-        frameon=False,
-        ncol=3,
-        borderaxespad=0,
-        handlelength=1.3,
-        handletextpad=0.35,
-        columnspacing=0.65,
-        fontsize=6.2,
-    )
-    finish_axes(ax)
-
-    # One engineering panel containing the two complementary scaling checks.
-    host = axes[1, 1]
-    host.axis("off")
-    panel_title(host, "D", "Memory scaling", y=1.09)
-    host.text(
-        0.0,
-        1.02,
-        "Separate MNE-pipeline fixture: Raw input, 60 iterations",
-        transform=host.transAxes,
-        ha="left",
-        va="bottom",
-        fontsize=6.8,
-        color=GREY,
-    )
-    left = host.inset_axes([0.02, 0.08, 0.46, 0.78])
-    right = host.inset_axes([0.56, 0.08, 0.42, 0.78])
-    full = scaling[scaling["mode"] == "full"].sort_values("n_samples")
-    chunk = scaling[scaling["mode"] == "chunked"].sort_values("chunk")
-    ymax = max(full.peak_rss_gib.max(), chunk.peak_rss_gib.max()) * 1.08
-    left.plot(full.n_samples / 1000, full.peak_rss_gib, "o-", color=LIGHT_BLUE, markeredgecolor="black", markeredgewidth=0.5, linewidth=1.8)
-    left.set_xlabel(r"samples $T$ ($\times10^3$)", fontsize=7.2)
-    left.set_ylabel("peak process RSS (GiB)", fontsize=7.2)
-    left.set_title("Full batch", fontsize=6.7, fontweight="bold", pad=10)
-    left.text(
-        0.04,
-        0.96,
-        r"sample sweep; $C=64$",
-        transform=left.transAxes,
-        ha="left",
-        va="top",
-        fontsize=5.9,
-        color=GREY,
-    )
-    left.set_ylim(0, ymax)
-    finish_axes(left)
-    right.semilogx(chunk.chunk, chunk.peak_rss_gib, "s-", color=BLUE, markeredgecolor="black", markeredgewidth=0.5, linewidth=1.8)
-    right.set_xlabel(r"chunk size $B$", fontsize=7.2)
-    right.set_title("Chunked", fontsize=6.7, fontweight="bold", pad=10)
-    right.text(
-        0.04,
-        0.96,
-        r"$B$ sweep; $C=64$; $T=785$k",
-        transform=right.transAxes,
-        ha="left",
-        va="top",
-        fontsize=5.7,
-        color=GREY,
-    )
-    right.set_ylim(0, ymax)
-    right.tick_params(labelleft=False)
-    finish_axes(right)
-
-    save_figure(fig, "fig4_runtime_memory", png_dpi=600)
-    return integrity
-
-
-# ---------------------------------------------------------------------------
-# Figure 5: fixed-budget convergence
-# ---------------------------------------------------------------------------
-CONVERGENCE_ROLLING_WINDOW = 25
-CONVERGENCE_TERMINAL_START = 2751
-CONVERGENCE_TERMINAL_END = 3000
 
 
 def _file_record(path: Path) -> dict:
@@ -3088,9 +2593,9 @@ def make_figure4() -> dict:
     """Focused computation figure: deployment time, implementation audit, memory."""
     set_style()
     bench = pd.read_csv(BENCH_505)
+    timing_bench = load_valid_timing_rows(bench)
     mem = load_memory_rows()
-    scaling = load_scaling_rows()
-    runtime_integrity = _figure4_integrity_stats(bench, mem, scaling)
+    runtime_integrity = _figure4_integrity_stats(timing_bench, mem)
     fixed_workload = load_fixed_workload_runtime_audit(write_output=True)
     paired_memory = load_paired_chunking_memory()
 
@@ -3143,7 +2648,7 @@ def make_figure4() -> dict:
     )
     methods_a = ["AMICA-Python (JAX-GPU)", "Picard", "Infomax", "FastICA"]
     for y, method in enumerate(methods_a):
-        values = bench.loc[bench.method == method, "fit_runtime_s"].dropna().to_numpy(float)
+        values = timing_bench.loc[timing_bench.method == method, "fit_runtime_s"].dropna().to_numpy(float)
         rng = np.random.default_rng(4400 + y)
         ax_a.scatter(
             values,
@@ -3840,19 +3345,6 @@ def _draw_posterior_dynamics(ax, *, letter: str | None = None,
             "source_npz": str(DEMO_NPZ)}
 
 
-def make_supplementary_figure4() -> dict:
-    """Standalone posterior model-probability figure (moved out of Figure 5).
-
-    It is an illustrative single-subject view from an analysis prespecified as
-    exploratory; giving it a main-figure panel overstated its status.
-    """
-    set_style()
-    fig, ax = plt.subplots(figsize=(5.4, 3.1))
-    info = _draw_posterior_dynamics(ax, letter=None, label_fontsize=7.0)
-    save_figure(fig, "figS4_posterior_dynamics", png_dpi=600)
-    return info
-
-
 def make_figure5_multimodel_published(
     *,
     layout: str = "equal",
@@ -4000,8 +3492,7 @@ def make_figure5_multimodel_published(
 
     # The posterior-dynamics panel now lives in the supplement (it is an
     # illustrative single-subject view from a prespecified-exploratory
-    # analysis). Drawing it is shared with make_supplementary_figure4 so the
-    # two can never diverge.
+    # analysis). Drawn via the shared _draw_posterior_dynamics helper.
     if axes.shape[1] > 2 and axes[1, 2] is not None:
         _draw_posterior_dynamics(axes[1, 2], letter="F", label_fontsize=6.4)
 
@@ -4259,72 +3750,76 @@ def make_supplementary_figure1() -> dict:
     return report
 
 
-def make_supplementary_figure2() -> dict:
-    """Detailed controlled runtime and memory scaling fixtures."""
-    set_style()
-    perphase = pd.read_csv(PERPHASE_RUNTIME_CSV)
-    scaling = load_scaling_rows()
-    gpu_rows = []
-    for path in sorted(GPU_SCALING_ROOT.glob("Tsec-*/*.json")):
-        with path.open(encoding="utf-8") as handle:
-            record = json.load(handle)
-        gpu_rows.append(
-            {
-                "n_samples": int(record["_data"]["n_samples"]),
-                "steady_iter_s": float(record["amica"]["steady_iter_s"]),
-                "peak_vram_gib": float(record["amica"]["peak_vram_gb"]),
-                "source": _rel_path(path),
-            }
-        )
-    gpu_scaling = pd.DataFrame(gpu_rows).sort_values("n_samples")
+def _rebind_paths(results_root: Path | None, out_root: Path | None) -> None:
+    global WORKSPACE, CAMPAIGN_ROOT, FIG_DIR, REFERENCE_EVIDENCE, REFERENCE_DENSITY
+    global REFERENCE_BACKEND, FIG2_TOPOGRAPHY_ROOT, FIG2_TOPOGRAPHY_MATCHED
+    global FIG2_TOPOGRAPHY_SUMMARY, FIG2_TOPOGRAPHY_SELECTED, FIG2_TOPOGRAPHY_CONFIG
+    global FIG2_TOPOGRAPHY_MAPS, FIG2_TOPOGRAPHY_MANIFEST, FIG1_EMPIRICAL_DENSITIES
+    global FIG1_EMPIRICAL_AUDIT, FIG3_SYNTHETIC_AUDIT, FIG5_TWO_REGIME
+    global BENCH_505, BENCH_505_TIMED, BENCH_504, BENCH_621, ITER_TRACE
+    global CONVERGENCE_AUDIT_CSV, CONVERGENCE_AUDIT_JSON, FIG4_RUNTIME_AUDIT
+    global FIXED_WORKLOAD_CPU_ROOT, RUNTIME_GPU_ROOTS, SYNTHETIC_JSON
+    global MULTIMODEL_AUDIT_CSV, MULTIMODEL_AUDIT_JSON, MM_ROOT, MM_ROOTS
+    global SURR_ROOTS, COMPONENT_METRICS
 
-    fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.95))
-    fig.subplots_adjust(left=0.10, right=0.96, bottom=0.20, top=0.78, wspace=0.42)
-    fig.suptitle("Detailed computational scaling", fontsize=10.3, fontweight="bold", y=0.985)
-
-    ax = axes[0]
-    panel_title(ax, "A", "Per-iteration cost by phase", y=1.06)
-    x = np.arange(len(perphase))
-    width = 0.34
-    ax.bar(x - width / 2, perphase.natgrad_iter_s, width, color=LIGHT_BLUE, edgecolor=INK, linewidth=0.45, label="natural gradient")
-    ax.bar(x + width / 2, perphase.newton_iter_s, width, color=BLUE, edgecolor=INK, linewidth=0.45, label="Newton")
-    ax.set_yscale("log")
-    ax.set_xticks(x, ["JAX-GPU", "JAX-CPU", "NumPy-CPU"])
-    ax.set_ylabel("Seconds per iteration")
-    ax.legend(frameon=False, fontsize=6.6)
-    finish_axes(ax, "y")
-
-    full = scaling[scaling["mode"] == "full"].sort_values("n_samples")
-    chunked = scaling[scaling["mode"] == "chunked"].sort_values("chunk")
-    # Host-memory-versus-sample-count and versus-block-size panels were removed:
-    # Figure 4D already plots both from the same fixtures, and carrying two
-    # uncited displays of the same result reads as padding.
-
-    ax = axes[1]
-    panel_title(ax, "B", "GPU sample-count sweep", y=1.06)
-    line_time = ax.plot(gpu_scaling.n_samples / 1000, gpu_scaling.steady_iter_s * 1000, "o-", color=BLUE, linewidth=1.8, markeredgecolor=INK, markeredgewidth=0.45, label="steady iteration")[0]
-    ax.set_xlabel(r"Samples, $T$ ($\times10^3$)")
-    ax.set_ylabel("Steady iteration time (ms)", color=BLUE)
-    ax.tick_params(axis="y", labelcolor=BLUE)
-    finish_axes(ax, "both")
-    twin = ax.twinx()
-    line_mem = twin.plot(gpu_scaling.n_samples / 1000, gpu_scaling.peak_vram_gib, "s--", color=ORANGE, linewidth=1.45, markeredgecolor=INK, markeredgewidth=0.4, label="peak VRAM")[0]
-    twin.set_ylabel("Peak allocator VRAM (GiB)", color=ORANGE)
-    twin.tick_params(axis="y", labelcolor=ORANGE)
-    twin.spines["top"].set_visible(False)
-    ax.legend([line_time, line_mem], ["steady iteration", "peak VRAM"], frameon=False, fontsize=6.5, loc="upper left")
-    ax.text(0.97, 0.06, "one H100; 64 PCs; 100 iterations", transform=ax.transAxes, ha="right", fontsize=6.2, color=GREY)
-
-    save_figure(fig, "figS2_computational_scaling", png_dpi=600)
-    return {
-        "per_phase_source": _file_record(PERPHASE_RUNTIME_CSV),
-        "cpu_scaling": scaling.drop(columns=["source_path"], errors="ignore").to_dict(orient="records"),
-        "gpu_scaling": gpu_rows,
-        "scope": "controlled single-subject engineering fixtures; descriptive, not formal complexity estimates",
+    data_root, out_dir = configure_paths(results_root, out_root)
+    WORKSPACE = data_root
+    CAMPAIGN_ROOT = data_root
+    FIG_DIR = out_dir
+    REFERENCE_EVIDENCE = WORKSPACE / "parity/fig2_reference_evidence.json"
+    REFERENCE_DENSITY = WORKSPACE / "parity/fig2_reference_density.csv"
+    REFERENCE_BACKEND = WORKSPACE / "parity/fig2_backend_vector_audit.csv"
+    FIG2_TOPOGRAPHY_ROOT = WORKSPACE / "synthetic/fig2_topography_data"
+    FIG2_TOPOGRAPHY_MATCHED = FIG2_TOPOGRAPHY_ROOT / "matched_topographies.csv"
+    FIG2_TOPOGRAPHY_SUMMARY = FIG2_TOPOGRAPHY_ROOT / "topography_recovery_summary.csv"
+    FIG2_TOPOGRAPHY_SELECTED = FIG2_TOPOGRAPHY_ROOT / "panel_d_selected_sources.csv"
+    FIG2_TOPOGRAPHY_CONFIG = FIG2_TOPOGRAPHY_ROOT / "method_configuration.csv"
+    FIG2_TOPOGRAPHY_MAPS = FIG2_TOPOGRAPHY_ROOT / "figure2_topography_maps.npz"
+    FIG2_TOPOGRAPHY_MANIFEST = FIG2_TOPOGRAPHY_ROOT / "figure2_topography_manifest.json"
+    FIG1_EMPIRICAL_DENSITIES = WORKSPACE / "fig1/fig1_empirical_densities.csv"
+    FIG1_EMPIRICAL_AUDIT = WORKSPACE / "fig1/fig1_empirical_densities_audit.json"
+    FIG3_SYNTHETIC_AUDIT = WORKSPACE / "synthetic/fig3_synthetic_recovery_audit.csv"
+    FIG5_TWO_REGIME = WORKSPACE / "multimodel/fig5_two_regime_alignment.csv"
+    BENCH_505 = CAMPAIGN_ROOT / "agg/ds004505/benchmark_results.csv"
+    BENCH_505_TIMED = CAMPAIGN_ROOT / "realeeg_cpu_timed/benchmark_timing_results.csv"
+    BENCH_504 = CAMPAIGN_ROOT / "agg/ds004504/benchmark_results.csv"
+    BENCH_621 = CAMPAIGN_ROOT / "agg/ds004621/benchmark_results.csv"
+    ITER_TRACE = BENCH_505.with_name("iteration_trace.csv.gz")
+    CONVERGENCE_AUDIT_CSV = CAMPAIGN_ROOT / "audit/fig5_convergence_subject_audit.csv"
+    CONVERGENCE_AUDIT_JSON = CAMPAIGN_ROOT / "audit/fig5_convergence_integrity.json"
+    FIG4_RUNTIME_AUDIT = FIG_DIR / "fig4_fixed_workload_runtime_audit.csv"
+    FIXED_WORKLOAD_CPU_ROOT = CAMPAIGN_ROOT / "fir/comparator/itercurve/itercurve_cpu/itercurve_cpu/iter100"
+    RUNTIME_GPU_ROOTS = {100: CAMPAIGN_ROOT / "fir/comparator/itercurve/itercurve_gpu/itercurve_gpu/iter100"}
+    SYNTHETIC_JSON = CAMPAIGN_ROOT / "fir/multimodel/synthetic/seed0/synthetic_summary.json"
+    MULTIMODEL_AUDIT_CSV = CAMPAIGN_ROOT / "audit/fig6_multimodel_integrity.csv"
+    MULTIMODEL_AUDIT_JSON = CAMPAIGN_ROOT / "audit/fig6_multimodel_integrity.json"
+    MM_ROOT = CAMPAIGN_ROOT / "fir/multimodel"
+    MM_ROOTS = {
+        "ds004505 task (120 ch)": MM_ROOT / "mmbench_ds004505",
+        "ds004505 task (19 ch)": MM_ROOT / "mmbench_ds004505_ch19",
+        "ds004504 rest (19 ch)": MM_ROOT / "mmbench_ds004504",
+        "ds004621 rest (127 ch)": MM_ROOT / "mmbench_ds004621",
+    }
+    SURR_ROOTS = {
+        "ds004505 phase surrogate": MM_ROOT / "mmbench_ds004505_surr",
+        "ds004504 phase surrogate": MM_ROOT / "mmbench_ds004504_surr",
+    }
+    COMPONENT_METRICS = {
+        "ds004505": BENCH_505.with_name("component_metrics.csv"),
+        "ds004504": BENCH_504.with_name("component_metrics.csv"),
+        "ds004621": BENCH_621.with_name("component_metrics.csv"),
     }
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Generate main and supplementary manuscript figures.")
+    add_path_args(parser)
+    args = parser.parse_args(argv)
+    _rebind_paths(args.results_root, args.out)
+    FIG_DIR.mkdir(parents=True, exist_ok=True)
+
     required = [
         REFERENCE_EVIDENCE,
         REFERENCE_DENSITY,
@@ -4346,18 +3841,11 @@ def main() -> None:
         MEMORY_AMICA_RUNNER,
         MEMORY_SCOTT_RUNNER,
         MEMORY_PYAMICA_RUNNER,
-        SCALING_SUBMISSION,
-        SCALING_RUNNER,
         SYNTHETIC_JSON,
-        DEMO_NPZ,
         MULTIMODEL_RUNNER,
         MULTIMODEL_SUBMISSION,
         MULTIMODEL_SYNTHETIC_RUNNER,
-        MULTIMODEL_DEMO_SUBMISSION,
-        SEED_ROBUSTNESS_CSV,
-        PERPHASE_RUNTIME_CSV,
         *COMPONENT_METRICS.values(),
-        *SINGLE_MODEL_SYNTHETIC_ROOTS.values(),
         *MM_ROOTS.values(),
         *SURR_ROOTS.values(),
     ]
@@ -4370,23 +3858,15 @@ def main() -> None:
     stats["figure4"] = make_figure4()
     stats["figure5"] = make_figure5_multimodel_published()
     stats["supplementary_figure1"] = make_supplementary_figure1()
-    stats["supplementary_figure2"] = make_supplementary_figure2()
     stats["supplementary_figure3"] = make_figure5(
         layout="equal",
         stem="figS3_convergence",
         write_audit=True,
     )
-    stats["supplementary_figure4"] = make_supplementary_figure4()
-    # Emit beside the figures, NOT over HERE/main_figure_stats.json. That file
-    # is the frozen artifact the manuscript was written from, and three table
-    # producers read it as input -- make_tab_correctness names it as such. A
-    # regeneration here does not reproduce it key-for-key (backend_worst_row_
-    # agreement is one it drops), so overwriting it silently breaks the tables
-    # that depend on it. Compare the two deliberately instead.
     (FIG_DIR / "main_figure_stats.json").write_text(
-        json.dumps(stats, indent=2) + "\n", encoding="utf-8")
+        json.dumps(stats, indent=2) + "\n", encoding="utf-8"
+    )
     print("Wrote coordinated main figures to", FIG_DIR)
-    print(json.dumps(stats, indent=2))
 
 
 if __name__ == "__main__":

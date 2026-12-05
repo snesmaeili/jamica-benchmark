@@ -1,5 +1,6 @@
 #!/bin/bash
 #SBATCH --account=rrg-kjerbi_cpu
+#SBATCH --exclude=fc30620
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
 #SBATCH --time=03:00:00
@@ -8,7 +9,7 @@
 
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
-source conf/narval.env
+source benchmark/cc_benchmark/fir_env.sh
 export JAX_PLATFORMS=cpu
 
 mkdir -p logs

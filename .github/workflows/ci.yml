@@ -5,7 +5,6 @@ on:
   push:
     branches:
       - main
-      - bench/port-to-jamica
 
 permissions:
   contents: read

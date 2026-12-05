@@ -40,17 +40,17 @@ M_COLUMNS = (2, 5, 10)
 M_EXPECTED = tuple(range(1, 11))
 
 COHORTS = [
-    {"label": "Table tennis, 120 channels", "dir": "results/v030/fir/multimodel/mmbench_ds004505",
+    {"label": "Table tennis, 120 channels", "dir": "fir/multimodel/mmbench_ds004505",
      "group": "real"},
-    {"label": "Table tennis, 19 channels", "dir": "results/v030/fir/multimodel/mmbench_ds004505_ch19",
+    {"label": "Table tennis, 19 channels", "dir": "fir/multimodel/mmbench_ds004505_ch19",
      "group": "real"},
-    {"label": "Eyes-closed rest, 19 channels", "dir": "results/v030/fir/multimodel/mmbench_ds004504",
+    {"label": "Eyes-closed rest, 19 channels", "dir": "fir/multimodel/mmbench_ds004504",
      "group": "real"},
-    {"label": "Eyes-open rest, 127 channels", "dir": "results/v030/fir/multimodel/mmbench_ds004621",
+    {"label": "Eyes-open rest, 127 channels", "dir": "fir/multimodel/mmbench_ds004621",
      "group": "real"},
-    {"label": "Table tennis phase surrogate", "dir": "results/v030/fir/multimodel/mmbench_ds004505_surr",
+    {"label": "Table tennis phase surrogate", "dir": "fir/multimodel/mmbench_ds004505_surr",
      "group": "surrogate"},
-    {"label": "Eyes-closed rest phase surrogate", "dir": "results/v030/fir/multimodel/mmbench_ds004504_surr",
+    {"label": "Eyes-closed rest phase surrogate", "dir": "fir/multimodel/mmbench_ds004504_surr",
      "group": "surrogate"},
 ]
 
@@ -139,13 +139,16 @@ def synthetic_row(ws: Path) -> dict | None:
 
 
 def main() -> int:
+    from _paths import add_path_args, configure_paths
     ap = argparse.ArgumentParser()
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--workspace", default=str(WORKSPACE))
     ap.add_argument("--allow-missing", action="store_true",
                     help="emit the table even if archive inputs are absent; "
                          "each missing input silently drops a row")
+    add_path_args(ap)
     args = ap.parse_args()
+    configure_paths(args.results_root, args.out)
     ws = Path(args.workspace)
 
     rows, missing_dirs = {"real": [], "surrogate": []}, []
