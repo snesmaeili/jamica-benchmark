@@ -68,6 +68,8 @@ class SlotSpec:
 
     @property
     def cpu_range(self) -> str:
+        if self.cpu_start == self.cpu_end:
+            return str(self.cpu_start)
         return f"{self.cpu_start}-{self.cpu_end}"
 
 
@@ -78,20 +80,91 @@ def build_cpu_pinning_map(
     ccd_size: int = FIR_CCD_SIZE,
     ccds_per_numa: int = FIR_CCDS_PER_NUMA,
     ccds_per_socket: int = FIR_CCDS_PER_SOCKET,
+    ccd_stride: int | None = None,
 ) -> list[SlotSpec]:
     """Build deterministic CCD-aligned CPU pinning slots for a whole fir node.
 
-    - ``threads_per_run=8`` -> 24 full-CCD slots (``8k..8k+7``).
-    - ``threads_per_run=4`` -> 48 half-CCD slots (``4k..4k+3``).
+    Supported layouts on fir EPYC 9655 (192 cores = 24 CCDs x 8 cores):
+      - ``threads_per_run=64`` -> 3 multi-CCD slots of 8 whole CCDs each
+        (``0-63``, ``64-127``, ``128-191``).
+      - ``threads_per_run=8``  -> 24 full-CCD slots (``8k..8k+7``).
+      - ``threads_per_run=4``  -> 48 half-CCD slots (``4k..4k+3``).
+      - ``threads_per_run=1, ccd_stride=1`` -> 24 single-threaded slots, one per
+        CCD (cores ``0, 8, 16, ..., 184``; each gets a dedicated 32 MiB L3).
     """
     t = int(threads_per_run)
-    if t < 1 or ccd_size % t != 0 or total_cores % t != 0:
+    if t < 1 or total_cores < t or total_cores % ccd_size != 0:
+        raise ValueError(
+            f"Invalid CPU layout parameters: threads_per_run={t}, total_cores={total_cores}, ccd_size={ccd_size}"
+        )
+
+    n_ccds = total_cores // ccd_size
+    out: list[SlotSpec] = []
+
+    if ccd_stride is not None:
+        stride_ccds = int(ccd_stride)
+        if stride_ccds < 1 or n_ccds % stride_ccds != 0 or t > stride_ccds * ccd_size:
+            raise ValueError(
+                f"Invalid ccd_stride={stride_ccds} for threads_per_run={t}, n_ccds={n_ccds}, ccd_size={ccd_size}"
+            )
+        n_slots = n_ccds // stride_ccds
+        for s in range(n_slots):
+            ccd = s * stride_ccds
+            cpu_start = ccd * ccd_size
+            cpu_end = cpu_start + t - 1
+            numa_node = ccd // ccds_per_numa
+            socket = ccd // ccds_per_socket
+            out.append(
+                SlotSpec(
+                    slot_id=s,
+                    mode="cpu",
+                    cpu_start=cpu_start,
+                    cpu_end=cpu_end,
+                    threads=t,
+                    ccd=ccd,
+                    ccd_half=None,
+                    numa_node=numa_node,
+                    socket=socket,
+                    gpu_id=None,
+                )
+            )
+        return out
+
+    if t > ccd_size:
+        if t % ccd_size != 0 or total_cores % t != 0:
+            raise ValueError(
+                f"Multi-CCD threads_per_run={t} must be a multiple of ccd_size={ccd_size} "
+                f"and divide total_cores={total_cores}"
+            )
+        n_slots = total_cores // t
+        for s in range(n_slots):
+            cpu_start = s * t
+            cpu_end = cpu_start + t - 1
+            ccd = cpu_start // ccd_size
+            numa_node = ccd // ccds_per_numa
+            socket = ccd // ccds_per_socket
+            out.append(
+                SlotSpec(
+                    slot_id=s,
+                    mode="cpu",
+                    cpu_start=cpu_start,
+                    cpu_end=cpu_end,
+                    threads=t,
+                    ccd=ccd,
+                    ccd_half=None,
+                    numa_node=numa_node,
+                    socket=socket,
+                    gpu_id=None,
+                )
+            )
+        return out
+
+    if ccd_size % t != 0 or total_cores % t != 0:
         raise ValueError(
             f"threads_per_run={t} must divide ccd_size={ccd_size} and total_cores={total_cores}"
         )
     slots_per_ccd = ccd_size // t
     n_slots = total_cores // t
-    out: list[SlotSpec] = []
     for s in range(n_slots):
         cpu_start = s * t
         cpu_end = cpu_start + t - 1
@@ -157,7 +230,7 @@ def default_rotation_stride(n_slots: int) -> int:
     """Return a coprime rotation stride for ``n_slots`` so rounds visit distinct slots/NUMA."""
     if n_slots <= 1:
         return 1
-    if n_slots == 4:
+    if n_slots in (3, 4):
         return 1
     if n_slots == 24:
         return 5  # coprime to 24 and 3 (hops across both CCDs and NUMA domains)
@@ -296,6 +369,12 @@ def build_slot_env(
         ):
             env[var] = t_str
         env.setdefault("JAX_PLATFORMS", "cpu")
+        xla_cpu_flags = (
+            f"--xla_cpu_multi_thread_eigen=true "
+            f"intra_op_parallelism_threads={t_str} "
+            f"--xla_force_host_platform_device_count=1"
+        )
+        env["XLA_FLAGS"] = xla_cpu_flags
     else:
         assert slot.gpu_id is not None
         env["CUDA_VISIBLE_DEVICES"] = str(slot.gpu_id)
@@ -369,6 +448,212 @@ def _terminate_procs(procs: list[subprocess.Popen]) -> None:
                     p.kill()
                 except OSError:
                     pass
+
+
+def run_packed_pool(
+    tasks: Sequence[dict[str, Any]],
+    slots: Sequence[SlotSpec],
+    *,
+    tmp_root: Path,
+    log_dir: Path,
+    fill_idle_slots: bool = False,
+    soak_python: str | None = None,
+    dry_run: bool = False,
+    stride: int | None = None,
+) -> dict[str, Any]:
+    """Execute ``tasks`` continuously across ``slots`` (work-stealing pool without wave barriers).
+
+    Eliminates straggler wave-barrier idle time (critical for heterogeneous block-size
+    sweeps on TamIA's 3-hour ``gpubase_bynode_b1`` cap) while preserving deterministic
+    implementation <-> slot rotation (via preferred rotated slot order) and full-node
+    load (soak workers only run on drained slots once the pending queue is empty).
+    """
+    n_slots = len(slots)
+    slot_by_id = {s.slot_id: s for s in slots}
+    log_dir.mkdir(parents=True, exist_ok=True)
+    tmp_root.mkdir(parents=True, exist_ok=True)
+    soak_py = soak_python or sys.executable
+    mode = slots[0].mode if slots else "cpu"
+    pin_cache = {s.slot_id: build_pin_prefix(s) for s in slots}
+    step = default_rotation_stride(n_slots) if stride is None else int(stride)
+
+    # Pre-compute each task's preferred rotated slot.
+    pending: list[dict[str, Any]] = []
+    for idx, t in enumerate(tasks):
+        r = int(t.get("round_idx", 0))
+        if t.get("slot_id") is not None:
+            pref = int(t["slot_id"]) % n_slots
+        else:
+            base = int(t.get("impl_idx", idx))
+            pref = rotated_slot_index(base, r, n_slots, stride=step)
+        pending.append({**t, "_pref_slot": pref, "round_idx": r})
+
+    def _pop_for_slot(slot_id: int) -> dict[str, Any] | None:
+        if not pending:
+            return None
+        for i, item in enumerate(pending):
+            if item["_pref_slot"] == slot_id:
+                return pending.pop(i)
+        return pending.pop(0)
+
+    records: list[dict[str, Any]] = []
+    any_failed = False
+
+    if dry_run:
+        cursor = 0
+        while pending:
+            slot = slots[cursor % n_slots]
+            item = _pop_for_slot(slot.slot_id)
+            assert item is not None
+            records.append(
+                {
+                    "task_id": item.get("task_id", f"pool_{cursor}_s{slot.slot_id}"),
+                    "impl": item.get("impl"),
+                    "round_idx": item["round_idx"],
+                    "wave_idx": cursor // n_slots,
+                    "slot_id": slot.slot_id,
+                    "cpu_range": slot.cpu_range,
+                    "ccd": slot.ccd,
+                    "ccd_half": slot.ccd_half,
+                    "numa_node": slot.numa_node,
+                    "socket": slot.socket,
+                    "gpu_id": slot.gpu_id,
+                    "cmd": list(pin_cache[slot.slot_id]) + list(item["cmd"]),
+                    "concurrent_slots_at_start": n_slots if fill_idle_slots else min(n_slots, len(tasks)),
+                    "soak_slots_used": max(0, n_slots - len(tasks)) if fill_idle_slots else 0,
+                    "dry_run": True,
+                    "returncode": 0,
+                }
+            )
+            cursor += 1
+        return {
+            "hostname": platform.node(),
+            "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+            "mode": mode,
+            "schedule": "pool",
+            "n_slots": n_slots,
+            "fill_idle_slots": bool(fill_idle_slots),
+            "rotation_stride": step,
+            "pinning_map": [asdict(s) for s in slots],
+            "n_waves": math.ceil(len(records) / max(1, n_slots)),
+            "n_tasks": len(records),
+            "any_failed": False,
+            "tasks": records,
+        }
+
+    active: dict[int, tuple[dict[str, Any], SlotSpec, subprocess.Popen, float, str, Path, Path, Any, Any, int]] = {}
+    soak_procs: list[subprocess.Popen] = []
+    launch_seq = 0
+
+    def _launch_on_slot(slot: SlotSpec, item: dict[str, Any]) -> None:
+        nonlocal launch_seq
+        tid = str(item.get("task_id", f"p{launch_seq}_s{slot.slot_id}"))
+        safe_tid = "".join(c if (c.isalnum() or c in "-_.") else "_" for c in tid)
+        out_log = log_dir / f"{safe_tid}_slot{slot.slot_id:02d}.out"
+        err_log = log_dir / f"{safe_tid}_slot{slot.slot_id:02d}.err"
+        s_env = build_slot_env(slot, os.environ, tmp_root=tmp_root, extra_env=item.get("env"))
+        full_cmd = list(pin_cache[slot.slot_id]) + list(item["cmd"])
+        fout = open(out_log, "w", encoding="utf-8")
+        ferr = open(err_log, "w", encoding="utf-8")
+        t0_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        t0 = time.perf_counter()
+        proc = subprocess.Popen(full_cmd, env=s_env, stdout=fout, stderr=ferr, cwd=item.get("cwd"))
+        start_conc = len(active) + 1 + len(soak_procs)
+        active[slot.slot_id] = (item, slot, proc, t0, t0_utc, out_log, err_log, fout, ferr, start_conc)
+        launch_seq += 1
+
+    try:
+        # Initial fill of all slots; soak any immediately idle slots if len(tasks) < n_slots.
+        unassigned: list[SlotSpec] = []
+        for s in slots:
+            item = _pop_for_slot(s.slot_id)
+            if item is not None:
+                _launch_on_slot(s, item)
+            else:
+                unassigned.append(s)
+        if fill_idle_slots and unassigned and active:
+            soak_base_cmd = _soak_command(mode, soak_py)
+            for s in unassigned:
+                s_env = build_slot_env(s, os.environ, tmp_root=tmp_root)
+                p = subprocess.Popen(
+                    list(pin_cache[s.slot_id]) + soak_base_cmd,
+                    env=s_env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                soak_procs.append(p)
+
+        while active:
+            done_slots: list[int] = []
+            for sid, tup in active.items():
+                item, slot, proc, t0, t0_utc, out_log, err_log, fout, ferr, start_conc = tup
+                rc = proc.poll()
+                if rc is not None:
+                    wall_s = time.perf_counter() - t0
+                    t1_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+                    fout.close()
+                    ferr.close()
+                    end_conc = len(active) + len(soak_procs)
+                    if rc != 0:
+                        any_failed = True
+                    records.append(
+                        {
+                            "task_id": item.get("task_id", f"s{slot.slot_id}"),
+                            "impl": item.get("impl"),
+                            "round_idx": item["round_idx"],
+                            "wave_idx": 0,
+                            "slot_id": slot.slot_id,
+                            "cpu_range": slot.cpu_range,
+                            "ccd": slot.ccd,
+                            "ccd_half": slot.ccd_half,
+                            "numa_node": slot.numa_node,
+                            "socket": slot.socket,
+                            "gpu_id": slot.gpu_id,
+                            "concurrent_slots_at_start": max(start_conc, end_conc),
+                            "concurrent_slots_at_end": end_conc,
+                            "soak_slots_used": len(soak_procs),
+                            "start_utc": t0_utc,
+                            "end_utc": t1_utc,
+                            "wall_s": round(wall_s, 4),
+                            "returncode": int(rc),
+                            "stdout_log": str(out_log),
+                            "stderr_log": str(err_log),
+                        }
+                    )
+                    done_slots.append(sid)
+            for sid in done_slots:
+                _, slot, *_ = active.pop(sid)
+                nxt = _pop_for_slot(slot.slot_id)
+                if nxt is not None:
+                    _launch_on_slot(slot, nxt)
+                elif fill_idle_slots and active:
+                    s_env = build_slot_env(slot, os.environ, tmp_root=tmp_root)
+                    p = subprocess.Popen(
+                        list(pin_cache[slot.slot_id]) + _soak_command(mode, soak_py),
+                        env=s_env,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    soak_procs.append(p)
+            if active:
+                time.sleep(0.2)
+    finally:
+        _terminate_procs(soak_procs)
+
+    return {
+        "hostname": platform.node(),
+        "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+        "mode": mode,
+        "schedule": "pool",
+        "n_slots": n_slots,
+        "fill_idle_slots": bool(fill_idle_slots),
+        "rotation_stride": step,
+        "pinning_map": [asdict(s) for s in slots],
+        "n_waves": 1,
+        "n_tasks": len(records),
+        "any_failed": any_failed,
+        "tasks": records,
+    }
 
 
 def run_packed_waves(
@@ -557,7 +842,10 @@ def format_layout_table(slots: Sequence[SlotSpec]) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Whole-node packed batch runner (fir CPU / TamIA GPU)")
     ap.add_argument("--mode", choices=("cpu", "gpu"), required=True)
-    ap.add_argument("--threads", type=int, default=8, help="CPU threads per run (8=full CCD, 4=half CCD)")
+    ap.add_argument("--threads", type=int, default=8,
+                    help="CPU threads per run (64=8 CCDs, 8=1 CCD, 4=half CCD, 1 with --ccd-stride 1=1/CCD)")
+    ap.add_argument("--ccd-stride", type=int, default=None,
+                    help="Optional CCD stride per CPU slot (e.g. 1 with --threads 1 -> 24 slots, 1 core/CCD)")
     ap.add_argument("--total-cores", type=int, default=None)
     ap.add_argument("--ccd-size", type=int, default=FIR_CCD_SIZE)
     ap.add_argument("--n-gpus", type=int, default=TAMIA_N_GPUS)
@@ -568,6 +856,8 @@ def main() -> int:
     ap.add_argument("--fill-idle-slots", action="store_true")
     ap.add_argument("--soak-python", type=str, default=None)
     ap.add_argument("--stride", type=int, default=None)
+    ap.add_argument("--schedule", choices=("waves", "pool"), default="waves",
+                    help="waves=barrier-synchronized rounds; pool=continuous work-stealing across slots")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--print-layout", action="store_true")
     args = ap.parse_args()
@@ -577,6 +867,7 @@ def main() -> int:
             threads_per_run=args.threads,
             total_cores=args.total_cores or FIR_TOTAL_CORES,
             ccd_size=args.ccd_size,
+            ccd_stride=args.ccd_stride,
         )
     else:
         slots = build_gpu_pinning_map(
@@ -598,7 +889,8 @@ def main() -> int:
     tmp_root = args.tmp_root or Path(os.environ.get("SLURM_TMPDIR") or tempfile.gettempdir()) / "packed_slots"
     log_dir = args.log_dir or (args.out_manifest.parent / "slot_logs" if args.out_manifest else tmp_root / "logs")
 
-    summary = run_packed_waves(
+    runner_fn = run_packed_pool if args.schedule == "pool" else run_packed_waves
+    summary = runner_fn(
         tasks,
         slots,
         tmp_root=tmp_root,

@@ -703,26 +703,31 @@ def test_r4_06_r4_19_r4_20_r4_21_r3_12_cluster_scripts():
     """Verify Slurm script policies for R4-06, R4-19, R4-20, R4-21 (D10), and R3-12."""
     cc = REPO / "benchmark" / "cc_benchmark"
 
-    # R4-06: all real-EEG CPU submit scripts match --cpus-per-task=4
-    cpu_scripts = [
-        "submit_jax_cpu_v3.sh",
-        "submit_numpy_cpu_v3.sh",
+    # R4-06: all real-EEG CPU submit scripts run with 4 CPUs per run
+    # (submit_{jax,numpy}_cpu_v3.sh pack all 25 ds004505 subjects onto 1 exclusive fir node at T=4).
+    per_core_cpu_scripts = [
         "submit_picard_cpu_v3.sh",
         "submit_infomax_cpu_v3.sh",
         "submit_fastica_cpu_v3.sh",
         "submit_comparators_ds004504.sh",
         "submit_comparators_ds004621.sh",
     ]
-    for name in cpu_scripts:
+    for name in per_core_cpu_scripts:
         txt = (cc / name).read_text(encoding="utf-8")
         m = re.search(r"^#SBATCH\s+--cpus-per-task=(\d+)", txt, re.M)
         assert m is not None and int(m.group(1)) == 4, f"{name}: expected --cpus-per-task=4, got {m}"
 
-    # D10 / R4-21: 8-subject stratified array on submit_{jax,numpy}_cpu_v3.sh
+    # Preprint alignment: submit_{jax,numpy}_cpu_v3.sh run all 25 ds004505 subjects,
+    # 3000 iters, 64 PCs, seed 42, T=4 CPUs/run, packed on 1 exclusive fir node.
     for name in ("submit_jax_cpu_v3.sh", "submit_numpy_cpu_v3.sh"):
         txt = (cc / name).read_text(encoding="utf-8")
-        m = re.search(r"^#SBATCH\s+--array=(\S+)", txt, re.M)
-        assert m is not None and m.group(1) == "1,2,3,5,10,13,18,22", f"{name}: got array {m}"
+        assert "#SBATCH --nodes=1" in txt and "#SBATCH --exclusive" in txt
+        assert 'AMICA_THREADS="${AMICA_THREADS:-4}"' in txt
+        assert "range(1, 26)" in txt
+        assert 'AMICA_N_ITER="${AMICA_N_ITER:-3000}"' in txt
+        assert 'AMICA_N_COMPONENTS="${AMICA_N_COMPONENTS:-64}"' in txt
+        assert 'AMICA_SEED="${AMICA_SEED:-42}"' in txt
+        assert "packed_node_runner.py" in txt
 
     # R4-19: no hardcoded /scratch/hamza97 in fir_env.sh or submit_v030_tests.sh; strict mode in shell scripts
     for name in ("fir_env.sh", "submit_v030_tests.sh"):

@@ -246,18 +246,24 @@ def test_r1_10_fixed_iter_submit_scripts_disable_earlystop_and_bind_cores():
 
 def test_r1_04_r1_17_chunk_sweep_packed_fir_cpu_and_tamia_gpu_all_impls():
     cpu_sh = (SWEEP / "submit_chunk_sweep_cpu.sh").read_text(encoding="utf-8")
+    fort_sh = (SWEEP / "submit_chunk_sweep_cpu_fortran.sh").read_text(encoding="utf-8")
     gpu_sh = (SWEEP / "submit_chunk_sweep_gpu.sh").read_text(encoding="utf-8")
     assert "#SBATCH --nodes=1" in cpu_sh and "#SBATCH --exclusive" in cpu_sh
-    assert "#SBATCH --array=0-1" in cpu_sh, "CPU sweep packs 8 stratified subjects onto 2 whole fir nodes"
-    for s in ("1 22 13 2", "5 3 10 18"):
-        assert s in cpu_sh, f"CPU sweep missing balanced 8-subject shard {s!r}"
+    assert "#SBATCH --array=1-25" in cpu_sh, "Preprint CPU block sweep runs all 25 ds004505 subjects"
+    assert 'AMICA_THREADS="${AMICA_THREADS:-64}"' in cpu_sh, "Preprint CPU sweep uses 64 cores/run (3 runs/node)"
+    assert "--max-iter\", \"250\"" in cpu_sh and "--n-components\", \"64\"" in cpu_sh
+    assert "pamica" in cpu_sh and "pyamica" in cpu_sh and "scott_huberty" in cpu_sh and "packed_node_runner.py" in cpu_sh
+
+    assert "#SBATCH --nodes=1" in fort_sh and "#SBATCH --exclusive" in fort_sh and "#SBATCH --array=0-1" in fort_sh
+    assert "export AMICA_THREADS=1" in fort_sh and "--threads 1" in fort_sh and "--ccd-stride 1" in fort_sh
+    assert "--fortran-threads\", \"1\"" in fort_sh and "packed_node_runner.py" in fort_sh
+
     assert "#SBATCH --account=aip-kjerbi" in gpu_sh and "#SBATCH --partition=gpubase_bynode_b1" in gpu_sh
     assert "#SBATCH --gpus-per-node=h100:4" in gpu_sh and "#SBATCH --cpus-per-task=48" in gpu_sh
-    assert "#SBATCH --array=0-3" in gpu_sh, "GPU sweep packs 8 stratified subjects onto 4 whole TamIA nodes (2 subj/node)"
-    for s in ("1 2", "5 18", "3 10", "22 13"):
-        assert s in gpu_sh, f"GPU sweep missing balanced 8-subject shard {s!r}"
-    assert "fortran" in cpu_sh and "pamica" in cpu_sh and "packed_node_runner.py" in cpu_sh
-    assert "pamica" in gpu_sh and "pyamica" in gpu_sh and "packed_node_runner.py" in gpu_sh
+    assert "#SBATCH --array=1-25" in gpu_sh, "Preprint GPU block sweep runs all 25 ds004505 subjects (1 subj/node under 3h cap)"
+    assert "AMICA_NVML_CROSSCHECK=1" in gpu_sh and "XLA_PYTHON_CLIENT_PREALLOCATE=false" in gpu_sh
+    assert "--max-iter\", \"3000\"" in gpu_sh and "--n-components\", \"64\"" in gpu_sh
+    assert "pamica" in gpu_sh and "pyamica" in gpu_sh and "scott_huberty" in gpu_sh and "packed_node_runner.py" in gpu_sh
 
 
 def test_r1_04_aggregate_chunk_sweep_rejects_mixed_hardware():
@@ -1137,6 +1143,157 @@ def test_run_subprocess_propagates_consistent_blas_omp_threads_when_t_lt_slurm_c
     )
     for var in ("OMP_NUM_THREADS", "OMP_THREAD_LIMIT", "BLIS_NUM_THREADS", "FLEXIBLAS_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
         assert captured_env.get(var) == "4", f"{var}={captured_env.get(var)!r}, expected '4' (must match OMP_THREAD_LIMIT)"
+
+
+# ---------------------------------------------------------------------------
+# Preprint alignment (Tasks 2, 3, 4): amica_python_numpy in CPU scripts,
+# 64-core / 1-per-CCD packed layouts, pool scheduling, 65k iter sweeps,
+# oversized block skipping, NVML CUDA_VISIBLE_DEVICES mapping, iter timing
+# ---------------------------------------------------------------------------
+
+
+def test_task2_amica_python_numpy_included_in_cpu_scripts_with_auto_block():
+    for rel in (
+        "submit_iter_curve_cpu.sh",
+        "submit_cross_recording_cpu.sh",
+        "submit_mem_recheck.sh",
+    ):
+        txt = (CC_BENCH / rel).read_text(encoding="utf-8")
+        assert '"amica_python_numpy"' in txt, f"{rel} must include amica_python_numpy"
+        assert 'skip = ["amica_python_numpy"]' not in txt, f"{rel} must not hardcode-skip amica_python_numpy"
+    mem_cmp = (CC_BENCH / "submit_mem_compare.sh").read_text(encoding="utf-8")
+    assert "--skip amica_python_numpy" not in mem_cmp
+
+    # implementation_perf.py sets AMICA_CHUNK_SIZE=auto for amica_python_numpy
+    ip_txt = (COMPARATOR / "implementation_perf.py").read_text(encoding="utf-8")
+    assert '_amica_numpy_env["AMICA_CHUNK_SIZE"] = str(args.amica_chunk_size)' in ip_txt
+
+    # run_amica_python.py defaults chunk_size to "auto" when JAMICA_NO_JAX=1 and unset
+    rap_txt = (RUNNERS / "run_amica_python.py").read_text(encoding="utf-8")
+    assert 'chunk_size = "auto" if no_jax else None' in rap_txt
+
+
+def test_task3_packed_node_64core_1per_ccd_and_pool_schedule(tmp_path):
+    pnr = _load_mod("_prb_pnr_t3", CC_BENCH / "packed_node_runner.py")
+
+    # 64 cores/run on fir 192 cores -> 3 disjoint 8-CCD slots
+    cpu64 = pnr.build_cpu_pinning_map(threads_per_run=64)
+    assert len(cpu64) == 3
+    assert [s.cpu_range for s in cpu64] == ["0-63", "64-127", "128-191"]
+    assert [s.ccd for s in cpu64] == [0, 8, 16]
+    assert pnr.default_rotation_stride(3) == 1
+
+    # Single-threaded Fortran packed 1 core per CCD -> 24 slots with dedicated L3
+    cpu1_ccd = pnr.build_cpu_pinning_map(threads_per_run=1, ccd_stride=1)
+    assert len(cpu1_ccd) == 24
+    assert cpu1_ccd[0].cpu_range == "0" and cpu1_ccd[0].ccd == 0 and cpu1_ccd[0].threads == 1
+    assert cpu1_ccd[1].cpu_range == "8" and cpu1_ccd[1].ccd == 1
+    assert cpu1_ccd[23].cpu_range == "184" and cpu1_ccd[23].ccd == 23
+
+    # CPU slot env sets XLA_FLAGS intra_op_parallelism_threads
+    env64 = pnr.build_slot_env(cpu64[1], {}, tmp_root=tmp_path)
+    assert env64["AMICA_THREADS"] == "64"
+    assert "intra_op_parallelism_threads=64" in env64["XLA_FLAGS"]
+
+    # Pool scheduler dry-run distributes tasks across all 3 slots without failure
+    tasks = [
+        {"task_id": f"c{c}_i{i}", "impl": f"impl{i}", "impl_idx": i, "round_idx": c, "cmd": ["true"]}
+        for c in range(4) for i in range(4)
+    ]
+    summ = pnr.run_packed_pool(tasks, cpu64, tmp_root=tmp_path, log_dir=tmp_path / "logs", fill_idle_slots=True, dry_run=True)
+    assert summ["schedule"] == "pool" and summ["n_tasks"] == 16 and not summ["any_failed"]
+    assert {t["slot_id"] for t in summ["tasks"]} == {0, 1, 2}
+
+
+def test_task3_chunk_sweep_oversized_block_skip_and_65k_iter_sweep_scripts():
+    csc = _load_mod("_prb_csc_t3", SWEEP / "chunk_sweep_cell.py", extra_sys_paths=(REPO, COMPARATOR))
+    # Preprint rule: numeric blocks >= n_samples must be skipped for ALL implementations, while 'full' runs.
+    for impl in ("jamica", "pamica", "pyamica", "scott_huberty", "fortran"):
+        _, _, _, _, skip_big = csc._resolve_impl_spec(
+            impl, device="cpu", chunk=1048576, n_samples=785328, threads=64, fortran_threads=1
+        )
+        assert skip_big is not None, f"{impl} must skip chunk=1048576 when n_samples=785328"
+        _, _, _, _, skip_eq = csc._resolve_impl_spec(
+            impl, device="cpu", chunk=785328, n_samples=785328, threads=64, fortran_threads=1
+        )
+        assert skip_eq is not None, f"{impl} must skip chunk == n_samples (only strictly longer recordings)"
+        _, _, _, _, skip_ok = csc._resolve_impl_spec(
+            impl, device="cpu", chunk=65536, n_samples=785328, threads=64, fortran_threads=1
+        )
+        assert skip_ok is None, f"{impl} should allow chunk=65536 on 785328-sample recording"
+        _, _, _, env_full, skip_full = csc._resolve_impl_spec(
+            impl, device="cpu", chunk="full", n_samples=785328, threads=64, fortran_threads=1
+        )
+        assert skip_full is None, f"{impl} must allow full batch"
+        if impl == "fortran":
+            assert env_full["AMICA_THREADS"] == "1"
+
+    # Verify new 65,536-sample-block iteration sweep scripts exist and match preprint budgets
+    cpu65 = (SWEEP / "submit_iter_sweep_65k_cpu.sh").read_text(encoding="utf-8")
+    fort65 = (SWEEP / "submit_iter_sweep_65k_cpu_fortran.sh").read_text(encoding="utf-8")
+    gpu65 = (SWEEP / "submit_iter_sweep_65k_gpu.sh").read_text(encoding="utf-8")
+    assert "#SBATCH --array=0-8" in cpu65 and "500,250,100,50" in cpu65 and "65536" in cpu65
+    assert 'AMICA_THREADS="${AMICA_THREADS:-64}"' in cpu65 and "--skip-existing" in cpu65
+    assert "#SBATCH --nodes=1" in fort65 and "export AMICA_THREADS=1" in fort65 and "--ccd-stride 1" in fort65
+    assert "#SBATCH --array=0-2" in gpu65 and "3000,2000,1000,500,250,100" in gpu65 and "65536" in gpu65
+    assert "#SBATCH --account=aip-kjerbi" in gpu65 and "AMICA_NVML_CROSSCHECK=1" in gpu65
+
+    # aggregate_chunk_sweep allows single-threaded Fortran (T=1) alongside matched 64-core parallel impls
+    agg = _load_mod("_prb_agg_sweep_t3", SWEEP / "aggregate_chunk_sweep.py")
+    agg.verify_provenance_homogeneity([
+        {"device": "cpu", "impl": "jamica", "cpu_model": "AMD EPYC 9655", "threads_requested": 64},
+        {"device": "cpu", "impl": "pamica", "cpu_model": "AMD EPYC 9655", "threads_requested": 64},
+        {"device": "cpu", "impl": "fortran", "cpu_model": "AMD EPYC 9655", "threads_requested": 1},
+    ])
+
+
+def test_task4_iter_timing_breakdown_and_nvml_cuda_visible_devices(monkeypatch):
+    common = _load_mod("_prb_common_t4", RUNNERS / "_common.py")
+
+    # Native per-iteration times (jamica / pyamica): separate pre-first-iter compile from steady per-iter
+    bd = common.compute_iter_timing_breakdown(
+        fit_time_s=13.43,
+        n_iter=5,
+        iteration_times=[0.38, 0.06, 0.058, 0.062, 0.06],
+        source="jamica_convergence_iteration_times",
+    )
+    assert bd["first_iter_s"] == pytest.approx(0.38)
+    assert bd["steady_iter_s"] == pytest.approx(0.06)
+    assert bd["steady_iter_mean_s"] == pytest.approx(0.06)
+    assert bd["pre_first_iter_s"] == pytest.approx(13.43 - 0.62)
+    assert bd["startup_overhead_s"] == pytest.approx(13.43 - 5 * 0.06)
+    assert bd["iter_timing_source"] == "jamica_convergence_iteration_times"
+
+    # Packages without per-iteration hooks mark ols_slope_required
+    bd_none = common.compute_iter_timing_breakdown(fit_time_s=10.0, n_iter=50, iteration_times=None)
+    assert bd_none["steady_iter_s"] is None and bd_none["pre_first_iter_s"] is None
+    assert bd_none["iter_timing_source"] == "ols_slope_required"
+
+    # run_pyamica enables native time_iters=True when supported
+    py_txt = (RUNNERS / "run_pyamica.py").read_text(encoding="utf-8")
+    assert '"time_iters"' in py_txt and "iter_times_" in py_txt and "compute_iter_timing_breakdown" in py_txt
+
+    # NVML handle resolver respects CUDA_VISIBLE_DEVICES (integer index and UUID)
+    seen: list[tuple[str, object]] = []
+
+    class _FakeNVML:
+        def nvmlDeviceGetHandleByIndex(self, idx):
+            seen.append(("idx", idx))
+            return f"dev-{idx}"
+
+        def nvmlDeviceGetHandleByUUID(self, uuid):
+            seen.append(("uuid", uuid))
+            return f"dev-{uuid}"
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2")
+    assert common._resolve_nvml_device_handle(_FakeNVML(), 0) == "dev-2"
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1,3")
+    assert common._resolve_nvml_device_handle(_FakeNVML(), 1) == "dev-3"
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-deadbeef-1234")
+    assert common._resolve_nvml_device_handle(_FakeNVML(), 0) == "dev-GPU-deadbeef-1234"
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    assert common._resolve_nvml_device_handle(_FakeNVML(), 0) == "dev-0"
+
 
 
 

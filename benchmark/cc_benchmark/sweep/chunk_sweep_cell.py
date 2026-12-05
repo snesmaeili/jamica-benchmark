@@ -182,16 +182,27 @@ def _resolve_impl_spec(
     chunk: int | str,
     n_samples: int,
     threads: int,
+    fortran_threads: int | None = None,
 ) -> tuple[str, Path, Path, dict[str, str], str | None]:
     """Return ``(result_key, python_exe, runner_path, env_extra, skip_reason)``."""
+    eff_threads = int(fortran_threads) if (impl == "fortran" and fortran_threads is not None) else int(threads)
     base: dict[str, str] = {
         "AMICA_DISABLE_EARLYSTOP": "1",
-        "AMICA_THREADS": str(threads),
+        "AMICA_THREADS": str(eff_threads),
     }
     if device == "gpu":
         base["AMICA_NVML_CROSSCHECK"] = "1"
     else:
         base["AMICA_NVML_CROSSCHECK"] = "0"
+
+    # Preprint rule: numeric blocks only run on recordings strictly longer than the block
+    # (full-batch runs separately on all 25 recordings).
+    _oversized_reason: str | None = None
+    if chunk != FULL and int(chunk) >= int(n_samples):
+        _oversized_reason = (
+            f"chunk={chunk} >= n_samples={n_samples} "
+            "(preprint: numeric blocks run only on recordings strictly longer than the block)"
+        )
 
     if impl == "jamica":
         env = dict(base)
@@ -200,19 +211,19 @@ def _resolve_impl_spec(
         if chunk == FULL:
             return "amica_python_jax", ip.VENV_AMICA, ip.RUNNERS_DIR / "run_amica_python.py", env, None
         env["AMICA_CHUNK_SIZE"] = str(chunk)
-        return "amica_python_jax_chunked", ip.VENV_AMICA, ip.RUNNERS_DIR / "run_amica_python.py", env, None
+        return "amica_python_jax_chunked", ip.VENV_AMICA, ip.RUNNERS_DIR / "run_amica_python.py", env, _oversized_reason
 
     if impl == "pamica":
         env = dict(base, TORCH_DEVICE="cuda" if device == "gpu" else "cpu")
         bs = n_samples if chunk == FULL else int(chunk)
         env["AMICA_PAMICA_BLOCK_SIZE"] = str(bs)
-        return "pamica_torch", ip.VENV_PAMICA, ip.RUNNERS_DIR / "run_pamica.py", env, None
+        return "pamica_torch", ip.VENV_PAMICA, ip.RUNNERS_DIR / "run_pamica.py", env, _oversized_reason
 
     if impl == "pyamica":
         env = dict(base, TORCH_DEVICE="cuda" if device == "gpu" else "cpu")
         if chunk != FULL:
             env["AMICA_PYAMICA_CHUNK"] = str(int(chunk))
-        return "pyamica_torch", ip.VENV_COMPETITORS, ip.RUNNERS_DIR / "run_pyamica.py", env, None
+        return "pyamica_torch", ip.VENV_COMPETITORS, ip.RUNNERS_DIR / "run_pyamica.py", env, _oversized_reason
 
     if impl in ("scott_huberty", "scott_huberty_daarem"):
         env = dict(base, TORCH_DEVICE="cuda" if device == "gpu" else "cpu")
@@ -224,24 +235,22 @@ def _resolve_impl_spec(
             key = "scott_huberty_torch"
         if chunk == FULL:
             env["AMICA_SCOTT_BATCH"] = str(n_samples)
-        else:
-            if int(chunk) > n_samples:
-                return key, ip.VENV_COMPETITORS, ip.RUNNERS_DIR / "run_scott_huberty.py", env, (
-                    f"chunk={chunk} exceeds n_samples={n_samples} (amica-python BatchLoader rejects oversized batch)"
-                )
-            env["AMICA_SCOTT_BATCH"] = str(int(chunk))
-        return key, ip.VENV_COMPETITORS, ip.RUNNERS_DIR / "run_scott_huberty.py", env, None
+            return key, ip.VENV_COMPETITORS, ip.RUNNERS_DIR / "run_scott_huberty.py", env, None
+        env["AMICA_SCOTT_BATCH"] = str(int(chunk))
+        return key, ip.VENV_COMPETITORS, ip.RUNNERS_DIR / "run_scott_huberty.py", env, _oversized_reason
 
     if impl == "fortran":
         env = dict(base)
         # Fortran block_size is PER-THREAD (amica17_patched.f90:1227); enforce num_blocks >= 1.
         if chunk == FULL:
-            bs = max(1, n_samples // max(1, threads))
+            bs = max(1, n_samples // max(1, eff_threads))
         else:
+            if _oversized_reason is not None:
+                return "fortran_amica17", ip.VENV_AMICA, ip.RUNNERS_DIR / "run_fortran.py", env, _oversized_reason
             bs = int(chunk)
-            if n_samples // (max(1, threads) * bs) < 1:
+            if n_samples // (max(1, eff_threads) * bs) < 1:
                 return "fortran_amica17", ip.VENV_AMICA, ip.RUNNERS_DIR / "run_fortran.py", env, (
-                    f"num_blocks=0 for Fortran per-thread block_size={bs} at threads={threads}, n_samples={n_samples}"
+                    f"num_blocks=0 for Fortran per-thread block_size={bs} at threads={eff_threads}, n_samples={n_samples}"
                 )
         env["AMICA_FORTRAN_BLOCK"] = str(bs)
         return "fortran_amica17", ip.VENV_AMICA, ip.RUNNERS_DIR / "run_fortran.py", env, None
@@ -287,6 +296,8 @@ def main() -> int:
                     )))
     ap.add_argument("--cell-timeout", type=float, default=None,
                     help="seconds per cell (default 4 h on GPU, 6 h on CPU)")
+    ap.add_argument("--fortran-threads", type=int, default=None,
+                    help="Optional thread override for Fortran reference (e.g. 1 for single-threaded).")
     ap.add_argument("--skip-existing", action="store_true", help="skip cells whose result JSON exists without error")
     ap.add_argument("--prepare-only", action="store_true", help="only build/verify the cached input .npz and exit")
     ap.add_argument("--no-manifest", action="store_true", help="skip writing manifest_<subj>.json (for packed parallel workers)")
@@ -372,7 +383,12 @@ def main() -> int:
         for chunk, it in cells:
             for impl in impls:
                 key, py, runner, env_extra, skip_reason = _resolve_impl_spec(
-                    impl, device=args.device, chunk=chunk, n_samples=n_samples, threads=threads
+                    impl,
+                    device=args.device,
+                    chunk=chunk,
+                    n_samples=n_samples,
+                    threads=threads,
+                    fortran_threads=args.fortran_threads,
                 )
                 cell_dir = dev_dir / f"c{chunk}_i{it}_r{rep}"
                 cell_dir.mkdir(parents=True, exist_ok=True)
@@ -427,7 +443,9 @@ def main() -> int:
                     entry.update({
                         k: result.get(k)
                         for k in (
-                            "fit_time_s", "n_iter", "ll_final", "peak_rss_gb",
+                            "fit_time_s", "steady_iter_s", "first_iter_s",
+                            "pre_first_iter_s", "startup_overhead_s", "iter_timing_source",
+                            "n_iter", "ll_final", "peak_rss_gb",
                             "gnu_time_max_rss_gb", "peak_vram_gb", "nvml_peak_vram_gb",
                             "nvml_post_init_gb", "block_size",
                         )

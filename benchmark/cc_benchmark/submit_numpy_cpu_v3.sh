@@ -1,38 +1,97 @@
 #!/bin/bash
+# Whole-node packed NumPy-CPU real-EEG campaign on fir (Preprint cross-backend check:
+# all 25 ds004505 participants, 3,000 iterations, 64 PCs, seed 42, chunk_size=auto,
+# 4 CPUs per run, matched to submit_jax_gpu_v3.sh).
+#
+# Execution discipline:
+#   * --nodes=1 --exclusive --mem=0 on fir EPYC 9655 (192 cores = 48 half-CCDs x 4 cores).
+#   * All 25 subjects fit in ONE packed wave at T=4 CPUs/run (48 slots/node), with
+#     --fill-idle-slots keeping full-node load uniform across the entire wave.
+#   * Full BLAS/OpenMP thread propagation (= 4) handled per-slot by packed_node_runner.py.
+#   * Default venv pinned to frozen jamica ac8bbc3 (verified by assert_jamica.sh).
+#
 #SBATCH --job-name=amica_v3_numpy_cpu
 #SBATCH --account=rrg-kjerbi_cpu
-#SBATCH --partition=cpubase_bycore_b2
-# D10 / R4-21: Stratified 8-subject subset spanning the ds004505 cohort by
-# recording length (n_samples), selected via evenly spaced quantile ranks
-# round(linspace(0, 24, 8)) = [0, 3, 7, 10, 14, 17, 21, 24] ->
-# sub-01 (min 785k), sub-05, sub-03, sub-22, sub-13, sub-10, sub-18, sub-02 (max 1.36M).
-#SBATCH --array=1,2,3,5,10,13,18,22
+#SBATCH --exclude=fc30620
+#SBATCH --nodes=1
+#SBATCH --exclusive
+#SBATCH --mem=0
 #SBATCH --time=12:00:00
-#SBATCH --mem=40G
-# R4-06: Matched to --cpus-per-task=4 across all real-EEG CPU submit scripts.
-#SBATCH --cpus-per-task=4
-#SBATCH --output=%x-%A_%a.out
-#SBATCH --error=%x-%A_%a.err
+#SBATCH --output=%x-%j.out
+#SBATCH --error=%x-%j.err
 
 set -euo pipefail
 
 cd "$SLURM_SUBMIT_DIR"
-
+REPO_ROOT="${REPO_ROOT:-$(cd "$SLURM_SUBMIT_DIR/../.." && pwd)}"
+export AMICA_BENCH_VENV="${AMICA_BENCH_VENV:-$REPO_ROOT/.venv_fir_cuda129_ac8bbc3}"
 source fir_env.sh
+export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-$AMICA_BENCH_VENV/bin/python}"
+source "$SLURM_SUBMIT_DIR/assert_jamica.sh"
 
 export JAMICA_NO_JAX=1
 export JAX_PLATFORMS=cpu
+export AMICA_THREADS="${AMICA_THREADS:-4}"
 export AMICA_N_ITER="${AMICA_N_ITER:-3000}"
+export AMICA_N_COMPONENTS="${AMICA_N_COMPONENTS:-64}"
+export AMICA_SEED="${AMICA_SEED:-42}"
+export AMICA_CHUNK_SIZE="${AMICA_CHUNK_SIZE:-auto}"
+export AMICA_INPUT_LEVEL="${AMICA_INPUT_LEVEL:-bids}"
 export AMICA_COMPUTE_DIPOLES="${AMICA_COMPUTE_DIPOLES:-1}"
 export AMICA_RESULTS_DIR="${V3_RESULTS_DIR:-$AMICA_RESULTS_DIR}"
 mkdir -p "$AMICA_RESULTS_DIR"
 
-python run_one_subject.py \
-    --subject "$SLURM_ARRAY_TASK_ID" \
-    --dataset ds004505 \
-    --backend numpy \
-    --device cpu \
-    --n-iter "$AMICA_N_ITER" \
-    --input-level "${AMICA_INPUT_LEVEL:-bids}" \
-    --schema-version v3 \
-    --chunk-size "${AMICA_CHUNK_SIZE:-auto}"
+TMP_WORK="${SLURM_TMPDIR:-/tmp}/v3_numpy_cpu_${SLURM_JOB_ID:-$$}"
+mkdir -p "$TMP_WORK"
+MANIFEST_JSON="${TMP_WORK}/tasks_v3_numpy_cpu.json"
+
+python - "$MANIFEST_JSON" "$AMICA_N_ITER" "$AMICA_N_COMPONENTS" "$AMICA_SEED" "$AMICA_CHUNK_SIZE" "$AMICA_INPUT_LEVEL" <<'PYGEN'
+import json, sys
+from pathlib import Path
+
+manifest_out, n_iter, n_comp, seed, chunk_size, input_level = sys.argv[1:7]
+py_exe = sys.executable
+script = str(Path("run_one_subject.py").resolve())
+
+# All 25 ds004505 participants matching the preprint cross-backend design.
+tasks = []
+for idx, subj in enumerate(range(1, 26)):
+    tasks.append({
+        "task_id": f"ds004505_sub{subj:02d}_numpy_cpu",
+        "impl": "jamica_numpy_cpu",
+        "impl_idx": idx,
+        "round_idx": 0,
+        "env": {
+            "JAMICA_NO_JAX": "1",
+            "JAX_PLATFORMS": "cpu",
+            "AMICA_THREADS": "4",
+        },
+        "cmd": [
+            py_exe, script,
+            "--subject", str(subj),
+            "--dataset", "ds004505",
+            "--backend", "numpy",
+            "--device", "cpu",
+            "--n-iter", str(n_iter),
+            "--n-components", str(n_comp),
+            "--random-state", str(seed),
+            "--input-level", input_level,
+            "--schema-version", "v3",
+            "--chunk-size", chunk_size,
+        ],
+    })
+
+Path(manifest_out).write_text(json.dumps(tasks, indent=2), encoding="utf-8")
+print(f"[submit_numpy_cpu_v3] generated {len(tasks)} packed NumPy-CPU tasks (T=4) -> {manifest_out}")
+PYGEN
+
+python "$SLURM_SUBMIT_DIR/packed_node_runner.py" \
+    --mode cpu \
+    --threads "$AMICA_THREADS" \
+    --manifest "$MANIFEST_JSON" \
+    --out-manifest "${AMICA_RESULTS_DIR}/batch_manifest_v3_numpy_cpu_${SLURM_JOB_ID:-local}.json" \
+    --log-dir "${AMICA_RESULTS_DIR}/slot_logs_numpy_cpu" \
+    --tmp-root "$TMP_WORK" \
+    --fill-idle-slots
+
+echo "=== DONE whole-node packed NumPy-CPU v3 (25 subjects, 3000 iters, 64 PCs, T=$AMICA_THREADS). Results under $AMICA_RESULTS_DIR ==="

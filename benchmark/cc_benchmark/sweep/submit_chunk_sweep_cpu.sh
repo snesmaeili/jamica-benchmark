@@ -1,22 +1,20 @@
 #!/bin/bash
-# Whole-node packed CPU block-size sweep on fir (Decision D3 / R1-04 / R1-17).
+# Whole-node packed CPU block-size sweep on fir (Preprint exact design:
+# all 25 ds004505 recordings, 64 PCs, 250 iterations, 8 blocks, 64 cores/run).
 #
-# Runs ALL 6 CPU implementations (jamica, pAMICA, pyamica, amica-python EM +
-# DAAREM, Fortran AMICA 1.7) on the EXACT SAME fir hardware, locked stack
-# (pins.toml -> frozen jamica ac8bbc3), and matched AMICA_THREADS, packed onto
-# 2 exclusive whole nodes (24 CCDs x 8 cores/node at T=8, or 48 half-CCDs x 4
-# cores/node at T=4). NEVER splices archived Narval timings against fir.
-#
-# Deterministic 8-subject length-stratified cohort (matching D10):
-#   ds004505 subjects sorted ascending by n_samples @ 250 Hz, quantile ranks
-#   round(linspace(0, 24, 8)) = [0, 3, 7, 10, 14, 17, 21, 24]:
-#     Node 0 (--array=0): sub-01 (785k), sub-22 (1.11M), sub-13 (1.12M), sub-02 (1.36M) [4.38M]
-#     Node 1 (--array=1): sub-05 (1.04M), sub-03 (1.10M), sub-10 (1.14M), sub-18 (1.16M) [4.44M]
-#   Each node packs ~248 valid cells across 24 CCDs (~10 cells/CCD), rotating
-#   implementation <-> CCD across subjects/chunks under full-node load.
-#
-# Cost comparison vs un-packed Narval-era 25-node exclusive sweep (11,200 core-h):
-#   2 whole nodes x ~1.25 h expected = 2.50 node-h = 480 core-h (~10,720 core-h saved).
+# Execution discipline:
+#   * --nodes=1 --exclusive --mem=0 on fir EPYC 9655 (192 cores = 24 CCDs x 8 cores).
+#   * 4 parallel CPU implementations: jamica, pamica, pyamica, scott_huberty (AMICA-Python),
+#     each running with AMICA_THREADS=64 (3 runs per node, each pinned to 8 whole CCDs:
+#     0-63, 64-127, 128-191) via packed_node_runner.py --schedule pool --fill-idle-slots.
+#   * Single-threaded Fortran AMICA 1.7 reference runs in its companion packed script
+#     submit_chunk_sweep_cpu_fortran.sh (T=1, 24 runs/node on dedicated CCDs across 2 nodes)
+#     so single-threaded runs never waste 63 idle cores per slot.
+#   * Blocks: 1024, 4096, 16384, 65536, 262144, 524288, 1048576 (only recordings strictly
+#     longer than the block — 20 of 25 exceed 1,048,576) and full batch (all 25).
+#   * All 25 subjects (--array=1-25, 1 subject/node -> 28-32 cells across 3 x 64-core slots
+#     -> ~3.0-4.5 h/node conservative, well under 8h cap).
+#   * NEVER splices archived Narval timings; all runs use frozen jamica ac8bbc3 + pins.toml.
 #
 #SBATCH --job-name=jamica_sweep_cpu
 #SBATCH --account=rrg-kjerbi_cpu
@@ -24,16 +22,17 @@
 #SBATCH --nodes=1
 #SBATCH --exclusive
 #SBATCH --mem=0
-#SBATCH --time=03:00:00
-#SBATCH --array=0-1
+#SBATCH --time=08:00:00
+#SBATCH --array=1-25
 #SBATCH --output=%x-%A_%a.out
 #SBATCH --error=%x-%A_%a.err
 set -o pipefail
 
 cd "$SLURM_SUBMIT_DIR"          # benchmark/cc_benchmark/sweep/
-source ../fir_env.sh || exit 1
 REPO_ROOT="${REPO_ROOT:-$(cd "$SLURM_SUBMIT_DIR/../../.." && pwd)}"
-export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV:-$REPO_ROOT/.venv_fir_cuda129_ac8bbc3}/bin/python}"
+export AMICA_BENCH_VENV="${AMICA_BENCH_VENV:-$REPO_ROOT/.venv_fir_cuda129_ac8bbc3}"
+source ../fir_env.sh || exit 1
+export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-$AMICA_BENCH_VENV/bin/python}"
 
 if [ -z "${COMPETITORS_VENV:-}" ]; then
     if [ -x "$REPO_ROOT/.venv_competitors/bin/python" ]; then
@@ -62,110 +61,71 @@ STRICT_FLAG="--strict"
 "$PAMICA_VENV"      "$SLURM_SUBMIT_DIR/../check_env.py" verify --venv pamica      $STRICT_FLAG || exit 1
 source ../assert_jamica.sh || exit 1
 
-export AMICA_THREADS="${AMICA_THREADS:-8}"
+# Preprint CPU sweep: 64 cores per run (3 runs per 192-core fir node = 8 whole CCDs each).
+export AMICA_THREADS="${AMICA_THREADS:-64}"
 export AMICA_DISABLE_EARLYSTOP="${AMICA_DISABLE_EARLYSTOP:-1}"
 export GNU_TIME_BIN="${GNU_TIME_BIN:-/usr/bin/time}"
 
-# Fortran AMICA 1.7 reference binary (verified against pins.toml SHA-256).
-export AMICA17_BIN="${AMICA17_BIN:-$REPO_ROOT/fortran/amica17}"
-AMICA17_SHA_EXPECTED="${AMICA17_SHA_EXPECTED:-$("$AMICA_PYTHON_VENV" "$SLURM_SUBMIT_DIR/../check_env.py" fortran-sha)}"
-export AMICA17_SHA_EXPECTED
-if [ -x "${AMICA17_BIN}" ]; then
-    _sha=$(sha256sum "$AMICA17_BIN" | awk '{print $1}')
-    if [ "$_sha" != "$AMICA17_SHA_EXPECTED" ]; then
-        echo "FATAL: $AMICA17_BIN has sha $_sha, expected $AMICA17_SHA_EXPECTED (pins.toml)" >&2
-        exit 1
-    fi
-    module load openmpi/4.1.5 flexiblas 2>/dev/null || true
-else
-    echo "FATAL: no Fortran binary at $AMICA17_BIN" >&2
-    exit 1
-fi
-
-case "${SLURM_ARRAY_TASK_ID:-0}" in
-    0) SUBJECTS="1 22 13 2" ;;
-    1) SUBJECTS="5 3 10 18" ;;
-    *) echo "FATAL: unexpected SLURM_ARRAY_TASK_ID=${SLURM_ARRAY_TASK_ID}" >&2; exit 1 ;;
-esac
-
+SUBJ="${SLURM_ARRAY_TASK_ID:-1}"
 export SWEEP_RESULTS_DIR="${SWEEP_RESULTS_DIR:-/scratch/$USER/jamica_fir_sweep}"
 mkdir -p "$SWEEP_RESULTS_DIR"
-SWEEP_IMPLS="${SWEEP_IMPLS:-jamica,pamica,pyamica,scott_huberty,scott_huberty_daarem,fortran}"
-CHUNKS="${SWEEP_CHUNKS:-1024,4096,16384,65536,262144,524288,1048576,full}"
-LADDER_ITERS="${SWEEP_LADDER_ITERS:-50,100,500}"
+SWEEP_IMPLS="${SWEEP_IMPLS:-jamica,pamica,pyamica,scott_huberty}"
+# Slowest blocks first so pool packing minimizes tail latency.
+CHUNKS="${SWEEP_CHUNKS:-1024,full,4096,1048576,524288,262144,16384,65536}"
 
-echo "=== Whole-node packed CPU block-size sweep on $(hostname) (node shard ${SLURM_ARRAY_TASK_ID:-0}, subjects: $SUBJECTS, T=$AMICA_THREADS) ==="
-# Stage 1: build atomic cached .npz inputs for this node's 4 subjects once.
-for SUBJ in $SUBJECTS; do
-    srun --nodes=1 --ntasks=1 --cpu-bind=cores python chunk_sweep_cell.py \
-        --dataset ds004505 --subject "$SUBJ" --input-level "${AMICA_INPUT_LEVEL:-bids}" \
-        --n-components 64 --device cpu --max-iter 250 \
-        --impls "$SWEEP_IMPLS" --out-root "$SWEEP_RESULTS_DIR" --prepare-only
-done
+echo "=== Whole-node packed CPU block-size sweep on $(hostname) (sub-$(printf '%02d' "$SUBJ"), T=$AMICA_THREADS, 3x8-CCD slots) ==="
+# Stage 1: build atomic cached .npz input for this subject once.
+srun --nodes=1 --ntasks=1 --cpu-bind=cores python chunk_sweep_cell.py \
+    --dataset ds004505 --subject "$SUBJ" --input-level "${AMICA_INPUT_LEVEL:-bids}" \
+    --n-components 64 --device cpu --max-iter 250 \
+    --impls "$SWEEP_IMPLS" --out-root "$SWEEP_RESULTS_DIR" --prepare-only
 
-TMP_WORK="${SLURM_TMPDIR:-/tmp}/sweep_cpu_${SLURM_JOB_ID:-$$}_${SLURM_ARRAY_TASK_ID:-0}"
+TMP_WORK="${SLURM_TMPDIR:-/tmp}/sweep_cpu_${SLURM_JOB_ID:-$$}_sub${SUBJ}"
 mkdir -p "$TMP_WORK"
-MANIFEST_JSON="${TMP_WORK}/tasks_sweep_cpu.json"
+MANIFEST_JSON="${TMP_WORK}/tasks_sweep_cpu_sub${SUBJ}.json"
 
-python - "$MANIFEST_JSON" "$SUBJECTS" "$SWEEP_IMPLS" "$CHUNKS" "$LADDER_ITERS" "${AMICA_INPUT_LEVEL:-bids}" "$SWEEP_RESULTS_DIR" <<'PYGEN'
+python - "$MANIFEST_JSON" "$SUBJ" "$SWEEP_IMPLS" "$CHUNKS" "${AMICA_INPUT_LEVEL:-bids}" "$SWEEP_RESULTS_DIR" <<'PYGEN'
 import json, sys
 from pathlib import Path
 
-manifest_out, subj_s, impls_s, chunks_s, ladder_s, level, out_root = sys.argv[1:8]
-subjects = [int(s) for s in subj_s.split() if s.strip()]
+manifest_out, subj_s, impls_s, chunks_s, level, out_root = sys.argv[1:7]
+subj = int(subj_s)
 impls = [x.strip() for x in impls_s.split(",") if x.strip()]
 chunks = [x.strip() for x in chunks_s.split(",") if x.strip()]
-ladder = [int(x) for x in ladder_s.split(",") if x.strip()]
 py_exe = sys.executable
 cell_script = str(Path("chunk_sweep_cell.py").resolve())
 
 tasks = []
-# Each subject forms a rotation round so impl <-> CCD rotates across subjects & chunks.
-for s_idx, subj in enumerate(subjects):
-    for c_idx, ch in enumerate(chunks):
-        for impl_idx, impl in enumerate(impls):
-            tasks.append({
-                "task_id": f"sub{subj:02d}_{impl}_c{ch}_i250",
-                "impl": impl,
-                "impl_idx": impl_idx + c_idx,
-                "round_idx": s_idx,
-                "cmd": [
-                    py_exe, cell_script,
-                    "--dataset", "ds004505", "--subject", str(subj),
-                    "--input-level", level, "--n-components", "64",
-                    "--device", "cpu", "--max-iter", "250",
-                    "--impls", impl, "--chunks", ch, "--ladder-iters", "",
-                    "--out-root", out_root, "--skip-existing", "--no-manifest",
-                ],
-            })
-    for l_idx, it in enumerate(sorted(ladder, reverse=True)):
-        for impl_idx, impl in enumerate(impls):
-            tasks.append({
-                "task_id": f"sub{subj:02d}_{impl}_c65536_i{it}",
-                "impl": impl,
-                "impl_idx": impl_idx + len(chunks) + l_idx,
-                "round_idx": s_idx,
-                "cmd": [
-                    py_exe, cell_script,
-                    "--dataset", "ds004505", "--subject", str(subj),
-                    "--input-level", level, "--n-components", "64",
-                    "--device", "cpu", "--max-iter", str(it),
-                    "--impls", impl, "--chunks", "65536", "--ladder-iters", "",
-                    "--out-root", out_root, "--skip-existing", "--no-manifest",
-                ],
-            })
+# Rotate implementation <-> 64-core (8-CCD) slot across blocks; longest blocks first.
+for c_idx, ch in enumerate(chunks):
+    for impl_idx, impl in enumerate(impls):
+        tasks.append({
+            "task_id": f"sub{subj:02d}_{impl}_c{ch}_i250",
+            "impl": impl,
+            "impl_idx": impl_idx,
+            "round_idx": c_idx,
+            "cmd": [
+                py_exe, cell_script,
+                "--dataset", "ds004505", "--subject", str(subj),
+                "--input-level", level, "--n-components", "64",
+                "--device", "cpu", "--max-iter", "250",
+                "--impls", impl, "--chunks", ch, "--ladder-iters", "",
+                "--out-root", out_root, "--skip-existing", "--no-manifest",
+            ],
+        })
 
 Path(manifest_out).write_text(json.dumps(tasks, indent=2), encoding="utf-8")
-print(f"[submit_chunk_sweep_cpu] generated {len(tasks)} packed CPU sweep tasks -> {manifest_out}")
+print(f"[submit_chunk_sweep_cpu] generated {len(tasks)} packed 64-core CPU tasks for sub-{subj:02d} -> {manifest_out}")
 PYGEN
 
 python "$SLURM_SUBMIT_DIR/../packed_node_runner.py" \
     --mode cpu \
     --threads "$AMICA_THREADS" \
+    --schedule pool \
     --manifest "$MANIFEST_JSON" \
-    --out-manifest "${SWEEP_RESULTS_DIR}/cpu/batch_manifest_node${SLURM_ARRAY_TASK_ID:-0}_${SLURM_JOB_ID:-local}.json" \
-    --log-dir "${SWEEP_RESULTS_DIR}/cpu/slot_logs_node${SLURM_ARRAY_TASK_ID:-0}" \
+    --out-manifest "${SWEEP_RESULTS_DIR}/cpu/batch_manifest_sub$(printf '%02d' "$SUBJ")_${SLURM_JOB_ID:-local}.json" \
+    --log-dir "${SWEEP_RESULTS_DIR}/cpu/slot_logs_sub$(printf '%02d' "$SUBJ")" \
     --tmp-root "$TMP_WORK" \
     --fill-idle-slots
 
-echo "=== DONE CPU sweep node shard ${SLURM_ARRAY_TASK_ID:-0}. Cells under $SWEEP_RESULTS_DIR/cpu/ ==="
+echo "=== DONE CPU 64-core block-size sweep sub-$(printf '%02d' "$SUBJ"). Cells under $SWEEP_RESULTS_DIR/cpu/ ==="

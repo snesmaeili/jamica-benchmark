@@ -78,11 +78,33 @@ def verify_provenance_homogeneity(rows: list[dict]) -> None:
                     f"Cross-cluster/CPU hardware contamination in CPU sweep: "
                     f"multiple CPU models detected: {sorted(cpu_models)}"
                 )
-            threads = {int(r["threads_requested"]) for r in drows if r.get("threads_requested") is not None}
-            if len(threads) > 1:
+            parallel_threads = {
+                int(r["threads_requested"])
+                for r in drows
+                if r.get("threads_requested") is not None
+                and str(r.get("impl", "")).lower() not in ("fortran", "fortran_amica17")
+            }
+            if len(parallel_threads) > 1:
                 raise ValueError(
                     f"Mismatched CPU thread counts in CPU sweep: "
-                    f"multiple threads_requested values detected: {sorted(threads)}"
+                    f"multiple parallel threads_requested values detected: {sorted(parallel_threads)}"
+                )
+            fortran_threads = {
+                int(r["threads_requested"])
+                for r in drows
+                if r.get("threads_requested") is not None
+                and str(r.get("impl", "")).lower() in ("fortran", "fortran_amica17")
+            }
+            if len(fortran_threads) > 1 or (
+                fortran_threads
+                and parallel_threads
+                and fortran_threads != {1}
+                and fortran_threads != parallel_threads
+            ):
+                raise ValueError(
+                    f"Mismatched Fortran CPU thread counts in CPU sweep: "
+                    f"fortran={sorted(fortran_threads)} vs parallel={sorted(parallel_threads)} "
+                    "(Fortran must either match parallel threads or run single-threaded T=1)"
                 )
         elif dev == "gpu":
             gpu_models = {str(r["gpu_slice"]).strip() for r in drows if r.get("gpu_slice")}
