@@ -178,7 +178,8 @@ def test_write_result_injects_provenance(monkeypatch, tmp_path):
     doc = json.loads(out.read_text())
     assert "provenance" in doc
     assert set(doc["provenance"]) == {
-        "python", "executable", "harness_commit", "gpu_slice", "ptxas_version", "packages", "stack",
+        "python", "executable", "hostname", "cpu_model", "slurm", "flexiblas_backend",
+        "harness_commit", "gpu_slice", "ptxas_version", "packages", "stack",
     }
 
 

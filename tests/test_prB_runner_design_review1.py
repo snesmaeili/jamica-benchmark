@@ -1,0 +1,968 @@
+"""Regression test suite for PR B — Runner Design & Implementation Comparison (Review 1).
+
+Covers every S1/S2/S3/S4 finding fixed in PR B plus mandatory B0 design decisions:
+- D1 / R1-07: Fortran float64 `.fdt` input (`dble_data 1`) in `_fortran_io.py` & `run_fortran.py`
+- D3 / R1-04 / R1-17: All-impl `fir` chunk sweep (no `--exclusive`, 8-subj stratified cohort,
+  hardware-homogeneity guard in `aggregate_chunk_sweep.py`, 4-CPU GPU sweep)
+- R1-03: `submit_cross_recording_cpu.sh` does not skip `amica_python_jax`
+- R1-05: `controls_pamica.py --control blocks` & `run_pamica.py` honor `cfg["block_size"]`
+- R1-06: `run_fortran.py` sets `writestep=-1` (no per-iter disk I/O + DGEMMs)
+- R1-08: `submit_iter_curve_gpu.sh` removes dead subprocess warm-up
+- R1-09 / Decision 5: `run_pyamica.py` times `.to(device)` inside `t0..elapsed`; `run_amica_python.py`
+  calls `jax.block_until_ready()` on CPU JAX as well as GPU JAX
+- R1-10 / Decision 7: Fixed-iter scripts export `AMICA_DISABLE_EARLYSTOP=1`; all 6 runners
+  disable early stopping (incl. Fortran `minlrate=0.0`, `min_grad_norm=0.0`, jamica `use_grad_norm=False`,
+  neuromechanist `max_decs`)
+- R1-13: Shared similarity & metric helpers in `benchmark/comparator/metrics.py` (permutation/sign
+  invariance, Pearson vs cosine distinction, OLS slope/intercept/SE/CI, delta_ll, speedup, build_mem_table)
+- R1-14: `ddof=1` (None at n=1) & interleaved execution in `implementation_perf.py`; paired Wilcoxon /
+  bootstrap CI / Holm correction / `seed_respected=False` handling in `analyse_seeds.py`
+- R1-19 / Decisions 2, 6, 8, 9, 10: Complete runner schema (`effective_config`, `block_size`,
+  `input_sha256`, `python_version`, `torch_version`, `flexiblas_backend`, `fortran_build_flags`,
+  `float32_matmul_precision`, `gnu_time_max_rss_gb`, `keep_best=False` in fixed-iter pAMICA,
+  `pyamica` 192-thread override telemetry, shared-init agreement mode)
+- R1-20: `--strict` on `check_env.py verify` in campaign scripts; no hardcoded `/scratch/hamza97` paths
+- R1-21: All 6 runners emit every key in `RESULT_KEYS`; macOS `ru_maxrss` divisor; `smoke_pamica` cleanup
+- R1-22: Atomic `.npz` cache in `chunk_sweep_cell.py`; no spurious venv checks in `submit_mem_recheck.sh`;
+  `$COMPETITORS_VENV` respected in `submit_mem_{compare,gpu}.sh`
+- R1-23: Multi-seed parity in `aggregate_pilot.py`; portable `local_bench/env.sh`; `amica-python` in
+  `local_bench/README.md`; no stale `PYTORCH_NO_CUDA_MEMORY_CACHING=1` comments
+- R1-24: `run_amica_python.py` populates `peak_vram_reserved_gb` from `peak_pool_bytes`
+- R1-26: Dead comparator helpers removed
+"""
+from __future__ import annotations
+
+import importlib.util
+import inspect
+import json
+import os
+import re
+import sys
+import types
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+COMPARATOR = REPO / "benchmark" / "comparator"
+RUNNERS = COMPARATOR / "runners"
+CC_BENCH = REPO / "benchmark" / "cc_benchmark"
+SWEEP = CC_BENCH / "sweep"
+LOCAL_BENCH = REPO / "benchmark" / "local_bench"
+
+
+def _load_mod(name: str, path: Path, extra_sys_paths: tuple[Path, ...] = ()):
+    for p in (path.parent, *extra_sys_paths):
+        sp = str(p)
+        if sp not in sys.path:
+            sys.path.insert(0, sp)
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# ---------------------------------------------------------------------------
+# D1 / R1-07 & R1-06 & R1-10: Fortran float64 .fdt, writestep=-1, earlystop off
+# ---------------------------------------------------------------------------
+
+
+def test_d1_r1_07_fortran_io_writes_float64_and_dble_data(tmp_path):
+    fio = _load_mod("_prb_fio", RUNNERS / "_fortran_io.py")
+    rng = np.random.default_rng(42)
+    # Include fine float64 precision that float32 would destroy.
+    X = rng.standard_normal((4, 32)).astype(np.float64) + 1e-9
+    fdt = tmp_path / "data.fdt"
+    fio.write_fdt(X, fdt)
+    assert fdt.stat().st_size == X.size * 8, "write_fdt must default to float64 (8 bytes/sample)"
+    loaded = np.fromfile(fdt, dtype="<f8").reshape(X.shape, order="F")
+    np.testing.assert_array_equal(loaded, X)
+
+    param = tmp_path / "amica.param"
+    fio.write_param(param, files=str(fdt), outdir=str(tmp_path) + "/", n_channels=4, n_samples=32)
+    text = param.read_text(encoding="utf-8")
+    assert "dble_data 1" in text
+    assert "byte_size 4" in text  # amica17 uses recl = 2 * nbyte * datsize when dble_data=1
+
+
+def test_r1_06_r1_07_r1_10_run_fortran_params_and_schema(monkeypatch, tmp_path):
+    rf = _load_mod("_prb_rf", RUNNERS / "run_fortran.py")
+    common = _load_mod("_prb_common_rf", RUNNERS / "_common.py")
+    X = np.random.default_rng(7).standard_normal((4, 65536))
+    npz = tmp_path / "in.npz"
+    np.savez(npz, X=X)
+    out = tmp_path / "out.json"
+    fake_bin = tmp_path / "amica17"
+    fake_bin.write_bytes(b"fake-bin")
+
+    captured: dict = {}
+    orig_write_param = rf.fio.write_param
+    orig_write_fdt = rf.fio.write_fdt
+
+    def spy_write_fdt(arr, path, **kw):
+        p = orig_write_fdt(arr, path, **kw)
+        captured["fdt_bytes"] = Path(p).stat().st_size
+        return p
+
+    def spy_write_param(path, **kw):
+        p = orig_write_param(path, **kw)
+        captured["param_kw"] = dict(kw)
+        captured["param_text"] = Path(p).read_text(encoding="utf-8")
+        return p
+
+    class _FakeCP:
+        returncode = 0
+        stdout = ""
+        stderr = "Maximum resident set size (kbytes): 8192\n"
+
+    monkeypatch.setenv("AMICA_THREADS", "4")
+    monkeypatch.setenv("AMICA_DISABLE_EARLYSTOP", "1")
+    monkeypatch.setenv("AMICA17_BIN", str(fake_bin))
+    monkeypatch.delenv("AMICA17_SHA_EXPECTED", raising=False)
+    monkeypatch.setattr(rf.fio, "write_fdt", spy_write_fdt)
+    monkeypatch.setattr(rf.fio, "write_param", spy_write_param)
+    monkeypatch.setattr(rf.subprocess, "run", lambda *a, **k: _FakeCP())
+    monkeypatch.setattr(rf.fio, "read_fortran_results", lambda *a, **k: {"W": np.eye(4), "LL_clean": [-1.2, -1.1]})
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["run_fortran.py", "--input", str(npz), "--output", str(out), "--config", json.dumps({"max_iter": 2, "n_mix": 3, "seed": 2})],
+    )
+    rf.main()
+    doc = json.loads(out.read_text(encoding="utf-8"))
+
+    # D1 / R1-07: float64 .fdt + dble_data 1
+    assert captured["fdt_bytes"] == X.size * 8
+    assert "dble_data 1" in captured["param_text"]
+    assert doc["effective_config"]["dble_data"] == 1
+    # R1-06: writestep=-1
+    assert captured["param_kw"]["writestep"] == -1
+    assert "writestep -1" in captured["param_text"]
+    assert doc["effective_config"]["writestep"] == -1
+    # R1-10 / Decision 7: minlrate=0.0, min_grad_norm=0.0 when AMICA_DISABLE_EARLYSTOP=1
+    assert doc["earlystop_disabled"] is True
+    assert float(captured["param_kw"]["minlrate"]) == 0.0
+    assert float(captured["param_kw"]["min_grad_norm"]) == 0.0
+    assert doc["effective_config"]["minlrate"] == 0.0
+    assert doc["effective_config"]["min_grad_norm"] == 0.0
+    # R1-21: all RESULT_KEYS present including nvml_post_init_gb & cgroup_peak_gb
+    for key in common.RESULT_KEYS:
+        assert key in doc, f"run_fortran missing RESULT_KEY {key!r}"
+    assert "cgroup_peak_gb" in doc
+    assert "fortran_build_flags" in doc
+    assert "gnu_time_max_rss_gb" in doc
+    assert doc["input_sha256"] and len(doc["input_sha256"]) == 64
+    assert doc["seed_used"] == 2
+
+
+def test_r1_21_fortran_macos_getrusage_divisor(monkeypatch, tmp_path):
+    """On macOS (darwin), getrusage(RUSAGE_CHILDREN).ru_maxrss is in BYTES, not KiB."""
+    rf = _load_mod("_prb_rf_mac", RUNNERS / "run_fortran.py")
+    X = np.random.default_rng(1).standard_normal((3, 5000))
+    npz = tmp_path / "in.npz"
+    np.savez(npz, X=X)
+    out = tmp_path / "out.json"
+    fake_bin = tmp_path / "amica17"
+    fake_bin.write_bytes(b"fake-bin")
+
+    class _FakeCP:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    class _FakeRU:
+        ru_maxrss = 2 * 1024**3  # 2.0 GiB in bytes on darwin
+
+    monkeypatch.setenv("AMICA_THREADS", "1")
+    monkeypatch.setenv("AMICA17_BIN", str(fake_bin))
+    monkeypatch.setenv("GNU_TIME_BIN", str(tmp_path / "nonexistent_time"))
+    monkeypatch.delenv("AMICA17_SHA_EXPECTED", raising=False)
+    monkeypatch.setattr(rf.sys, "platform", "darwin")
+    monkeypatch.setattr(rf.resource, "getrusage", lambda _who: _FakeRU())
+    monkeypatch.setattr(rf.subprocess, "run", lambda *a, **k: _FakeCP())
+    monkeypatch.setattr(rf.fio, "read_fortran_results", lambda *a, **k: {"W": np.eye(3), "LL_clean": [-1.0]})
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["run_fortran.py", "--input", str(npz), "--output", str(out), "--config", json.dumps({"max_iter": 1, "n_mix": 3})],
+    )
+    rf.main()
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert abs(doc["peak_rss_gb"] - 2.0) < 1e-6
+
+
+# ---------------------------------------------------------------------------
+# R1-03, R1-08, R1-10, R1-17, R1-20, R1-22: Submit scripts & sweep scripts
+# ---------------------------------------------------------------------------
+
+
+def test_r1_03_cross_recording_cpu_does_not_skip_amica_python_jax():
+    text = (CC_BENCH / "submit_cross_recording_cpu.sh").read_text(encoding="utf-8")
+    # Find the --skip line(s)
+    skip_lines = [ln for ln in text.splitlines() if "--skip" in ln and not ln.strip().startswith("#")]
+    assert skip_lines, "expected --skip in submit_cross_recording_cpu.sh"
+    for ln in skip_lines:
+        assert "amica_python_jax" not in ln, f"R1-03: submit_cross_recording_cpu.sh must not skip amica_python_jax: {ln}"
+
+
+def test_r1_08_iter_curve_gpu_has_no_dead_subprocess_warmup():
+    text = (CC_BENCH / "submit_iter_curve_gpu.sh").read_text(encoding="utf-8")
+    assert "warmup_iter" not in text, "R1-08: dead subprocess warm-up must be removed"
+    assert "--max-iter 10" not in text, "R1-08: dead --max-iter 10 warm-up must be removed"
+
+
+def test_r1_10_fixed_iter_submit_scripts_disable_earlystop_and_bind_cores():
+    cpu_scripts = [
+        CC_BENCH / "submit_iter_curve_cpu.sh",
+        CC_BENCH / "submit_cross_recording_cpu.sh",
+        CC_BENCH / "submit_mem_recheck.sh",
+        SWEEP / "submit_chunk_sweep_cpu.sh",
+    ]
+    gpu_scripts = [
+        CC_BENCH / "submit_iter_curve_gpu.sh",
+        CC_BENCH / "submit_cross_recording_gpu.sh",
+        SWEEP / "submit_chunk_sweep_gpu.sh",
+    ]
+    for path in cpu_scripts + gpu_scripts:
+        text = path.read_text(encoding="utf-8")
+        assert "AMICA_DISABLE_EARLYSTOP" in text, f"{path.name} must export AMICA_DISABLE_EARLYSTOP"
+    for path in cpu_scripts:
+        text = path.read_text(encoding="utf-8")
+        assert "--cpu-bind=cores" in text, f"{path.name} must enforce --cpu-bind=cores"
+        assert "--exclude=fc30620" in text, f"{path.name} must exclude fc30620"
+
+
+def test_r1_04_r1_17_chunk_sweep_no_exclusive_same_fir_all_impls_and_4_cpus_gpu():
+    cpu_sh = (SWEEP / "submit_chunk_sweep_cpu.sh").read_text(encoding="utf-8")
+    gpu_sh = (SWEEP / "submit_chunk_sweep_gpu.sh").read_text(encoding="utf-8")
+    assert not re.search(r"^#SBATCH\s+.*--exclusive", cpu_sh, re.M), "R1-04/R1-17: CPU chunk sweep must drop --exclusive"
+    assert not re.search(r"^#SBATCH\s+.*--mem=0\b", cpu_sh, re.M), "R1-17: CPU chunk sweep must drop whole-node --mem=0"
+    assert "--array=1,2,3,5,10,13,18,22" in cpu_sh, "D3: CPU chunk sweep must use deterministic 8-subj cohort"
+    assert "--array=1,2,3,5,10,13,18,22" in gpu_sh, "D3: GPU chunk sweep must use deterministic 8-subj cohort"
+    assert "--cpus-per-task=4" in gpu_sh, "R1-17: GPU chunk sweep must request 4 CPUs on fir, not 24"
+    assert "--cpus-per-task=24" not in gpu_sh
+    assert "--impls" in cpu_sh and "fortran" in cpu_sh and "pamica" in cpu_sh
+    assert "--impls" in gpu_sh and "pamica" in gpu_sh and "pyamica" in gpu_sh
+
+
+def test_r1_04_aggregate_chunk_sweep_rejects_mixed_hardware():
+    agg = _load_mod("_prb_agg_sweep", SWEEP / "aggregate_chunk_sweep.py")
+    assert hasattr(agg, "verify_provenance_homogeneity"), "R1-04: aggregate_chunk_sweep must check hardware homogeneity"
+    rows_mixed = [
+        {"device": "cpu", "impl": "jamica", "cpu_model": "AMD EPYC 9655", "threads_requested": 8},
+        {"device": "cpu", "impl": "pamica", "cpu_model": "AMD EPYC 7532", "threads_requested": 64},
+    ]
+    with pytest.raises(ValueError, match="hardware|CPU|thread|cluster"):
+        agg.verify_provenance_homogeneity(rows_mixed)
+    rows_clean = [
+        {"device": "cpu", "impl": "jamica", "cpu_model": "AMD EPYC 9655", "threads_requested": 8},
+        {"device": "cpu", "impl": "pamica", "cpu_model": "AMD EPYC 9655", "threads_requested": 8},
+    ]
+    agg.verify_provenance_homogeneity(rows_clean)
+
+
+def test_r1_20_strict_verify_and_no_personal_hamza97_paths():
+    scripts = [
+        CC_BENCH / "submit_iter_curve_cpu.sh",
+        CC_BENCH / "submit_iter_curve_gpu.sh",
+        CC_BENCH / "submit_cross_recording_cpu.sh",
+        CC_BENCH / "submit_cross_recording_gpu.sh",
+        CC_BENCH / "submit_mem_compare.sh",
+        CC_BENCH / "submit_mem_gpu.sh",
+        CC_BENCH / "submit_mem_recheck.sh",
+        SWEEP / "submit_chunk_sweep_cpu.sh",
+        SWEEP / "submit_chunk_sweep_gpu.sh",
+        SWEEP / "build_sweep_venv.sh",
+        COMPARATOR / "implementation_perf.py",
+    ]
+    for path in scripts:
+        text = path.read_text(encoding="utf-8")
+        assert "/scratch/hamza97" not in text, f"R1-20: hardcoded /scratch/hamza97 in {path.name}"
+    for path in (
+        CC_BENCH / "submit_iter_curve_cpu.sh",
+        CC_BENCH / "submit_iter_curve_gpu.sh",
+        CC_BENCH / "submit_cross_recording_cpu.sh",
+        CC_BENCH / "submit_cross_recording_gpu.sh",
+        SWEEP / "submit_chunk_sweep_cpu.sh",
+        SWEEP / "submit_chunk_sweep_gpu.sh",
+    ):
+        text = path.read_text(encoding="utf-8")
+        assert "--strict" in text, f"R1-20: {path.name} must pass --strict to check_env.py verify"
+
+
+def test_r1_22_submit_mem_recheck_and_mem_compare_gpu_fixes():
+    recheck = (CC_BENCH / "submit_mem_recheck.sh").read_text(encoding="utf-8")
+    assert "COMPETITORS_VENV" not in recheck, "R1-22: submit_mem_recheck.sh must not fail on absent COMPETITORS_VENV"
+    assert "PAMICA_VENV" not in recheck, "R1-22: submit_mem_recheck.sh must not fail on absent PAMICA_VENV"
+
+    mem_cmp = (CC_BENCH / "submit_mem_compare.sh").read_text(encoding="utf-8")
+    mem_gpu = (CC_BENCH / "submit_mem_gpu.sh").read_text(encoding="utf-8")
+    assert 'COMPETITORS_VENV:-$REPO_ROOT/.venv_competitors/bin/python' in mem_cmp
+    assert 'COMPETITORS_VENV:-$REPO_ROOT/.venv_competitors/bin/python' in mem_gpu
+    assert '"$REPO_ROOT/.venv_competitors/bin/python" -c' not in mem_gpu
+
+
+def test_r1_22_chunk_sweep_atomic_cache_keyed_with_metadata(tmp_path, monkeypatch):
+    csc = _load_mod("_prb_csc", SWEEP / "chunk_sweep_cell.py", extra_sys_paths=(REPO, COMPARATOR))
+    assert hasattr(csc, "load_or_build_cached_input"), "R1-22: chunk_sweep_cell must provide atomic cache helper"
+
+    calls = []
+
+    def fake_preproc(**kw):
+        calls.append(dict(kw))
+        return np.ones((kw["n_components"], 100), dtype=np.float64), {
+            "dataset": kw["dataset"],
+            "n_components": kw["n_components"],
+            "sfreq": kw["resample_sfreq"],
+            "input_level": kw["input_level"],
+        }
+
+    inputs_dir = tmp_path / "inputs"
+    p1, meta1, n1 = csc.load_or_build_cached_input(
+        inputs_dir=inputs_dir,
+        dataset="ds004505",
+        subject=1,
+        n_components=16,
+        resample_sfreq=250.0,
+        input_level="bids",
+        seed=0,
+        preprocess_fn=fake_preproc,
+    )
+    assert len(calls) == 1 and n1 == 100 and p1.exists()
+    # Second call with identical params reuses cache without recomputing
+    p2, meta2, n2 = csc.load_or_build_cached_input(
+        inputs_dir=inputs_dir,
+        dataset="ds004505",
+        subject=1,
+        n_components=16,
+        resample_sfreq=250.0,
+        input_level="bids",
+        seed=0,
+        preprocess_fn=fake_preproc,
+    )
+    assert len(calls) == 1 and p2 == p1
+    # Different n_components gets a distinct cache key and does NOT silently reuse wrong shape
+    p3, meta3, n3 = csc.load_or_build_cached_input(
+        inputs_dir=inputs_dir,
+        dataset="ds004505",
+        subject=1,
+        n_components=32,
+        resample_sfreq=250.0,
+        input_level="bids",
+        seed=0,
+        preprocess_fn=fake_preproc,
+    )
+    assert len(calls) == 2 and p3 != p1
+
+
+# ---------------------------------------------------------------------------
+# R1-05 & Decisions 2, 6, 8, 10: run_pamica block_size, keep_best=False, config
+# ---------------------------------------------------------------------------
+
+
+def test_r1_05_decision10_run_pamica_reads_cfg_block_size_and_keep_best(monkeypatch, tmp_path):
+    rp = _load_mod("_prb_rp", RUNNERS / "run_pamica.py")
+    common = _load_mod("_prb_common_rp", RUNNERS / "_common.py")
+
+    X = np.random.default_rng(0).standard_normal((4, 200))
+    npz = tmp_path / "in.npz"
+    np.savez(npz, X=X)
+
+    fit_calls: list[dict] = []
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.__version__ = "2.13.0"
+    fake_torch.float64 = "float64"
+    fake_torch.version = types.SimpleNamespace(cuda=None)
+    fake_torch.cuda = types.SimpleNamespace(
+        is_available=lambda: False,
+        synchronize=lambda: None,
+        reset_peak_memory_stats=lambda: None,
+    )
+    fake_torch.set_num_threads = lambda n: None
+    fake_torch.set_num_interop_threads = lambda n: None
+    fake_torch.get_float32_matmul_precision = lambda: "highest"
+
+    fake_pamica = types.ModuleType("pamica")
+
+    class _FakePamica:
+        def __init__(self, **kw):
+            self.init_kw = kw
+
+        def fit(self, data, **kw):
+            fit_calls.append(dict(kw))
+            self.ll_history_ = [-1.5, -1.2]
+            self.final_ll_ = -1.2
+            self.stop_reason_ = "max_iter"
+            self.converged_ = True
+            self.block_size = kw.get("block_size", 8192)
+            return self
+
+        def get_unmixing_matrix(self, model_idx=0):
+            return np.eye(4)
+
+    fake_pamica.AMICA = _FakePamica
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(sys.modules, "pamica", fake_pamica)
+    monkeypatch.delenv("AMICA_PAMICA_BLOCK_SIZE", raising=False)
+    monkeypatch.setenv("AMICA_DISABLE_EARLYSTOP", "1")
+    monkeypatch.setenv("TORCH_DEVICE", "cpu")
+
+    for bs in (512, 4096, 16384, 65536):
+        out = tmp_path / f"out_{bs}.json"
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "run_pamica.py",
+                "--input", str(npz),
+                "--output", str(out),
+                "--config", json.dumps({"max_iter": 2, "n_mix": 3, "block_size": bs, "seed": 1}),
+            ],
+        )
+        rp.main()
+        doc = json.loads(out.read_text(encoding="utf-8"))
+        assert fit_calls[-1]["block_size"] == bs, f"R1-05: run_pamica ignored cfg['block_size']={bs}"
+        assert fit_calls[-1]["keep_best"] is False, "Decision 10: fixed-iter run must pass keep_best=False"
+        assert doc["block_size"] == bs
+        assert doc["effective_config"]["block_size"] == bs
+        assert doc["effective_config"]["keep_best"] is False
+        assert doc["torch_version"] == "2.13.0"
+        assert doc["python_version"]
+        for key in common.RESULT_KEYS:
+            assert key in doc, f"run_pamica missing RESULT_KEY {key!r}"
+
+
+# ---------------------------------------------------------------------------
+# R1-09 / Decision 5 & pyamica 192-thread override telemetry
+# ---------------------------------------------------------------------------
+
+
+def test_r1_09_decision5_run_pyamica_h2d_inside_timer_and_thread_override_telemetry(monkeypatch, tmp_path):
+    rpy = _load_mod("_prb_rpy", RUNNERS / "run_pyamica.py")
+    common = _load_mod("_prb_common_rpy", RUNNERS / "_common.py")
+
+    X = np.random.default_rng(0).standard_normal((4, 200))
+    npz = tmp_path / "in.npz"
+    np.savez(npz, X=X)
+    out = tmp_path / "out.json"
+
+    events: list[str] = []
+
+    class _FakeTensor:
+        def __init__(self, arr):
+            self._arr = np.asarray(arr)
+
+        def to(self, dev):
+            events.append(f"to:{dev}")
+            return self
+
+        def cpu(self):
+            return self
+
+        def numpy(self):
+            return self._arr
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.__version__ = "2.12.0"
+    fake_torch.float64 = "float64"
+    fake_torch.version = types.SimpleNamespace(cuda="12.9")
+    fake_torch.from_numpy = lambda arr: _FakeTensor(arr)
+    fake_torch.cuda = types.SimpleNamespace(
+        is_available=lambda: True,
+        synchronize=lambda: events.append("cuda_sync"),
+        reset_peak_memory_stats=lambda: None,
+        max_memory_allocated=lambda: 1024**3,
+        max_memory_reserved=lambda: 2 * 1024**3,
+    )
+    fake_torch.backends = types.SimpleNamespace(
+        cuda=types.SimpleNamespace(matmul=types.SimpleNamespace(allow_tf32=False)),
+        cudnn=types.SimpleNamespace(allow_tf32=False),
+    )
+    fake_torch.get_float32_matmul_precision = lambda: "highest"
+    fake_torch.set_num_threads = lambda n: None
+    fake_torch.set_num_interop_threads = lambda n: None
+    fake_torch.get_num_threads = lambda: 4
+
+    fake_pyamica = types.ModuleType("pyamica")
+
+    class _FakePyAMICA:
+        def __init__(self, **kw):
+            self.chunk_t = kw.get("chunk_t")
+            self.init_kw = kw
+
+        def fit(self, Xt):
+            events.append("fit")
+            self.W_ = [_FakeTensor(np.eye(4))]
+            self.LL_ = _FakeTensor(np.array([-1.2, -1.0]))
+            return self
+
+    fake_pyamica.AMICA = _FakePyAMICA
+
+    def fake_perf_counter():
+        events.append("perf_counter")
+        return float(len(events)) * 0.1
+
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(sys.modules, "pyamica", fake_pyamica)
+    monkeypatch.setattr(rpy.time, "perf_counter", fake_perf_counter)
+    monkeypatch.setenv("TORCH_DEVICE", "cuda")
+    monkeypatch.setenv("AMICA_THREADS", "4")
+    monkeypatch.setenv("AMICA_DISABLE_EARLYSTOP", "1")
+    monkeypatch.delenv("AMICA_PYAMICA_CHUNK", raising=False)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["run_pyamica.py", "--input", str(npz), "--output", str(out), "--config", json.dumps({"max_iter": 2, "n_mix": 3})],
+    )
+    rpy.main()
+    doc = json.loads(out.read_text(encoding="utf-8"))
+
+    # H2D `.to(cuda)` MUST occur AFTER first perf_counter (t0) and BEFORE fit()
+    i_t0 = events.index("perf_counter")
+    i_to = events.index("to:cuda")
+    i_fit = events.index("fit")
+    assert i_t0 < i_to < i_fit, f"Decision 5/R1-09: expected t0 < to:cuda < fit, got {events}"
+    assert doc["torch_version"] == "2.12.0"
+    assert doc["float32_matmul_precision"] == "highest"
+    assert "block_size" in doc
+    for key in common.RESULT_KEYS:
+        assert key in doc, f"run_pyamica missing RESULT_KEY {key!r}"
+
+    # CPU run must surface pyamica/_core.py:916 thread-override caveat telemetry
+    out_cpu = tmp_path / "out_cpu.json"
+    monkeypatch.setenv("TORCH_DEVICE", "cpu")
+    monkeypatch.setenv("AMICA_THREADS", "4")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["run_pyamica.py", "--input", str(npz), "--output", str(out_cpu), "--config", json.dumps({"max_iter": 2, "n_mix": 3})],
+    )
+    rpy.main()
+    doc_cpu = json.loads(out_cpu.read_text(encoding="utf-8"))
+    assert "thread_override_caveat" in doc_cpu
+    assert "pyamica/_core.py:916" in str(doc_cpu["thread_override_caveat"])
+
+
+# ---------------------------------------------------------------------------
+# R1-09 (CPU JAX sync), R1-10 (use_grad_norm), R1-24 (peak_vram_reserved_gb)
+# ---------------------------------------------------------------------------
+
+
+def test_r1_09_r1_10_r1_24_run_amica_python_cpu_sync_and_reserved_vram(monkeypatch, tmp_path):
+    rap = _load_mod("_prb_rap", RUNNERS / "run_amica_python.py", extra_sys_paths=(REPO,))
+    common = _load_mod("_prb_common_rap", RUNNERS / "_common.py")
+
+    X = np.random.default_rng(0).standard_normal((4, 200))
+    npz = tmp_path / "in.npz"
+    np.savez(npz, X=X)
+
+    blocked = []
+
+    class _FakeDev:
+        platform = "gpu"
+
+        def memory_stats(self):
+            return {
+                "peak_bytes_in_use": 2 * 1024**3,
+                "peak_pool_bytes": 4 * 1024**3,
+            }
+
+    fake_jax = types.ModuleType("jax")
+    fake_jax.block_until_ready = lambda x: blocked.append("blocked") or x
+    fake_jax.devices = lambda: [_FakeDev()]
+    fake_jax.config = types.SimpleNamespace(jax_default_matmul_precision="default", jax_enable_x64=True)
+
+    captured_cfgs: list[dict] = []
+
+    fake_jamica = types.ModuleType("jamica")
+
+    class _FakeCfg:
+        def __init__(self, **kw):
+            captured_cfgs.append(dict(kw))
+            self.__dict__.update(kw)
+
+    class _FakeAmica:
+        def __init__(self, config, random_state=0):
+            self.config = config
+            self.random_state = random_state
+
+        def fit(self, arr):
+            return types.SimpleNamespace(
+                unmixing_matrix_white_=np.eye(4),
+                log_likelihood=np.array([-1.0, -0.9]),
+                n_iter=2,
+            )
+
+    fake_jamica.AmicaConfig = _FakeCfg
+    fake_jamica.Amica = _FakeAmica
+
+    monkeypatch.setitem(sys.modules, "jax", fake_jax)
+    monkeypatch.setitem(sys.modules, "jamica", fake_jamica)
+    monkeypatch.setenv("JAMICA_NO_JAX", "0")
+    monkeypatch.setenv("AMICA_DISABLE_EARLYSTOP", "1")
+    monkeypatch.setattr(rap, "collect_jamica_provenance", lambda **kw: {
+        "jamica_version": "0.3.0",
+        "jamica_commit": "fa1fe4b",
+        "requested_chunk_size": kw.get("requested_chunk_size"),
+        "effective_chunk_size": 128,
+    })
+
+    # 1. CPU JAX must call jax.block_until_ready() and pass use_grad_norm=False + fix_init in agreement mode
+    out_cpu = tmp_path / "out_cpu.json"
+    monkeypatch.setenv("JAX_PLATFORMS", "cpu")
+    monkeypatch.setattr(rap, "configure_and_verify_backend", lambda req_b, req_d: ("cpu", "CpuDevice(0)"))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_amica_python.py",
+            "--input", str(npz),
+            "--output", str(out_cpu),
+            "--config", json.dumps({"max_iter": 2, "n_mix": 3, "shared_init": True}),
+        ],
+    )
+    rap.main()
+    doc_cpu = json.loads(out_cpu.read_text(encoding="utf-8"))
+    assert len(blocked) == 1, "R1-09: CPU JAX must call jax.block_until_ready() before elapsed"
+    assert captured_cfgs[-1].get("use_grad_norm") is False, "R1-10: jamica must disable use_grad_norm when earlystop off"
+    assert captured_cfgs[-1].get("fix_init") is True, "Decision 3: shared_init must enable fix_init=True"
+    assert doc_cpu["block_size"] == 128
+    for key in common.RESULT_KEYS:
+        assert key in doc_cpu, f"run_amica_python missing RESULT_KEY {key!r}"
+
+    # 2. GPU JAX must populate peak_vram_reserved_gb from vram_stats['peak_pool_bytes'] (R1-24)
+    out_gpu = tmp_path / "out_gpu.json"
+    monkeypatch.setenv("JAX_PLATFORMS", "cuda")
+    monkeypatch.setattr(rap, "configure_and_verify_backend", lambda req_b, req_d: ("gpu", "CudaDevice(0)"))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["run_amica_python.py", "--input", str(npz), "--output", str(out_gpu), "--config", json.dumps({"max_iter": 2, "n_mix": 3})],
+    )
+    rap.main()
+    doc_gpu = json.loads(out_gpu.read_text(encoding="utf-8"))
+    assert doc_gpu["peak_vram_gb"] == pytest.approx(2.0)
+    assert doc_gpu["peak_vram_reserved_gb"] == pytest.approx(4.0), "R1-24: peak_vram_reserved_gb must read peak_pool_bytes"
+
+
+def test_r1_21_r1_10_run_neuromechanist_schema_and_earlystop(monkeypatch, tmp_path):
+    rn = _load_mod("_prb_rn", RUNNERS / "run_neuromechanist.py")
+    common = _load_mod("_prb_common_rn", RUNNERS / "_common.py")
+
+    X = np.random.default_rng(0).standard_normal((3, 100))
+    npz = tmp_path / "in.npz"
+    np.savez(npz, X=X)
+    out = tmp_path / "out.json"
+
+    captured_kw: dict = {}
+    fake_pkg = types.ModuleType("pyAMICA")
+
+    class _FakeNeuro:
+        def __init__(self, **kw):
+            captured_kw.update(kw)
+            self.block_size = kw.get("block_size", 128)
+            self.n_comp = kw["num_comps"]
+
+        def fit(self, data):
+            self.W = np.eye(self.n_comp)[:, :, None]
+            self.ll = np.array([-1.0, -0.8])
+
+    fake_pkg.AMICA = _FakeNeuro
+    monkeypatch.setitem(sys.modules, "pyAMICA", fake_pkg)
+    monkeypatch.setenv("AMICA_DISABLE_EARLYSTOP", "1")
+    monkeypatch.setenv("AMICA_THREADS", "2")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_neuromechanist.py",
+            "--input", str(npz),
+            "--output", str(out),
+            "--config", json.dumps({"max_iter": 5, "n_mix": 3, "shared_init": True}),
+        ],
+    )
+    rn.main()
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    for key in common.RESULT_KEYS:
+        assert key in doc, f"R1-21: run_neuromechanist missing RESULT_KEY {key!r}"
+    assert doc["nvml_peak_vram_gb"] is None
+    assert doc["nvml_post_init_gb"] is None
+    assert captured_kw.get("max_decs", 0) > 5, "R1-10: neuromechanist must neutralize max_decs early stop"
+    assert captured_kw.get("fix_init") is True, "Decision 3: shared_init must enable fix_init=True"
+    assert doc["block_size"] == 128
+
+
+# ---------------------------------------------------------------------------
+# R1-13: Shared similarity & metric helpers in benchmark/comparator/metrics.py
+# ---------------------------------------------------------------------------
+
+
+def test_r1_13_shared_metrics_similarity_ols_delta_ll_speedup():
+    m = _load_mod("_prb_metrics", COMPARATOR / "metrics.py")
+    rng = np.random.default_rng(123)
+    W = rng.standard_normal((8, 8)) + 2.5  # non-zero row means so Pearson != cosine
+
+    # Exact permutation and sign invariance for both Pearson and cosine
+    perm = np.array([3, 0, 7, 1, 5, 2, 6, 4])
+    signs = np.array([1, -1, 1, -1, -1, 1, -1, 1])[:, None]
+    W_perm = W[perm] * signs
+
+    res_p = m.matched_row_similarity(W, W_perm, metric="pearson")
+    assert res_p["mean"] == pytest.approx(1.0, abs=1e-12)
+    assert res_p["min"] == pytest.approx(1.0, abs=1e-12)
+    assert m.matched_mean_corr(W, W_perm) == pytest.approx(1.0, abs=1e-12)
+    assert m.matched_min_corr(W, W_perm) == pytest.approx(1.0, abs=1e-12)
+
+    # Pearson |r| vs uncentered cosine MUST differ systematically on non-zero-mean perturbed rows
+    W_noisy = W + 0.5 * rng.standard_normal((8, 8))
+    r_pearson = m.matched_row_similarity(W, W_noisy, metric="pearson")["mean"]
+    r_cosine = m.matched_row_similarity(W, W_noisy, metric="cosine")["mean"]
+    assert abs(r_cosine - r_pearson) > 0.05
+
+    # OLS slope / intercept / SE / 95% CI
+    iters = [100, 400, 700, 1000, 100, 400, 700, 1000]
+    times = [2.0 + 0.05 * x + (0.01 if i < 4 else -0.01) for i, x in enumerate(iters)]
+    ols = m.ols_iter_cost(iters, times)
+    assert ols["s_per_iter"] == pytest.approx(0.05, abs=1e-6)
+    assert ols["ms_per_iter"] == pytest.approx(50.0, abs=1e-3)
+    assert ols["intercept_s"] == pytest.approx(2.0, abs=1e-4)
+    assert ols["df"] == 6
+    assert ols["slope_se_s"] > 0.0
+    assert ols["ms_per_iter_ci95_low"] < ols["ms_per_iter"] < ols["ms_per_iter_ci95_high"]
+
+    # delta_ll & speedup_ratio
+    assert m.delta_ll(-1.25, -1.10) == pytest.approx(0.15)
+    assert m.speedup_ratio(100.0, 25.0) == pytest.approx(4.0)
+
+
+def test_r1_13_decision9_build_mem_table_columns(tmp_path, monkeypatch):
+    bmt = _load_mod("_prb_bmt", COMPARATOR / "build_mem_table.py")
+    assert "nvml_peak_vram_gb" in bmt.COLUMNS, "Decision 9: build_mem_table must include NVML peak alongside allocator peak"
+    assert "block_size" in bmt.COLUMNS, "Decision 6: build_mem_table must include block_size"
+
+
+# ---------------------------------------------------------------------------
+# R1-14: ddof=1, interleaved execution, analyse_seeds Holm/bootstrap/seed_respected
+# ---------------------------------------------------------------------------
+
+
+def test_r1_14_implementation_perf_ddof1_and_interleaved_order():
+    ip = _load_mod("_prb_ip", COMPARATOR / "implementation_perf.py", extra_sys_paths=(REPO,))
+    # n=1 -> std must be None (not 0.0)
+    agg1 = ip._aggregate_per_impl([{"fit_time_s": 10.0, "peak_rss_gb": 2.0, "ll_final": -1.0, "n_iter": 50}])
+    assert agg1["fit_time_s_std"] is None, "R1-14: n=1 sample SD must be None, not ddof=0 0.0"
+    # n=2 -> sample SD (ddof=1)
+    agg2 = ip._aggregate_per_impl([
+        {"fit_time_s": 10.0, "peak_rss_gb": 2.0, "ll_final": -1.0, "n_iter": 50},
+        {"fit_time_s": 12.0, "peak_rss_gb": 3.0, "ll_final": -1.0, "n_iter": 50},
+    ])
+    assert agg2["fit_time_s_std"] == pytest.approx(np.std([10.0, 12.0], ddof=1))
+    assert "fit_time_s_median" in agg2
+
+    # Interleaved schedule generator
+    schedule = ip._build_execution_schedule(["implA", "implB"], [0, 1, 2], order="interleaved")
+    assert schedule == [
+        ("implA", 0), ("implB", 0),
+        ("implA", 1), ("implB", 1),
+        ("implA", 2), ("implB", 2),
+    ]
+
+
+def test_r1_14_analyse_seeds_paired_wilcoxon_holm_and_seed_respected(tmp_path):
+    ans = _load_mod("_prb_ans", LOCAL_BENCH / "analyse_seeds.py")
+    assert hasattr(ans, "analyse_directory"), "R1-14: analyse_seeds.py must expose analyse_directory()"
+
+    for seed, (ta, tb, tc) in enumerate([
+        (10.0, 14.0, 20.0),
+        (10.2, 14.5, 20.1),
+        (9.8, 13.9, 19.9),
+        (10.1, 14.2, 20.0),
+        (10.3, 14.8, 20.2),
+        (9.9, 14.1, 20.0),
+    ]):
+        for impl, t, sr in [
+            ("amica_python_jax_chunked", ta, True),
+            ("pamica_torch", tb, True),
+            ("pyamica_torch", tc, False),
+        ]:
+            (tmp_path / f"{impl}_mne_sample_seed{seed}_result.json").write_text(
+                json.dumps({
+                    "implementation": impl,
+                    "fit_time_s": t,
+                    "peak_rss_gb": 2.0,
+                    "requested_seed": seed,
+                    "seed_respected": sr,
+                }),
+                encoding="utf-8",
+            )
+    rep = ans.analyse_directory(tmp_path)
+    assert "pyamica_torch" in rep["seed_not_respected"]
+    assert rep["comparisons"], "expected pairwise comparisons with bootstrap CI & Holm p"
+    comp0 = rep["comparisons"][0]
+    assert "bootstrap_ci95_ratio" in comp0
+    assert "holm_p" in comp0
+
+
+# ---------------------------------------------------------------------------
+# R1-23 & R1-26: aggregate_pilot multi-seed parity, local_bench, dead code
+# ---------------------------------------------------------------------------
+
+
+def test_r1_23_aggregate_pilot_multi_seed_parity_does_not_overwrite(tmp_path, monkeypatch):
+    ap_mod = _load_mod("_prb_agg_pilot", COMPARATOR / "aggregate_pilot.py")
+    sd = tmp_path / "ds004505_sub-01"
+    sd.mkdir()
+    for seed in (0, 1):
+        W_ref = np.eye(4) if seed == 0 else np.roll(np.eye(4), 1, axis=0)
+        for impl, W in [("amica_python_jax", W_ref), ("pamica_torch", W_ref)]:
+            (sd / f"{impl}_sub-01_seed{seed}_result.json").write_text(
+                json.dumps({
+                    "implementation": impl,
+                    "n_components": 4,
+                    "n_samples": 100,
+                    "max_iter": 10,
+                    "n_iter": 10,
+                    "fit_time_s": 1.0,
+                    "peak_rss_gb": 1.0,
+                    "baseline_rss_gb": 0.5,
+                    "delta_rss_gb": 0.5,
+                    "peak_vram_gb": None,
+                    "nvml_peak_vram_gb": None,
+                    "ll_final": -1.0,
+                    "device": "cpu",
+                    "dtype": "float64",
+                    "requested_seed": seed,
+                    "block_size": 128,
+                    "W": W.tolist(),
+                }),
+                encoding="utf-8",
+            )
+    monkeypatch.setattr(sys, "argv", ["aggregate_pilot.py", "--root", str(tmp_path), "--impls", "all"])
+    ap_mod.main()
+    parity_csv = (tmp_path / "comparator_pilot_parity.csv").read_text(encoding="utf-8").splitlines()
+    # Header + 2 rows (one per seed: seed 0 and seed 1), NOT overwritten to 1 row
+    assert len(parity_csv) == 3, f"R1-23: expected 2 per-seed parity rows + header, got {parity_csv}"
+    tidy_csv = (tmp_path / "comparator_pilot.csv").read_text(encoding="utf-8")
+    assert "block_size" in tidy_csv.splitlines()[0]
+
+
+def test_r1_23_local_bench_portable_and_no_stale_comments():
+    env_sh = (LOCAL_BENCH / "env.sh").read_text(encoding="utf-8")
+    readme = (LOCAL_BENCH / "README.md").read_text(encoding="utf-8")
+    ip_txt = (COMPARATOR / "implementation_perf.py").read_text(encoding="utf-8")
+    mem_gpu = (CC_BENCH / "submit_mem_gpu.sh").read_text(encoding="utf-8")
+
+    assert "C:/amica-venvs" not in env_sh and "E:/mne_data" not in env_sh, "R1-23: env.sh must be portable"
+    assert "amica-python" in readme and "pip install pyamica pamica jamica" not in readme
+    assert "PYTORCH_NO_CUDA_MEMORY_CACHING=1" not in ip_txt
+    assert "caching disabled" not in mem_gpu.lower()
+
+
+def test_r1_26_dead_code_removed_in_comparator():
+    ip_txt = (COMPARATOR / "implementation_perf.py").read_text(encoding="utf-8")
+    assert "def preprocess_ds004505_subject" not in ip_txt
+
+    py_txt = (RUNNERS / "run_pyamica.py").read_text(encoding="utf-8")
+    assert py_txt.count("_use_nvml =") == 1, "R1-26: duplicate _use_nvml assignment in run_pyamica.py"
+
+    sc_txt = (RUNNERS / "run_scott_huberty.py").read_text(encoding="utf-8")
+    assert sc_txt.count("_use_nvml =") == 1, "R1-26: duplicate _use_nvml assignment in run_scott_huberty.py"
+
+    mpf = (COMPARATOR / "results" / "xperf_chunksize" / "make_paper_figures.py").read_text(encoding="utf-8")
+    assert "fb_ds=" not in mpf, "R1-26: unused fb_ds parameter in make_paper_figures.py"
+
+
+def test_r1_21_smoke_pamica_uses_temporary_directory():
+    sp_txt = (COMPARATOR / "smoke_pamica.py").read_text(encoding="utf-8")
+    assert "TemporaryDirectory" in sp_txt and "mkdtemp(" not in sp_txt
+
+
+def test_r1_19_r1_21_decision3_run_scott_huberty_schema_and_shared_init(monkeypatch, tmp_path):
+    rsh = _load_mod("_prb_rsh", RUNNERS / "run_scott_huberty.py")
+    common = _load_mod("_prb_common_rsh", RUNNERS / "_common.py")
+
+    X = np.random.default_rng(0).standard_normal((4, 200))
+    npz = tmp_path / "in.npz"
+    np.savez(npz, X=X)
+    out = tmp_path / "out.json"
+
+    captured_init: dict = {}
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.__version__ = "2.12.0"
+    fake_torch.float64 = "float64"
+    fake_torch.version = types.SimpleNamespace(cuda=None)
+    fake_torch.cuda = types.SimpleNamespace(
+        is_available=lambda: False,
+        synchronize=lambda: None,
+        reset_peak_memory_stats=lambda: None,
+    )
+    fake_torch.get_float32_matmul_precision = lambda: "highest"
+    fake_torch.set_num_threads = lambda n: None
+    fake_torch.set_num_interop_threads = lambda n: None
+
+    fake_amica = types.ModuleType("amica")
+
+    class _FakeScottAMICA:
+        def __init__(
+            self,
+            n_components=None,
+            n_mixtures=3,
+            device="cpu",
+            n_models=1,
+            mean_center=False,
+            whiten=None,
+            max_iter=100,
+            lrate=0.1,
+            do_newton=True,
+            newt_start=50,
+            random_state=0,
+            verbose=0,
+            batch_size=None,
+            optimizer="em",
+            w_init=None,
+            tol=1e-7,
+        ):
+            captured_init["w_init"] = w_init
+            captured_init["tol"] = tol
+            captured_init["batch_size"] = batch_size
+            self.n_components = n_components
+            self.batch_size = batch_size
+
+        def fit(self, Xt):
+            self.components_ = np.eye(self.n_components)
+            self.ll_ = np.array([-1.5, -1.2])
+            self.n_iter_ = 2
+            return self
+
+    fake_amica.AMICA = _FakeScottAMICA
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(sys.modules, "amica", fake_amica)
+    monkeypatch.setenv("TORCH_DEVICE", "cpu")
+    monkeypatch.setenv("AMICA_DISABLE_EARLYSTOP", "1")
+    monkeypatch.setenv("AMICA_THREADS", "4")
+    monkeypatch.delenv("AMICA_SCOTT_BATCH", raising=False)
+    monkeypatch.delenv("AMICA_SCOTT_OPTIMIZER", raising=False)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_scott_huberty.py",
+            "--input", str(npz),
+            "--output", str(out),
+            "--config", json.dumps({"max_iter": 2, "n_mix": 3, "shared_init": True, "batch_size": 128}),
+        ],
+    )
+    rsh.main()
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    for key in common.RESULT_KEYS:
+        assert key in doc, f"run_scott_huberty missing RESULT_KEY {key!r}"
+    np.testing.assert_array_equal(captured_init["w_init"], np.eye(4))
+    assert captured_init["tol"] == -1e30
+    assert doc["block_size"] == 128
+    assert doc["torch_version"] == "2.12.0"
+    assert doc["shared_init_applied"] is True
+
