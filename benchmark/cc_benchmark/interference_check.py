@@ -59,6 +59,7 @@ RUNNER_PROCESS_TOKENS = (
     "run_scott_huberty.py",
     "run_neuromechanist.py",
     "run_fortran.py",
+    "run_mne_ica.py",
     "amica17",
     "implementation_perf.py",
     "chunk_sweep_cell.py",
@@ -303,7 +304,16 @@ def _resolve_target_runner(impl: str, device: str, threads: int) -> tuple[Path, 
         if device != "cpu":
             raise ValueError("fortran_amica17 is CPU-only")
         return ip.VENV_AMICA, RUNNERS_DIR / "run_fortran.py", env
+    if impl in ("mne_picard", "mne_infomax", "mne_fastica"):
+        if device != "cpu":
+            raise ValueError(f"{impl} is CPU-only")
+        env["AMICA_MNE_METHOD"] = impl.removeprefix("mne_")
+        return ip.VENV_AMICA, RUNNERS_DIR / "run_mne_ica.py", env
     raise ValueError(f"Unsupported implementation for interference check: {impl!r}")
+
+
+def _is_mne_impl(impl: str) -> bool:
+    return impl in ("mne_picard", "mne_infomax", "mne_fastica")
 
 
 def _build_runner_cmd(
@@ -328,6 +338,104 @@ def _build_runner_cmd(
     return base
 
 
+def _run_warmup_fit(
+    *,
+    impl_tag: str,
+    warmup_slot: SlotSpec,
+    python_exe: Path,
+    runner_script: Path,
+    base_env_extra: dict[str, str],
+    input_path: Path,
+    out_dir: Path,
+    tmp_root: Path,
+    warmup_iters: int,
+    mne_warmup_iters: int,
+    n_mix: int,
+) -> dict[str, Any]:
+    """Run ONE untimed lightweight warm-up fit for ``impl_tag`` before round 0.
+
+    Writes exclusively into ``out_dir / "warmup"`` with ``is_warmup=True`` so no
+    downstream aggregator ever includes warm-up fits in timing summaries.
+    """
+    device = "gpu" if warmup_slot.mode == "gpu" else "cpu"
+    safe_impl = "".join(c if (c.isalnum() or c in "-_") else "_" for c in impl_tag)
+    warmup_dir = out_dir / "warmup"
+    warmup_dir.mkdir(parents=True, exist_ok=True)
+    warmup_json = warmup_dir / f"warmup_{safe_impl}_slot{warmup_slot.slot_id:02d}.json"
+
+    warmup_cfg: dict[str, Any] = {
+        "max_iter": int(warmup_iters),
+        "n_mix": int(n_mix),
+        "seed": 999,
+        "do_newton": True,
+        "is_warmup": True,
+    }
+    if _is_mne_impl(impl_tag):
+        warmup_cfg["mne_method"] = impl_tag.removeprefix("mne_")
+        warmup_cfg["mne_max_iter"] = int(mne_warmup_iters)
+
+    warmup_cmd = build_pin_prefix(warmup_slot) + _build_runner_cmd(
+        python_exe, runner_script, input_path, warmup_json, warmup_cfg, device=device
+    )
+    warmup_env = build_slot_env(
+        warmup_slot,
+        os.environ,
+        tmp_root=tmp_root,
+        extra_env={**base_env_extra, "AMICA_IS_WARMUP": "1"},
+    )
+    t0 = time.perf_counter()
+    proc = subprocess.Popen(
+        warmup_cmd,
+        env=warmup_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        _stdout_s, stderr_s = proc.communicate()
+        wall_s = time.perf_counter() - t0
+    finally:
+        if proc.poll() is None:
+            _terminate_procs([proc])
+
+    post_check = check_stray_runner_processes()
+    if proc.returncode != 0 or not warmup_json.exists():
+        raise RuntimeError(
+            f"Interference warm-up failed ({impl_tag} slot={warmup_slot.slot_id}, "
+            f"rc={proc.returncode}): {(stderr_s or '')[-1000:]}"
+        )
+    if not post_check["clean"]:
+        raise RuntimeError(
+            f"Stray AMICA runner process(es) detected after warm-up ({impl_tag}): "
+            f"{post_check['stray_processes']}"
+        )
+    doc = json.loads(warmup_json.read_text(encoding="utf-8"))
+    if not doc.get("is_warmup", False):
+        doc["is_warmup"] = True
+        warmup_json.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+
+    print(
+        f"[interference-warmup impl={impl_tag} slot={warmup_slot.slot_id} cores={warmup_slot.cpu_range}] "
+        f"is_warmup=True n_iter={doc.get('n_iter')} fit_s={float(doc['fit_time_s']):.3f}s wall_s={wall_s:.3f}s"
+    )
+    return {
+        "impl": impl_tag,
+        "is_warmup": True,
+        "slot_id": warmup_slot.slot_id,
+        "cpu_range": warmup_slot.cpu_range,
+        "ccd": warmup_slot.ccd,
+        "numa_node": warmup_slot.numa_node,
+        "socket": warmup_slot.socket,
+        "gpu_id": warmup_slot.gpu_id,
+        "fit_time_s": float(doc["fit_time_s"]),
+        "wall_s": round(wall_s, 4),
+        "n_iter": doc.get("n_iter"),
+        "post_warmup_process_check": post_check,
+        "result_json": str(warmup_json),
+    }
+
+
 def _run_one_condition(
     *,
     impl_tag: str,
@@ -342,6 +450,7 @@ def _run_one_condition(
     out_dir: Path,
     tmp_root: Path,
     max_iter: int,
+    mne_max_iter: int,
     n_mix: int,
     seed: int,
 ) -> dict[str, Any]:
@@ -359,7 +468,10 @@ def _run_one_condition(
 
     safe_impl = "".join(c if (c.isalnum() or c in "-_") else "_" for c in impl_tag)
     target_json = out_dir / f"{safe_impl}_{condition}_r{round_idx}_slot{target_slot.slot_id:02d}_target.json"
-    target_cfg = {"max_iter": max_iter, "n_mix": n_mix, "seed": seed, "do_newton": True}
+    target_cfg: dict[str, Any] = {"max_iter": max_iter, "n_mix": n_mix, "seed": seed, "do_newton": True}
+    if _is_mne_impl(impl_tag):
+        target_cfg["mne_method"] = impl_tag.removeprefix("mne_")
+        target_cfg["mne_max_iter"] = int(mne_max_iter)
     target_cmd = build_pin_prefix(target_slot) + _build_runner_cmd(
         python_exe, runner_script, input_path, target_json, target_cfg, device=device
     )
@@ -374,11 +486,16 @@ def _run_one_condition(
         if bg_slots:
             for s in bg_slots:
                 bg_json = tmp_root / f"bg_{safe_impl}_{condition}_r{round_idx}_slot{s.slot_id:02d}.json"
-                bg_cfg = {"max_iter": bg_iters, "n_mix": n_mix, "seed": seed + s.slot_id + 1, "do_newton": True}
+                bg_cfg: dict[str, Any] = {"max_iter": bg_iters, "n_mix": n_mix, "seed": seed + s.slot_id + 1, "do_newton": True}
+                bg_extra = dict(base_env_extra)
+                if _is_mne_impl(impl_tag):
+                    bg_cfg["mne_method"] = impl_tag.removeprefix("mne_")
+                    bg_cfg["mne_max_iter"] = int(mne_max_iter)
+                    bg_extra["AMICA_MNE_BG_LOOP"] = "1"
                 bg_cmd = build_pin_prefix(s) + _build_runner_cmd(
                     python_exe, runner_script, input_path, bg_json, bg_cfg, device=device
                 )
-                bg_env = build_slot_env(s, os.environ, tmp_root=tmp_root, extra_env=base_env_extra)
+                bg_env = build_slot_env(s, os.environ, tmp_root=tmp_root, extra_env=bg_extra)
                 p = subprocess.Popen(
                     bg_cmd,
                     env=bg_env,
@@ -388,7 +505,8 @@ def _run_one_condition(
                 )
                 bg_procs.append(p)
             # Brief ramp so peer processes enter steady-state execution before target starts.
-            time.sleep(2.0 if device == "cpu" else 3.0)
+            ramp_s = 3.0 if device == "gpu" else (5.0 if len(bg_slots) >= 20 else 2.0)
+            time.sleep(ramp_s)
 
         t0_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         t0 = time.perf_counter()
@@ -486,6 +604,14 @@ def main() -> int:
     ap.add_argument("--cached-input", type=Path, default=None,
                     help="Optional cached .npz (key 'X') or .npy (n_ch, n_samples) to PCA-project to --n-components.")
     ap.add_argument("--max-iter", type=int, default=100)
+    ap.add_argument("--mne-max-iter", type=int, default=5000,
+                    help="Max iterations for MNE ICA targets (Picard/Infomax/FastICA; default 5000 to convergence)")
+    ap.add_argument("--warmup", action="store_true",
+                    help="Run ONE untimed lightweight warm-up fit per implementation before round 0 (stored in out_dir/warmup/ with is_warmup=True)")
+    ap.add_argument("--warmup-iters", type=int, default=5,
+                    help="Iteration count for untimed AMICA warm-up fit (default: 5)")
+    ap.add_argument("--mne-warmup-iters", type=int, default=10,
+                    help="Iteration count for untimed MNE ICA warm-up fit (default: 10)")
     ap.add_argument("--n-mix", type=int, default=3)
     ap.add_argument("--n-repeats", type=int, default=3)
     ap.add_argument("--threads", type=int, default=8, help="CPU threads per slot (8=24 CCDs, 4=48 half-CCDs, 64=3x8 CCDs, 1 w/ --ccd-stride 1=24x1)")
@@ -549,7 +675,16 @@ def main() -> int:
     if args.dry_run:
         print(
             json.dumps(
-                {"mode": args.mode, "impls": impl_list, "loads": loads, "n_slots": len(slots), "plan": plan},
+                {
+                    "mode": args.mode,
+                    "impls": impl_list,
+                    "loads": loads,
+                    "n_slots": len(slots),
+                    "warmup": bool(args.warmup),
+                    "warmup_iters": int(args.warmup_iters),
+                    "mne_warmup_iters": int(args.mne_warmup_iters),
+                    "plan": plan,
+                },
                 indent=2,
             )
         )
@@ -604,6 +739,23 @@ def main() -> int:
     by_impl: dict[str, Any] = {}
     for imp in impl_list:
         python_exe, runner_script, base_env_extra = _resolve_target_runner(imp, args.mode, args.threads)
+        warmup_rec: dict[str, Any] | None = None
+        if args.warmup:
+            warmup_slot = select_target_slot(0, slots, explicit_target_slots)
+            warmup_rec = _run_warmup_fit(
+                impl_tag=imp,
+                warmup_slot=warmup_slot,
+                python_exe=python_exe,
+                runner_script=runner_script,
+                base_env_extra=base_env_extra,
+                input_path=input_path,
+                out_dir=args.out_dir,
+                tmp_root=tmp_root,
+                warmup_iters=args.warmup_iters,
+                mne_warmup_iters=args.mne_warmup_iters,
+                n_mix=args.n_mix,
+            )
+
         rounds_out: list[dict[str, Any]] = []
         pairs_by_load: dict[str, list[dict[str, Any]]] = {ld: [] for ld in loads if ld != "alone"}
 
@@ -624,6 +776,7 @@ def main() -> int:
                     out_dir=args.out_dir,
                     tmp_root=tmp_root,
                     max_iter=args.max_iter,
+                    mne_max_iter=args.mne_max_iter,
                     n_mix=args.n_mix,
                     seed=r,
                 )
@@ -686,6 +839,7 @@ def main() -> int:
         }
         by_impl[imp] = {
             "impl": imp,
+            "warmup": warmup_rec,
             "rounds": rounds_out,
             "summary_by_load": summary_by_load,
         }

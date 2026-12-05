@@ -556,13 +556,33 @@ def stack_provenance(*dist_names: str) -> dict:
     return block
 
 
+_LAST_IS_WARMUP: bool = False
+
+
+def is_warmup_artifact(path: Path | str | None = None, doc: dict | None = None) -> bool:
+    """Return True if a result file or JSON payload represents an untimed warm-up fit."""
+    if isinstance(doc, dict) and bool(doc.get("is_warmup", False)):
+        return True
+    if path is not None:
+        p = Path(path)
+        if any(part.lower() in ("warmup", "warmups") for part in p.parts):
+            return True
+        if p.name.lower().startswith("warmup_"):
+            return True
+    return False
+
+
 def parse_runner_args() -> tuple[argparse.Namespace, dict]:
+    global _LAST_IS_WARMUP
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", required=True, help=".npz with key X (n_components, n_samples)")
     parser.add_argument("--output", required=True, help="JSON output path")
     parser.add_argument("--config", required=True, help="JSON-encoded config dict")
     args = parser.parse_args()
     cfg = json.loads(args.config)
+    _LAST_IS_WARMUP = bool(cfg.get("is_warmup", False)) or (
+        os.environ.get("AMICA_IS_WARMUP", "0").strip() == "1"
+    )
     return args, cfg
 
 
@@ -983,10 +1003,13 @@ class JamicaFitProbe:
 
 
 def write_result(output_path: str, result: dict) -> None:
-    # Version-stamp every result at this single choke point so all six runners
-    # emit a uniform, auditable provenance block for free. setdefault() lets a
-    # runner override it deliberately, but nothing does today.
+    # Version-stamp every result at this single choke point so all runners
+    # emit a uniform, auditable provenance block and explicit is_warmup tag.
     result.setdefault("provenance", stack_provenance())
+    result.setdefault(
+        "is_warmup",
+        bool(_LAST_IS_WARMUP or os.environ.get("AMICA_IS_WARMUP", "0").strip() == "1"),
+    )
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     with open(output_path, "w") as f:
         json.dump(result, f, indent=2)

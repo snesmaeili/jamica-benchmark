@@ -64,11 +64,27 @@ def main() -> None:
     seed = int(cfg.get("seed", 0))
     # Run to convergence at the exact real-EEG benchmark ceiling (5,000 iters).
     max_iter = int(cfg.get("mne_max_iter", DEFAULT_MAX_ITER))
+    is_warmup = bool(cfg.get("is_warmup", False))
 
     sfreq = float(cfg.get("sfreq", 250.0))
     ch_names = [f"PC{i:03d}" for i in range(n_comp)]
     info = mne.create_info(ch_names=ch_names, sfreq=sfreq, ch_types="eeg")
     raw = mne.io.RawArray(X, info, verbose="ERROR")
+
+    # Background interference peer mode: loop fits indefinitely until the parent
+    # terminates this process group (prevents peers from exiting early when MNE
+    # ICA converges faster than the timed target).
+    if os.environ.get("AMICA_MNE_BG_LOOP", "0").strip() == "1":
+        loop_seed = seed
+        while True:
+            fit_mne_ica(
+                raw,
+                method,
+                n_components=n_comp,
+                random_state=loop_seed,
+                max_iter=max_iter,
+            )
+            loop_seed += 1
 
     baseline = baseline_rss_gb()
     _thr_obs = start_thread_observer()
@@ -100,6 +116,7 @@ def main() -> None:
 
     out = {
         "implementation": f"mne_{method}",
+        "is_warmup": is_warmup,
         "package_version": pkg_id["package_version"],
         "package_commit": pkg_id["package_commit"],
         "python_version": platform.python_version(),
