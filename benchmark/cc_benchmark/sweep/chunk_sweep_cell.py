@@ -44,8 +44,9 @@ import implementation_perf as ip  # noqa: E402
 from _common import input_sha256, resolve_amica_threads  # noqa: E402
 
 FULL = "full"
+AUTO = "auto"
 
-DEFAULT_CPU_IMPLS = ("jamica", "jamica_mixed", "pamica", "pyamica", "scott_huberty", "scott_huberty_daarem", "fortran")
+DEFAULT_CPU_IMPLS = ("jamica", "jamica_mixed", "jamica_numpy", "pamica", "pyamica", "scott_huberty", "scott_huberty_daarem", "fortran")
 DEFAULT_GPU_IMPLS = ("jamica", "jamica_mixed", "pamica", "pyamica", "scott_huberty", "scott_huberty_daarem")
 
 
@@ -55,7 +56,12 @@ def _parse_chunks(spec: str) -> list[int | str]:
         tok = tok.strip().lower()
         if not tok:
             continue
-        out.append(FULL if tok in (FULL, "fullbatch", "none") else int(tok))
+        if tok in (FULL, "fullbatch", "none"):
+            out.append(FULL)
+        elif tok == AUTO:
+            out.append(AUTO)
+        else:
+            out.append(int(tok))
     return out
 
 
@@ -71,8 +77,8 @@ def _parse_impls(spec: str | None, device: str) -> list[str]:
     unknown = [t for t in out if t not in valid]
     if unknown:
         raise ValueError(f"Unknown --impls entries {unknown}; valid: {sorted(valid)}")
-    if device == "gpu" and "fortran" in out:
-        out = [t for t in out if t != "fortran"]
+    if device == "gpu":
+        out = [t for t in out if t not in ("fortran", "jamica_numpy")]
     return out
 
 
@@ -196,13 +202,29 @@ def _resolve_impl_spec(
         base["AMICA_NVML_CROSSCHECK"] = "0"
 
     # Preprint rule: numeric blocks only run on recordings strictly longer than the block
-    # (full-batch runs separately on all 25 recordings).
+    # (full-batch and auto run on all 25 recordings).
     _oversized_reason: str | None = None
-    if chunk != FULL and int(chunk) >= int(n_samples):
+    if chunk not in (FULL, AUTO) and int(chunk) >= int(n_samples):
         _oversized_reason = (
             f"chunk={chunk} >= n_samples={n_samples} "
             "(preprint: numeric blocks run only on recordings strictly longer than the block)"
         )
+
+    if impl == "jamica_numpy":
+        if device == "gpu":
+            return "amica_python_numpy", ip.VENV_AMICA, ip.RUNNERS_DIR / "run_amica_python.py", dict(base), "jamica_numpy is CPU-only"
+        env = dict(base)
+        env["JAMICA_NO_JAX"] = "1"
+        env["JAX_PLATFORMS"] = "cpu"
+        env["AMICA_IMPL_NAME"] = "amica_python_numpy"
+        if chunk == AUTO:
+            env["AMICA_CHUNK_SIZE"] = "auto"
+            return "amica_python_numpy", ip.VENV_AMICA, ip.RUNNERS_DIR / "run_amica_python.py", env, None
+        if chunk == FULL:
+            env["AMICA_CHUNK_SIZE"] = "none"
+            return "amica_python_numpy", ip.VENV_AMICA, ip.RUNNERS_DIR / "run_amica_python.py", env, None
+        env["AMICA_CHUNK_SIZE"] = str(int(chunk))
+        return "amica_python_numpy", ip.VENV_AMICA, ip.RUNNERS_DIR / "run_amica_python.py", env, _oversized_reason
 
     if impl in ("jamica", "jamica_mixed"):
         env = dict(base)

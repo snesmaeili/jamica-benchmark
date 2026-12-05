@@ -18,9 +18,9 @@ from pathlib import Path
 
 import numpy as np
 
-CELL_RE = re.compile(r"^c(?P<chunk>\d+|full)_i(?P<iter>\d+)_r(?P<rep>\d+)$")
+CELL_RE = re.compile(r"^c(?P<chunk>\d+|full|auto)_i(?P<iter>\d+)_r(?P<rep>\d+)$")
 RES_RE = re.compile(
-    r"^(?P<key>amica_python_jax(?:_mixed)?(?:_chunked)?|pamica_torch|pyamica_torch|"
+    r"^(?P<key>amica_python_jax(?:_mixed)?(?:_chunked)?|amica_python_numpy|pamica_torch|pyamica_torch|"
     r"scott_huberty_torch(?:_daarem)?|fortran_amica17|neuromechanist_numpy)"
     r"_(?P<subject>sub-\d+|mne_sample)_seed(?P<seed>\d+)_result\.json$"
 )
@@ -29,6 +29,7 @@ KEY_TO_IMPL = {
     "amica_python_jax_chunked": "jamica",
     "amica_python_jax_mixed": "jamica_mixed_fullbatch",
     "amica_python_jax_mixed_chunked": "jamica_mixed",
+    "amica_python_numpy": "jamica_numpy",
     "pamica_torch": "pamica",
     "pyamica_torch": "pyamica",
     "scott_huberty_torch": "amica_python",
@@ -139,7 +140,7 @@ def load_cells(root: Path) -> list[dict]:
                 if "error" in d:
                     print(f"[agg] error cell {f}: {d.get('error')}")
                     continue
-                chunk = "fullbatch" if m["chunk"] == "full" else int(m["chunk"])
+                chunk = "fullbatch" if m["chunk"] == "full" else ("auto" if m["chunk"] == "auto" else int(m["chunk"]))
                 impl = KEY_TO_IMPL.get(rm["key"], rm["key"])
                 n_iter = int(d.get("n_iter") or 0)
                 fit = _f(d.get("fit_time_s"))

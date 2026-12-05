@@ -219,13 +219,24 @@ def select_peer_slots(
     target_slot: SlotSpec,
     all_slots: Sequence[SlotSpec],
 ) -> list[SlotSpec]:
-    """Select background peer slots for ``alone``, ``half_packed``, or ``packed``/``full_packed``."""
+    """Select background peer slots for ``alone``, ``numa_packed`` (1/NUMA), ``half_packed``, or ``full_packed``."""
     others = [s for s in all_slots if s.slot_id != target_slot.slot_id]
     cond = condition.strip().lower()
     if cond == "alone":
         return []
     if cond in ("packed", "full_packed", "full"):
         return others
+    if cond in ("numa_packed", "one_per_numa", "8pernode"):
+        # One fit per NUMA domain (e.g., 8 fits/node across NUMA 0-7 on fir EPYC 9655),
+        # leaving the target's own NUMA domain completely free of peers and picking the
+        # first CCD slot of every other NUMA domain.
+        seen_numa: set[int] = {target_slot.numa_node}
+        picked: list[SlotSpec] = []
+        for s in others:
+            if s.numa_node not in seen_numa:
+                seen_numa.add(s.numa_node)
+                picked.append(s)
+        return picked
     if cond in ("half_packed", "half"):
         target_total_busy = max(1, len(all_slots) // 2)
         n_peers = max(0, target_total_busy - 1)
@@ -453,8 +464,8 @@ def _parse_loads(spec: str) -> list[str]:
     if "alone" not in loads:
         raise ValueError(f"--loads must include 'alone', got {loads!r}")
     for ld in loads:
-        if ld not in ("alone", "half_packed", "half", "packed", "full_packed", "full"):
-            raise ValueError(f"Unsupported load {ld!r}; expected alone, half_packed, packed/full_packed")
+        if ld not in ("alone", "numa_packed", "one_per_numa", "8pernode", "half_packed", "half", "packed", "full_packed", "full"):
+            raise ValueError(f"Unsupported load {ld!r}; expected alone, numa_packed, half_packed, packed/full_packed")
     return loads
 
 

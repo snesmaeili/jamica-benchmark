@@ -1838,6 +1838,87 @@ def test_mixed_precision_scripts_and_stop_reason_classifier():
         assert "audit_mixed_vs_f64.py" in txt, f"{rel} missing audit_mixed_vs_f64.py"
 
 
+# ---------------------------------------------------------------------------
+# Stage 2 follow-up: 8/node (1-per-NUMA) + CCD 0 last interference check,
+# jamica NumPy CPU sweep Option (a) ONLY, and submit_scaling_cpu.sh removal
+# ---------------------------------------------------------------------------
+
+
+def test_numa8_interference_one_per_numa_and_ccd0_last(tmp_path):
+    pnr = _load_mod("_prb_pnr_numa8", CC_BENCH / "packed_node_runner.py")
+    ic = _load_mod("_prb_ic_numa8", CC_BENCH / "interference_check.py", extra_sys_paths=(CC_BENCH, REPO))
+
+    slots24 = pnr.build_cpu_pinning_map(threads_per_run=8)
+    for target_id in (10, 20, 0):
+        tslot = slots24[target_id]
+        peers = ic.select_peer_slots("numa_packed", tslot, slots24)
+        assert len(peers) == 7, f"expected 7 peers (8/node = 1 per NUMA), got {len(peers)}"
+        peer_numas = [p.numa_node for p in peers]
+        assert len(set(peer_numas)) == 7, "every peer must occupy a distinct NUMA domain"
+        assert tslot.numa_node not in peer_numas, "target's own NUMA domain must have zero peers"
+        assert set(peer_numas) | {tslot.numa_node} == set(range(8))
+
+    # Dry-run with CCD 0 LAST (10, 20, 0)
+    cp = subprocess.run(
+        [
+            sys.executable, str(CC_BENCH / "interference_check.py"),
+            "--mode", "cpu",
+            "--impls", "amica_python_jax_chunked,amica_python_numpy,pyamica_torch,fortran_amica17",
+            "--loads", "alone,numa_packed",
+            "--n-repeats", "3",
+            "--threads", "8",
+            "--target-slots", "10,20,0",
+            "--out-dir", str(tmp_path / "out_numa8"),
+            "--dry-run",
+        ],
+        capture_output=True, text=True, check=True,
+    )
+    plan = json.loads(cp.stdout)
+    first3 = plan["plan"][:3]
+    assert [p["target_slot"] for p in first3] == [10, 20, 0], "CCD 0 must run LAST"
+    assert [p["cpu_range"] for p in first3] == ["80-87", "160-167", "0-7"]
+    assert first3[0]["peer_counts"] == {"alone": 0, "numa_packed": 7}
+
+    sh = (CC_BENCH / "submit_interference_check_cpu_numa8.sh").read_text(encoding="utf-8")
+    assert "#SBATCH --account=rrg-kjerbi_cpu" in sh and "--exclude=fc30620" in sh
+    assert 'LOADS="${INTERF_LOADS:-alone,numa_packed}"' in sh
+    assert 'TARGET_SLOTS="${INTERF_TARGET_SLOTS:-10,20,0}"' in sh
+    assert "lscpu" in sh and "numactl -H" in sh
+
+
+def test_numpy_cpu_sweep_option_a_only_and_scaling_cpu_removed(tmp_path):
+    csc = _load_mod("_prb_csc_npa", SWEEP / "chunk_sweep_cell.py", extra_sys_paths=(REPO, COMPARATOR))
+    agg = _load_mod("_prb_agg_npa", SWEEP / "aggregate_chunk_sweep.py")
+
+    assert csc._parse_chunks("auto,65536") == ["auto", 65536]
+    k_auto, _, _, env_auto, skip_auto = csc._resolve_impl_spec("jamica_numpy", device="cpu", chunk="auto", n_samples=785328, threads=64)
+    assert k_auto == "amica_python_numpy" and env_auto["JAMICA_NO_JAX"] == "1" and env_auto["AMICA_CHUNK_SIZE"] == "auto" and skip_auto is None
+    k_65, _, _, env_65, skip_65 = csc._resolve_impl_spec("jamica_numpy", device="cpu", chunk=65536, n_samples=785328, threads=64)
+    assert k_65 == "amica_python_numpy" and env_65["AMICA_CHUNK_SIZE"] == "65536" and skip_65 is None
+
+    # Aggregator parses cauto_i250_r1 + amica_python_numpy -> jamica_numpy
+    d = tmp_path / "cpu" / "cauto_i250_r1"
+    d.mkdir(parents=True)
+    (d / "amica_python_numpy_sub-01_seed0_result.json").write_text(json.dumps({
+        "fit_time_s": 300.0, "ll_final": -1.2, "n_iter": 250, "max_iter": 250, "n_samples": 785328,
+        "peak_rss_gb": 1.1, "threads_requested": 64, "provenance": {"cpu_model": "AMD EPYC 9655"},
+    }), encoding="utf-8")
+    rows = agg.load_cells(tmp_path)
+    assert len(rows) == 1 and rows[0]["impl"] == "jamica_numpy" and rows[0]["chunk"] == "auto"
+
+    # Option (a) script ONLY (auto + 65536 iter sweep; NOT full 8-block Option b)
+    sh = (SWEEP / "submit_numpy_sweep_optA_cpu.sh").read_text(encoding="utf-8")
+    assert "#SBATCH --account=rrg-kjerbi_cpu" in sh and "--exclude=fc30620" in sh
+    assert 'CHUNKS="auto"' in sh and 'CHUNKS="65536"' in sh and 'ITERS="500,250,100,50"' in sh
+    assert "1048576" not in sh and "524288" not in sh
+
+    # Item 6: submit_scaling_cpu.sh marked REMOVED FROM CAMPAIGN with make_main_figures.py:3092 note
+    sc_cpu = (CC_BENCH / "submit_scaling_cpu.sh").read_text(encoding="utf-8")
+    assert "REMOVED FROM CAMPAIGN" in sc_cpu.upper()
+    assert "make_main_figures.py:3092" in sc_cpu
+
+
+
 
 
 
