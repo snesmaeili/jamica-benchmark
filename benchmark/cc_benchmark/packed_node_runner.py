@@ -86,10 +86,14 @@ def build_cpu_pinning_map(
     """Build deterministic CCD-aligned CPU pinning slots for a whole fir node.
 
     Supported layouts on fir EPYC 9655 (192 cores = 24 CCDs x 8 cores,
-    2 sockets x 96 cores = 12 CCDs/socket):
+    2 sockets x 96 cores = 12 CCDs/socket = 4 NUMA domains x 24 cores/socket):
       - ``threads_per_run=64, socket_isolated=True`` -> 2 socket-isolated slots
-        (slot 0 = ``0-63`` on socket 0 / NUMA 0..2; slot 1 = ``96-159`` on
-        socket 1 / NUMA 4..6; zero cross-socket straddling or shared NUMA).
+        aligned to 3 full 24-core NUMA domains per socket (Condition C, verified
+        in fir 8680843: slot 0 = ``24-95`` on socket 0 / NUMA 1..3; slot 1 =
+        ``120-191`` on socket 1 / NUMA 5..7; 72-core mask with ``threads=64`` /
+        ``OMP_THREAD_LIMIT=64`` leaves NUMA 0 ``0-23`` free for OS/parent and
+        provides 8 spare cores per socket so 64-thread OpenMP barriers never
+        stall; ``--localalloc`` kept).
       - ``threads_per_run=64`` -> 3 multi-CCD slots of 8 whole CCDs each
         (``0-63``, ``64-127``, ``128-191``).
       - ``threads_per_run=8``  -> 24 full-CCD slots (``8k..8k+7``).
@@ -112,7 +116,49 @@ def build_cpu_pinning_map(
                 f"socket_isolated=True conflicts with ccd_stride={ccd_stride} "
                 f"(expected None or ccds_per_socket={ccds_per_socket})"
             )
-        ccd_stride = ccds_per_socket
+        cores_per_socket = ccds_per_socket * ccd_size
+        cores_per_numa = ccds_per_numa * ccd_size
+        if t > cores_per_socket:
+            raise ValueError(
+                f"Socket-isolated threads_per_run={t} exceeds cores_per_socket={cores_per_socket}"
+            )
+        n_sockets = n_ccds // ccds_per_socket
+        # Condition C (8680843): when at least one full NUMA domain can be left
+        # free per socket (e.g. T=64 on 96-core socket with 24-core NUMA -> 72
+        # cores remaining across NUMA 1..3 / NUMA 5..7), assign the upper 3 full
+        # NUMA domains (24-95 on S0, 120-191 on S1) while keeping threads=t
+        # (OMP_THREAD_LIMIT=64) and --localalloc.
+        use_numa_headroom = (cores_per_socket - cores_per_numa) >= t and cores_per_numa > 0
+        for s in range(n_sockets):
+            sock_base = s * cores_per_socket
+            if use_numa_headroom:
+                cpu_start = sock_base + cores_per_numa
+                cpu_end = sock_base + cores_per_socket - 1
+            else:
+                cpu_start = sock_base
+                cpu_end = sock_base + t - 1
+            ccd = cpu_start // ccd_size
+            numa_node = ccd // ccds_per_numa
+            socket = ccd // ccds_per_socket
+            if (cpu_end // cores_per_socket) != socket:
+                raise ValueError(
+                    f"Socket-isolated slot {s} ({cpu_start}-{cpu_end}) straddles sockets"
+                )
+            out.append(
+                SlotSpec(
+                    slot_id=s,
+                    mode="cpu",
+                    cpu_start=cpu_start,
+                    cpu_end=cpu_end,
+                    threads=t,
+                    ccd=ccd,
+                    ccd_half=None,
+                    numa_node=numa_node,
+                    socket=socket,
+                    gpu_id=None,
+                )
+            )
+        return out
 
     if ccd_stride is not None:
         stride_ccds = int(ccd_stride)
@@ -372,6 +418,8 @@ def build_slot_env(
 
     env["AMICA_PACKED_SLOT_ID"] = str(slot.slot_id)
     env["AMICA_PACKED_CPU_RANGE"] = slot.cpu_range
+    if slot.socket is not None:
+        env["AMICA_PACKED_SOCKET"] = str(slot.socket)
     env["AMICA_PACKED_MODE"] = slot.mode
 
     if slot.mode == "cpu":
@@ -986,7 +1034,7 @@ def main() -> int:
     ap.add_argument("--ccd-stride", type=int, default=None,
                     help="Optional CCD stride per CPU slot (e.g. 1 with --threads 1 -> 24 slots, 1 core/CCD)")
     ap.add_argument("--socket-isolated", action="store_true",
-                    help="Place 1 CPU slot per physical socket (e.g. --threads 64 -> 0-63 on S0, 96-159 on S1)")
+                    help="Place 1 CPU slot per physical socket (e.g. --threads 64 -> 24-95 on S0, 120-191 on S1)")
     ap.add_argument("--total-cores", type=int, default=None)
     ap.add_argument("--ccd-size", type=int, default=FIR_CCD_SIZE)
     ap.add_argument("--n-gpus", type=int, default=TAMIA_N_GPUS)

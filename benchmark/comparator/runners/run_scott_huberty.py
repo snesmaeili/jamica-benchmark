@@ -135,6 +135,7 @@ def main() -> None:
     if is_cuda:
         torch.cuda.reset_peak_memory_stats()
     baseline = baseline_rss_gb()
+    torch_threads_before = int(torch.get_num_threads()) if hasattr(torch, "get_num_threads") else None
     _thr_obs = start_thread_observer()
     elapsed: float | None = None
     try:
@@ -145,6 +146,7 @@ def main() -> None:
         elapsed = time.perf_counter() - t0
     finally:
         _thr_stats = stop_thread_observer(_thr_obs, fit_wall_s=elapsed)
+    torch_threads_after = int(torch.get_num_threads()) if hasattr(torch, "get_num_threads") else None
 
     # Torch device peak: bytes in live tensors (max_memory_allocated = true demand, NOT the
     # cached/reserved pool). The caching allocator stays ON so this counter is tracked.
@@ -224,6 +226,8 @@ def main() -> None:
         "threads_requested": int(threads_requested),
         "threads_observed": _thr_stats["threads_observed"],
         "threads_active_est": _thr_stats["threads_active_est"],
+        "torch_threads_before_fit": torch_threads_before,
+        "torch_threads_after_fit": torch_threads_after,
         "seed_respected": not shared_init_applied,
         "init": "fix_init" if shared_init_applied else "seeded_random",
         "shared_init_requested": shared_init_req,

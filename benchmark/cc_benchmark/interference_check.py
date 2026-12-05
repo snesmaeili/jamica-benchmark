@@ -579,6 +579,11 @@ def _run_one_condition(
         f"fit_s={float(doc['fit_time_s']):.3f}s]"
     )
 
+    it_times = doc.get("iteration_times")
+    min_iter_s = float(min(it_times)) if (isinstance(it_times, list) and it_times) else None
+    max_iter_s = float(max(it_times)) if (isinstance(it_times, list) and it_times) else None
+    n_iter_gt_2s = int(sum(1 for x in it_times if float(x) > 2.0)) if isinstance(it_times, list) else None
+
     return {
         "impl": impl_tag,
         "condition": condition,
@@ -602,10 +607,15 @@ def _run_one_condition(
         "post_cleanup_process_check": post_check,
         "fit_time_s": float(doc["fit_time_s"]),
         "steady_iter_s": doc.get("steady_iter_s"),
+        "min_iter_s": min_iter_s,
+        "max_iter_s": max_iter_s,
+        "n_iter_gt_2s": n_iter_gt_2s,
         "pre_first_iter_s": doc.get("pre_first_iter_s"),
         "iter_timing_source": doc.get("iter_timing_source"),
         "wall_s": round(wall_s, 4),
         "n_iter": doc.get("n_iter"),
+        "benchmark_commit": doc.get("benchmark_commit"),
+        "package_commit": doc.get("package_commit"),
         "threads_requested": doc.get("threads_requested"),
         "threads_observed": doc.get("threads_observed"),
         "threads_active_est": doc.get("threads_active_est"),
@@ -663,7 +673,7 @@ def main() -> int:
     ap.add_argument("--ccd-stride", type=int, default=None,
                     help="Optional CCD stride per CPU slot (e.g. 1 with --threads 1 -> 24 single-core CCD slots)")
     ap.add_argument("--socket-isolated", action="store_true",
-                    help="Place 1 CPU slot per physical socket (e.g. --threads 64 -> slot 0: 0-63, slot 1: 96-159)")
+                    help="Place 1 CPU slot per physical socket (e.g. --threads 64 -> slot 0: 24-95, slot 1: 120-191)")
     ap.add_argument("--mixed-peers", action="store_true",
                     help="Run the other implementations from --impls simultaneously on peer slots (rotating target slots across impls & rounds)")
     ap.add_argument("--target-slots", default=None,
@@ -903,25 +913,31 @@ def main() -> int:
 
     # Preserve legacy top-level keys ('impl', 'pairs', 'summary') when single-impl & 2-load.
     primary_impl = impl_list[0]
-    primary_load = [ld for ld in loads if ld != "alone"][-1]
-    legacy_pairs = [
-        {
-            "round_idx": re_["round_idx"],
-            "slot_id": re_["slot_id"],
-            "cpu_range": re_["cpu_range"],
-            "ccd": re_["ccd"],
-            "numa_node": re_["numa_node"],
-            "gpu_id": re_["gpu_id"],
-            "alone_fit_s": re_["alone_fit_s"],
-            "packed_fit_s": re_["loads"][primary_load]["fit_time_s"],
-            "delta_s": re_["loads"][primary_load]["delta_s"],
-            "ratio": re_["loads"][primary_load]["ratio"],
-            "pct_diff": re_["loads"][primary_load]["pct_diff"],
-            "alone": re_["alone"],
-            "packed": re_["loads"][primary_load]["record"],
-        }
-        for re_ in by_impl[primary_impl]["rounds"]
-    ]
+    non_alone = [ld for ld in loads if ld != "alone"]
+    if non_alone:
+        primary_load = non_alone[-1]
+        legacy_pairs = [
+            {
+                "round_idx": re_["round_idx"],
+                "slot_id": re_["slot_id"],
+                "cpu_range": re_["cpu_range"],
+                "ccd": re_["ccd"],
+                "numa_node": re_["numa_node"],
+                "gpu_id": re_["gpu_id"],
+                "alone_fit_s": re_["alone_fit_s"],
+                "packed_fit_s": re_["loads"][primary_load]["fit_time_s"],
+                "delta_s": re_["loads"][primary_load]["delta_s"],
+                "ratio": re_["loads"][primary_load]["ratio"],
+                "pct_diff": re_["loads"][primary_load]["pct_diff"],
+                "alone": re_["alone"],
+                "packed": re_["loads"][primary_load]["record"],
+            }
+            for re_ in by_impl[primary_impl]["rounds"]
+        ]
+        legacy_summary = summarize_interference_pairs(legacy_pairs)
+    else:
+        legacy_pairs = []
+        legacy_summary = None
 
     summary = {
         "hostname": platform.node(),
@@ -940,7 +956,7 @@ def main() -> int:
         "meta": meta,
         "by_impl": by_impl,
         "pairs": legacy_pairs,
-        "summary": summarize_interference_pairs(legacy_pairs),
+        "summary": legacy_summary,
     }
     out_path = args.out_dir / "interference_summary.json"
     out_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")

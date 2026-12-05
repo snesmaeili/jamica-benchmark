@@ -291,6 +291,78 @@ def _resolve_impl_spec(
     raise ValueError(f"Unsupported impl {impl!r}")
 
 
+def verify_sweep_subject_outputs(
+    out_root: Path,
+    *,
+    device: str,
+    subject: int,
+    impls: list[str],
+    chunks: list[int | str],
+    max_iter: int,
+    n_samples: int,
+    seed: int = 0,
+    rep: int = 1,
+    threads: int = 1,
+    fortran_threads: int = 1,
+) -> dict:
+    """Verify exact expected non-error timed result JSON count for one sweep subject.
+
+    Uses ``_resolve_impl_spec`` directly so skipped-constraint cells (e.g.
+    ``chunk=1048576`` on the 5 shorter ``ds004505`` recordings with
+    ``n_samples <= 1,048,576`` -> 35 cells instead of 40) are computed
+    dynamically without false failures while catching 0/40 or any missing cell.
+    """
+    dev_dir = Path(out_root) / device
+    subject_tag = f"sub-{int(subject):02d}"
+    expected_paths: list[Path] = []
+    skipped_cells: list[str] = []
+    for ch in chunks:
+        parsed = _parse_chunks(str(ch))[0]
+        for impl in impls:
+            key, _py, _runner, _env, skip_reason = _resolve_impl_spec(
+                impl,
+                device=device,
+                chunk=parsed,
+                n_samples=int(n_samples),
+                threads=threads,
+                fortran_threads=fortran_threads,
+            )
+            if skip_reason:
+                skipped_cells.append(f"{impl}:c{parsed} ({skip_reason})")
+                continue
+            p = dev_dir / f"c{parsed}_i{int(max_iter)}_r{int(rep)}" / f"{key}_{subject_tag}_seed{int(seed)}_result.json"
+            expected_paths.append(p)
+
+    valid: list[str] = []
+    missing_or_bad: list[str] = []
+    for p in expected_paths:
+        if not p.is_file():
+            missing_or_bad.append(f"MISSING:{p}")
+            continue
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+        except Exception as exc:
+            missing_or_bad.append(f"CORRUPT:{p} ({exc})")
+            continue
+        if doc.get("is_warmup") or "error" in doc or doc.get("n_iter") != int(max_iter):
+            missing_or_bad.append(
+                f"INVALID:{p} (is_warmup={doc.get('is_warmup')}, error={doc.get('error')}, n_iter={doc.get('n_iter')})"
+            )
+            continue
+        valid.append(str(p))
+
+    return {
+        "ok": len(valid) == len(expected_paths) and len(missing_or_bad) == 0,
+        "subject": subject_tag,
+        "device": device,
+        "n_samples": int(n_samples),
+        "expected": len(expected_paths),
+        "valid": len(valid),
+        "skipped_constraints": len(skipped_cells),
+        "missing_or_bad": missing_or_bad,
+    }
+
+
 def _venv_identity(py: Path) -> dict:
     """Version + file of jamica in the runner venv."""
     code = ("import json, jamica, jax; print(json.dumps({'jamica_version': jamica.__version__, "
@@ -333,6 +405,8 @@ def main() -> int:
                     help="Optional thread override for Fortran reference (e.g. 1 for single-threaded).")
     ap.add_argument("--skip-existing", action="store_true", help="skip cells whose result JSON exists without error")
     ap.add_argument("--prepare-only", action="store_true", help="only build/verify the cached input .npz and exit")
+    ap.add_argument("--verify-outputs", action="store_true",
+                    help="verify exact expected non-error timed JSON count for this subject and exit 0/1")
     ap.add_argument("--no-manifest", action="store_true", help="skip writing manifest_<subj>.json (for packed parallel workers)")
     ap.add_argument("--is-warmup", action="store_true",
                     help="Mark fit as untimed warm-up (writes into <out-root>/<device>/warmup/ with is_warmup=True)")
@@ -363,6 +437,30 @@ def main() -> int:
     )
     if args.prepare_only:
         print(f"[sweep] prepare-only complete -> {input_path}")
+        return 0
+
+    if args.verify_outputs:
+        report = verify_sweep_subject_outputs(
+            args.out_root,
+            device=args.device,
+            subject=args.subject,
+            impls=impls,
+            chunks=chunks,
+            max_iter=args.max_iter,
+            n_samples=n_samples,
+            seed=args.seed,
+            rep=args.reps,
+            threads=threads,
+            fortran_threads=args.fortran_threads,
+        )
+        print(
+            f"[sweep-verify] {report['subject']} {report['device']} (n_samples={report['n_samples']}): "
+            f"valid={report['valid']}/{report['expected']} (skipped_constraints={report['skipped_constraints']})"
+        )
+        if not report["ok"]:
+            for item in report["missing_or_bad"][:20]:
+                print(f"  FAIL: {item}", file=sys.stderr)
+            return 1
         return 0
 
     cells: list[tuple[int | str, int]] = [(c, args.max_iter) for c in chunks]
@@ -508,6 +606,8 @@ def main() -> int:
                             "n_iter", "ll_final", "peak_rss_gb",
                             "gnu_time_max_rss_gb", "peak_vram_gb", "nvml_peak_vram_gb",
                             "nvml_post_init_gb", "block_size",
+                            "slot_id", "numactl_cpulist", "socket",
+                            "benchmark_commit", "package_commit",
                         )
                     })
                     print(
