@@ -430,24 +430,109 @@ def _soak_command(mode: str, python_exe: str) -> list[str]:
     return [python_exe, "-c", code]
 
 
-def _terminate_procs(procs: list[subprocess.Popen]) -> None:
+def _pgid_alive(pgid: int) -> bool:
+    """Return True if any process in POSIX process group ``pgid`` still exists."""
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _terminate_procs(
+    procs: Sequence[subprocess.Popen],
+    *,
+    term_timeout_s: float = 5.0,
+    kill_timeout_s: float = 10.0,
+) -> None:
+    """Terminate processes and their ENTIRE process groups (SIGTERM -> SIGKILL) and wait until gone.
+
+    Every task, peer, and soak filler MUST be spawned with ``start_new_session=True`` so
+    ``pgid == p.pid`` isolates its entire descendant tree (e.g., ``/usr/bin/time -v`` ->
+    ``python`` or ``mpirun`` -> ``amica17``). Polling ``os.killpg(pgid, 0)`` until
+    ``ProcessLookupError`` (ESRCH) guarantees no orphaned grandchild survives into the
+    next wave or ``alone`` round.
+    """
+    if not procs:
+        return
+
+    pgids: list[tuple[subprocess.Popen, int]] = []
     for p in procs:
-        if p.poll() is None:
+        # When spawned with start_new_session=True, pgid == p.pid even after direct child exits.
+        pgid = int(p.pid)
+        try:
+            pgid = os.getpgid(p.pid)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            pass
+        pgids.append((p, pgid))
+
+    # 1. Send SIGTERM to every process group (fallback to p.terminate on non-POSIX).
+    for p, pgid in pgids:
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except (OSError, AttributeError):
+            if p.poll() is None:
+                try:
+                    p.terminate()
+                except OSError:
+                    pass
+
+    # 2. Wait up to term_timeout_s for all direct children AND process groups to exit.
+    deadline = time.monotonic() + float(term_timeout_s)
+    while time.monotonic() < deadline:
+        any_alive = False
+        for p, pgid in pgids:
+            if p.poll() is None:
+                try:
+                    p.wait(timeout=0.05)
+                except subprocess.TimeoutExpired:
+                    any_alive = True
+            if _pgid_alive(pgid):
+                any_alive = True
+        if not any_alive:
+            return
+        time.sleep(0.05)
+
+    # 3. Escalate to SIGKILL on any surviving process group or direct child.
+    for p, pgid in pgids:
+        if p.poll() is None or _pgid_alive(pgid):
             try:
-                p.terminate()
-            except OSError:
+                os.killpg(pgid, signal.SIGKILL)
+            except ProcessLookupError:
                 pass
-    deadline = time.monotonic() + 5.0
-    for p in procs:
-        if p.poll() is None:
-            rem = max(0.05, deadline - time.monotonic())
-            try:
-                p.wait(timeout=rem)
-            except subprocess.TimeoutExpired:
+            except (OSError, AttributeError):
                 try:
                     p.kill()
                 except OSError:
                     pass
+
+    # 4. Reap every direct child and poll killpg(pgid, 0) until zero descendants remain.
+    kill_deadline = time.monotonic() + float(kill_timeout_s)
+    while True:
+        still_alive: list[int] = []
+        for p, pgid in pgids:
+            if p.poll() is None:
+                try:
+                    p.wait(timeout=0.1)
+                except subprocess.TimeoutExpired:
+                    still_alive.append(pgid)
+                    continue
+            if _pgid_alive(pgid):
+                still_alive.append(pgid)
+        if not still_alive:
+            return
+        if time.monotonic() >= kill_deadline:
+            raise RuntimeError(
+                f"_terminate_procs: process group(s) {sorted(set(still_alive))} still alive "
+                f"after SIGKILL + {kill_timeout_s}s wait"
+            )
+        time.sleep(0.05)
 
 
 def run_packed_pool(
@@ -557,7 +642,14 @@ def run_packed_pool(
         ferr = open(err_log, "w", encoding="utf-8")
         t0_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         t0 = time.perf_counter()
-        proc = subprocess.Popen(full_cmd, env=s_env, stdout=fout, stderr=ferr, cwd=item.get("cwd"))
+        proc = subprocess.Popen(
+            full_cmd,
+            env=s_env,
+            stdout=fout,
+            stderr=ferr,
+            cwd=item.get("cwd"),
+            start_new_session=True,
+        )
         start_conc = len(active) + 1 + len(soak_procs)
         active[slot.slot_id] = (item, slot, proc, t0, t0_utc, out_log, err_log, fout, ferr, start_conc)
         launch_seq += 1
@@ -580,6 +672,7 @@ def run_packed_pool(
                     env=s_env,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
+                    start_new_session=True,
                 )
                 soak_procs.append(p)
 
@@ -633,12 +726,20 @@ def run_packed_pool(
                         env=s_env,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
+                        start_new_session=True,
                     )
                     soak_procs.append(p)
             if active:
                 time.sleep(0.2)
     finally:
-        _terminate_procs(soak_procs)
+        active_procs = [tup[2] for tup in active.values()]
+        for tup in active.values():
+            for fh in (tup[7], tup[8]):
+                try:
+                    fh.close()
+                except Exception:
+                    pass
+        _terminate_procs([*soak_procs, *active_procs])
 
     return {
         "hostname": platform.node(),
@@ -714,23 +815,24 @@ def run_packed_waves(
                 )
             continue
 
-        # Start soak workers on unassigned slots BEFORE timed wave launch so node load is steady.
-        if fill_idle_slots and idle_slots:
-            soak_base_cmd = _soak_command(mode, soak_py)
-            for s in idle_slots:
-                s_env = build_slot_env(s, os.environ, tmp_root=tmp_root)
-                p = subprocess.Popen(
-                    list(pin_cache[s.slot_id]) + soak_base_cmd,
-                    env=s_env,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                soak_procs.append(p)
-            time.sleep(0.5)
-
         active: dict[int, tuple[dict[str, Any], SlotSpec, subprocess.Popen, float, str, Path, Path, Any, Any]] = {}
-        start_concurrency = len(wave) + len(soak_procs)
         try:
+            # Start soak workers on unassigned slots BEFORE timed wave launch so node load is steady.
+            if fill_idle_slots and idle_slots:
+                soak_base_cmd = _soak_command(mode, soak_py)
+                for s in idle_slots:
+                    s_env = build_slot_env(s, os.environ, tmp_root=tmp_root)
+                    p = subprocess.Popen(
+                        list(pin_cache[s.slot_id]) + soak_base_cmd,
+                        env=s_env,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    soak_procs.append(p)
+                time.sleep(0.5)
+
+            start_concurrency = len(wave) + len(soak_procs)
             for t in wave:
                 slot = slot_by_id[int(t["slot_id"])]
                 tid = str(t.get("task_id", f"w{w_idx}_s{slot.slot_id}"))
@@ -743,7 +845,14 @@ def run_packed_waves(
                 ferr = open(err_log, "w", encoding="utf-8")
                 t0_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
                 t0 = time.perf_counter()
-                proc = subprocess.Popen(full_cmd, env=s_env, stdout=fout, stderr=ferr, cwd=t.get("cwd"))
+                proc = subprocess.Popen(
+                    full_cmd,
+                    env=s_env,
+                    stdout=fout,
+                    stderr=ferr,
+                    cwd=t.get("cwd"),
+                    start_new_session=True,
+                )
                 active[slot.slot_id] = (t, slot, proc, t0, t0_utc, out_log, err_log, fout, ferr)
 
             # Poll until every timed task in this wave finishes; optionally keep finished slots soaked.
@@ -795,12 +904,20 @@ def run_packed_waves(
                             env=s_env,
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL,
+                            start_new_session=True,
                         )
                         soak_procs.append(p)
                 if active:
                     time.sleep(0.2)
         finally:
-            _terminate_procs(soak_procs)
+            active_procs = [tup[2] for tup in active.values()]
+            for tup in active.values():
+                for fh in (tup[7], tup[8]):
+                    try:
+                        fh.close()
+                    except Exception:
+                        pass
+            _terminate_procs([*soak_procs, *active_procs])
 
     return {
         "hostname": platform.node(),

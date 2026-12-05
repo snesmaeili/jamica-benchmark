@@ -37,7 +37,9 @@ import inspect
 import json
 import os
 import re
+import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -1293,6 +1295,109 @@ def test_task4_iter_timing_breakdown_and_nvml_cuda_visible_devices(monkeypatch):
     assert common._resolve_nvml_device_handle(_FakeNVML(), 0) == "dev-GPU-deadbeef-1234"
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     assert common._resolve_nvml_device_handle(_FakeNVML(), 0) == "dev-0"
+
+
+def test_terminate_procs_kills_gnu_time_wrapped_descendant_process_group(tmp_path):
+    """Post-8592105 regression: terminating a /usr/bin/time-wrapped child must kill its descendant too."""
+    pnr = _load_mod("_prb_pnr_killpg", CC_BENCH / "packed_node_runner.py")
+    pid_file = tmp_path / "grandchild.pid"
+    child_code = (
+        f"import os, pathlib, time\n"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+        f"time.sleep(60)\n"
+    )
+    time_bin = "/usr/bin/time"
+    assert Path(time_bin).exists(), "/usr/bin/time required for wrapper descendant test"
+    cmd = [time_bin, sys.executable, "-c", child_code]
+
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        # Wait up to 5s for the grandchild python process to write its own PID.
+        deadline = time.monotonic() + 5.0
+        while not pid_file.exists() or not pid_file.read_text().strip():
+            assert time.monotonic() < deadline, "grandchild never wrote PID file"
+            time.sleep(0.05)
+        grandchild_pid = int(pid_file.read_text().strip())
+        assert grandchild_pid != proc.pid, "expected /usr/bin/time to fork a distinct grandchild PID"
+        # Confirm grandchild is alive before termination.
+        os.kill(grandchild_pid, 0)
+
+        # Terminate via _terminate_procs (process-group SIGTERM/SIGKILL + wait-until-ESRCH).
+        pnr._terminate_procs([proc], term_timeout_s=2.0, kill_timeout_s=5.0)
+        assert proc.poll() is not None, "direct /usr/bin/time parent was not reaped"
+
+        # Assert NO descendant process survives.
+        with pytest.raises(ProcessLookupError):
+            os.kill(grandchild_pid, 0)
+    finally:
+        pnr._terminate_procs([proc], term_timeout_s=1.0, kill_timeout_s=3.0)
+
+
+def test_interference_check_stray_runner_detection_and_multiload_plan(tmp_path):
+    """Verify stray-runner guard before 'alone' rounds and 4-impl x 3-load peer selection."""
+    pnr = _load_mod("_prb_pnr_ic", CC_BENCH / "packed_node_runner.py")
+    ic = _load_mod("_prb_ic_ml", CC_BENCH / "interference_check.py", extra_sys_paths=(CC_BENCH, REPO))
+
+    slots24 = pnr.build_cpu_pinning_map(threads_per_run=8)
+    assert len(ic.select_peer_slots("alone", slots24[0], slots24)) == 0
+    half_peers = ic.select_peer_slots("half_packed", slots24[0], slots24)
+    assert len(half_peers) == 11  # 1 target + 11 peers = 12/24 CCDs busy
+    assert all(s.slot_id != 0 for s in half_peers)
+    full_peers = ic.select_peer_slots("full_packed", slots24[0], slots24)
+    assert len(full_peers) == 23  # 1 target + 23 peers = 24/24 CCDs busy
+
+    # Launch a dummy sleeper whose argv includes a runner token, verify detector catches it,
+    # then verify cleanup via _terminate_procs leaves zero strays.
+    fake_runner = tmp_path / "run_amica_python.py"
+    fake_runner.write_text("import time; time.sleep(60)\n", encoding="utf-8")
+    p = subprocess.Popen(
+        [sys.executable, str(fake_runner)],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        time.sleep(0.2)
+        chk_dirty = ic.check_stray_runner_processes()
+        assert not chk_dirty["clean"], f"expected stray detector to flag PID {p.pid}: {chk_dirty}"
+        assert any(r["pid"] == p.pid for r in chk_dirty["stray_processes"])
+    finally:
+        pnr._terminate_procs([p], term_timeout_s=2.0, kill_timeout_s=5.0)
+
+    chk_clean = ic.check_stray_runner_processes()
+    assert not any(r["pid"] == p.pid for r in chk_clean["stray_processes"])
+
+    # Verify dry-run plan for 4-impl x 3-load x n=3 rerun
+    cp = subprocess.run(
+        [
+            sys.executable, str(CC_BENCH / "interference_check.py"),
+            "--mode", "cpu",
+            "--impls", "amica_python_jax_chunked,amica_python_numpy,pyamica_torch,fortran_amica17",
+            "--loads", "alone,half_packed,full_packed",
+            "--n-repeats", "3",
+            "--threads", "8",
+            "--out-dir", str(tmp_path / "out"),
+            "--dry-run",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    plan_doc = json.loads(cp.stdout)
+    assert len(plan_doc["impls"]) == 4
+    assert plan_doc["loads"] == ["alone", "half_packed", "full_packed"]
+    assert len(plan_doc["plan"]) == 12
+    assert plan_doc["plan"][0]["peer_counts"] == {"alone": 0, "half_packed": 11, "full_packed": 23}
+
+    # Verify submit_interference_check_cpu.sh fixes 'cores: 1' via --cpus-per-task=192
+    sh_txt = (CC_BENCH / "submit_interference_check_cpu.sh").read_text(encoding="utf-8")
+    assert "#SBATCH --cpus-per-task=192" in sh_txt and "#SBATCH --ntasks=1" in sh_txt
+
 
 
 

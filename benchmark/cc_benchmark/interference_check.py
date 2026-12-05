@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """Alone-vs-packed whole-node interference check (CPU on fir; GPU on TamIA).
 
-Measures the exact runtime impact of running a target AMICA implementation alone
-on an exclusive node versus running it in the EXACT SAME hardware slot (same CCD
-on fir CPU; same GPU + 12 CPUs on TamIA GPU) while every other slot on the node
-is simultaneously running matched AMICA workloads (24/24 CCDs on fir CPU at T=8,
-48/48 half-CCDs at T=4; 4/4 GPUs on TamIA).
+Measures the exact runtime impact of running target AMICA implementation(s) alone
+on an exclusive node versus running in the EXACT SAME hardware slot (same CCD on
+fir CPU; same GPU + 12 CPUs on TamIA GPU) under controlled concurrent node loads:
+  - ``alone``       : 0 background peers (1 CCD / 1 GPU busy)
+  - ``half_packed`` : n_slots // 2 - 1 background peers (e.g. 12/24 CCDs busy on fir)
+  - ``packed`` / ``full_packed`` : n_slots - 1 background peers (24/24 CCDs or 4/4 GPUs busy)
 
-Protocol:
-  - Interleaved paired replicates on one exclusive node:
-      alone_r0, packed_r0, alone_r1, packed_r1, ..., alone_r{n-1}, packed_r{n-1}
-  - Default n = 3 replicates.
-  - Target slot rotates across replicates using packed_node_runner's coprime
-    rotation stride so the alone-vs-packed delta is not tied to one CCD or GPU.
-  - Reports per-round alone_s, packed_s, delta_s, ratio, pct_diff, plus median,
-    mean, sample SD (ddof=1), and IQR across replicates in interference_summary.json.
+Process-group safety (post-8592105 fix):
+  - Every target and background peer is spawned with ``start_new_session=True`` so
+    wrappers such as ``/usr/bin/time -v`` and ``mpirun`` cannot leave orphaned
+    descendants alive after ``_terminate_procs`` sends process-group SIGTERM/SIGKILL
+    and polls ``os.killpg(pgid, 0)`` until ``ProcessLookupError`` (ESRCH).
+  - Before EVERY ``alone`` condition, ``check_stray_runner_processes()`` verifies
+    no other AMICA runner process is alive on the node, records the check result in
+    the output JSON, and aborts loudly if any stray runner is detected.
 """
 from __future__ import annotations
 
@@ -48,9 +49,109 @@ from packed_node_runner import (  # noqa: E402
     build_pin_prefix,
     build_slot_env,
     rotated_slot_index,
-    _soak_command,
     _terminate_procs,
 )
+
+RUNNER_PROCESS_TOKENS = (
+    "run_amica_python.py",
+    "run_pyamica.py",
+    "run_pamica.py",
+    "run_scott_huberty.py",
+    "run_neuromechanist.py",
+    "run_fortran.py",
+    "amica17",
+    "implementation_perf.py",
+    "chunk_sweep_cell.py",
+    "run_one_subject.py",
+)
+
+
+def _ancestor_pids(pid: int) -> set[int]:
+    """Return ``{pid}`` plus its parent chain (best-effort) so checks never flag self."""
+    out = {int(pid)}
+    cur = int(pid)
+    for _ in range(16):
+        stat_p = Path(f"/proc/{cur}/stat")
+        if stat_p.exists():
+            try:
+                raw = stat_p.read_text(encoding="utf-8", errors="ignore")
+                rparen = raw.rfind(")")
+                ppid = int(raw[rparen + 2 :].split()[1])
+                if ppid <= 1 or ppid in out:
+                    break
+                out.add(ppid)
+                cur = ppid
+                continue
+            except Exception:
+                break
+        break
+    return out
+
+
+def check_stray_runner_processes(
+    own_pid: int | None = None,
+    *,
+    tokens: Sequence[str] = RUNNER_PROCESS_TOKENS,
+) -> dict[str, Any]:
+    """Verify no stray AMICA runner processes belonging to this user are alive on the node."""
+    me = os.getpid() if own_pid is None else int(own_pid)
+    skip_pids = _ancestor_pids(me)
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    strays: list[dict[str, Any]] = []
+    method = "procfs"
+
+    proc_root = Path("/proc")
+    if proc_root.is_dir() and (proc_root / str(me) / "cmdline").exists():
+        for entry in proc_root.iterdir():
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            if pid in skip_pids:
+                continue
+            try:
+                if uid is not None and entry.stat().st_uid != uid:
+                    continue
+                raw_cmd = (entry / "cmdline").read_bytes()
+                if not raw_cmd:
+                    continue
+                cmdline = " ".join(
+                    part.decode("utf-8", errors="replace")
+                    for part in raw_cmd.split(b"\x00")
+                    if part
+                )
+            except OSError:
+                continue
+            if any(tok in cmdline for tok in tokens):
+                strays.append({"pid": pid, "cmdline": cmdline[:300]})
+    else:
+        method = "ps"
+        try:
+            ps_cmd = ["ps", "-eo", "pid=,uid=,args="]
+            cp = subprocess.run(ps_cmd, capture_output=True, text=True, check=False)
+            for line in (cp.stdout or "").splitlines():
+                parts = line.strip().split(None, 2)
+                if len(parts) < 3 or not parts[0].isdigit():
+                    continue
+                pid = int(parts[0])
+                p_uid = int(parts[1]) if parts[1].isdigit() else None
+                cmdline = parts[2]
+                if pid in skip_pids:
+                    continue
+                if uid is not None and p_uid is not None and p_uid != uid:
+                    continue
+                if any(tok in cmdline for tok in tokens):
+                    strays.append({"pid": pid, "cmdline": cmdline[:300]})
+        except Exception:
+            method = "unavailable"
+
+    strays.sort(key=lambda r: r["pid"])
+    return {
+        "clean": len(strays) == 0,
+        "stray_count": len(strays),
+        "stray_processes": strays,
+        "method": method,
+        "checked_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
 
 
 def summarize_interference_pairs(pairs: Sequence[dict[str, Any]]) -> dict[str, Any]:
@@ -88,6 +189,42 @@ def summarize_interference_pairs(pairs: Sequence[dict[str, Any]]) -> dict[str, A
     }
 
 
+def select_peer_slots(
+    condition: str,
+    target_slot: SlotSpec,
+    all_slots: Sequence[SlotSpec],
+) -> list[SlotSpec]:
+    """Select background peer slots for ``alone``, ``half_packed``, or ``packed``/``full_packed``."""
+    others = [s for s in all_slots if s.slot_id != target_slot.slot_id]
+    cond = condition.strip().lower()
+    if cond == "alone":
+        return []
+    if cond in ("packed", "full_packed", "full"):
+        return others
+    if cond in ("half_packed", "half"):
+        target_total_busy = max(1, len(all_slots) // 2)
+        n_peers = max(0, target_total_busy - 1)
+        if n_peers >= len(others):
+            return others
+        # Spread peers evenly across all slots (balancing sockets & NUMA domains).
+        indices = np.linspace(0, len(others) - 1, num=n_peers, dtype=int)
+        seen: set[int] = set()
+        picked: list[SlotSpec] = []
+        for idx in indices.tolist():
+            s = others[idx]
+            if s.slot_id not in seen:
+                seen.add(s.slot_id)
+                picked.append(s)
+        for s in others:
+            if len(picked) >= n_peers:
+                break
+            if s.slot_id not in seen:
+                seen.add(s.slot_id)
+                picked.append(s)
+        return picked
+    raise ValueError(f"Unsupported interference load condition {condition!r}")
+
+
 def _resolve_target_runner(impl: str, device: str, threads: int) -> tuple[Path, Path, dict[str, str]]:
     """Map an implementation key to (python_exe, runner_script, env_extra)."""
     env: dict[str, str] = {
@@ -104,6 +241,13 @@ def _resolve_target_runner(impl: str, device: str, threads: int) -> tuple[Path, 
         env["JAX_PLATFORMS"] = "cuda" if device == "gpu" else "cpu"
         env["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
         env["AMICA_CHUNK_SIZE"] = "none"
+        return ip.VENV_AMICA, RUNNERS_DIR / "run_amica_python.py", env
+    if impl in ("amica_python_numpy", "jamica_numpy"):
+        if device != "cpu":
+            raise ValueError("amica_python_numpy is CPU-only")
+        env["JAMICA_NO_JAX"] = "1"
+        env["JAX_PLATFORMS"] = "cpu"
+        env["AMICA_CHUNK_SIZE"] = os.environ.get("AMICA_MEM_CHUNK", "auto")
         return ip.VENV_AMICA, RUNNERS_DIR / "run_amica_python.py", env
     if impl in ("pamica_torch", "pamica"):
         env["TORCH_DEVICE"] = "cuda" if device == "gpu" else "cpu"
@@ -150,6 +294,7 @@ def _build_runner_cmd(
 
 def _run_one_condition(
     *,
+    impl_tag: str,
     condition: str,
     round_idx: int,
     target_slot: SlotSpec,
@@ -165,7 +310,19 @@ def _run_one_condition(
     seed: int,
 ) -> dict[str, Any]:
     device = "gpu" if target_slot.mode == "gpu" else "cpu"
-    target_json = out_dir / f"{condition}_r{round_idx}_slot{target_slot.slot_id:02d}_target.json"
+
+    # Guardrail: before every 'alone' round, verify zero stray runner processes exist on the node.
+    pre_check: dict[str, Any] | None = None
+    if condition == "alone":
+        pre_check = check_stray_runner_processes()
+        if not pre_check["clean"]:
+            raise RuntimeError(
+                f"Stray AMICA runner process(es) detected before alone round r={round_idx} "
+                f"({impl_tag}): {pre_check['stray_processes']}"
+            )
+
+    safe_impl = "".join(c if (c.isalnum() or c in "-_") else "_" for c in impl_tag)
+    target_json = out_dir / f"{safe_impl}_{condition}_r{round_idx}_slot{target_slot.slot_id:02d}_target.json"
     target_cfg = {"max_iter": max_iter, "n_mix": n_mix, "seed": seed, "do_newton": True}
     target_cmd = build_pin_prefix(target_slot) + _build_runner_cmd(
         python_exe, runner_script, input_path, target_json, target_cfg, device=device
@@ -173,45 +330,66 @@ def _run_one_condition(
     target_env = build_slot_env(target_slot, os.environ, tmp_root=tmp_root, extra_env=base_env_extra)
 
     bg_procs: list[subprocess.Popen] = []
-    bg_slots = [s for s in all_slots if s.slot_id != target_slot.slot_id] if condition == "packed" else []
+    bg_slots = select_peer_slots(condition, target_slot, all_slots)
     bg_iters = max(max_iter * 2, max_iter + 50)  # keep background peers busy past target completion
+    target_proc: subprocess.Popen | None = None
 
     try:
         if bg_slots:
             for s in bg_slots:
-                bg_json = tmp_root / f"bg_{condition}_r{round_idx}_slot{s.slot_id:02d}.json"
+                bg_json = tmp_root / f"bg_{safe_impl}_{condition}_r{round_idx}_slot{s.slot_id:02d}.json"
                 bg_cfg = {"max_iter": bg_iters, "n_mix": n_mix, "seed": seed + s.slot_id + 1, "do_newton": True}
                 bg_cmd = build_pin_prefix(s) + _build_runner_cmd(
                     python_exe, runner_script, input_path, bg_json, bg_cfg, device=device
                 )
                 bg_env = build_slot_env(s, os.environ, tmp_root=tmp_root, extra_env=base_env_extra)
-                p = subprocess.Popen(bg_cmd, env=bg_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                p = subprocess.Popen(
+                    bg_cmd,
+                    env=bg_env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
                 bg_procs.append(p)
             # Brief ramp so peer processes enter steady-state execution before target starts.
             time.sleep(2.0 if device == "cpu" else 3.0)
 
         t0_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         t0 = time.perf_counter()
-        cp = subprocess.run(target_cmd, env=target_env, capture_output=True, text=True)
+        target_proc = subprocess.Popen(
+            target_cmd,
+            env=target_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        stdout_s, stderr_s = target_proc.communicate()
         wall_s = time.perf_counter() - t0
         t1_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         still_running = sum(1 for p in bg_procs if p.poll() is None)
     finally:
-        _terminate_procs(bg_procs)
+        to_kill = list(bg_procs)
+        if target_proc is not None and target_proc.poll() is None:
+            to_kill.append(target_proc)
+        _terminate_procs(to_kill)
 
-    if cp.returncode != 0 or not target_json.exists():
+    post_check = check_stray_runner_processes() if bg_slots else None
+
+    if target_proc.returncode != 0 or not target_json.exists():
         raise RuntimeError(
-            f"Interference target failed ({condition} r={round_idx} slot={target_slot.slot_id}, "
-            f"rc={cp.returncode}): {cp.stderr[-1000:]}"
+            f"Interference target failed ({impl_tag} {condition} r={round_idx} slot={target_slot.slot_id}, "
+            f"rc={target_proc.returncode}): {(stderr_s or '')[-1000:]}"
         )
 
     doc = json.loads(target_json.read_text(encoding="utf-8"))
-    gnu_rss = ip.parse_gnu_time_maxrss_gb(cp.stderr)
+    gnu_rss = ip.parse_gnu_time_maxrss_gb(stderr_s or "")
     if gnu_rss is not None and doc.get("gnu_time_max_rss_gb") is None:
         doc["gnu_time_max_rss_gb"] = gnu_rss
         target_json.write_text(json.dumps(doc, indent=2), encoding="utf-8")
 
     return {
+        "impl": impl_tag,
         "condition": condition,
         "round_idx": round_idx,
         "slot_id": target_slot.slot_id,
@@ -219,9 +397,14 @@ def _run_one_condition(
         "ccd": target_slot.ccd,
         "numa_node": target_slot.numa_node,
         "gpu_id": target_slot.gpu_id,
+        "total_slots_busy": 1 + len(bg_slots),
         "bg_peers_launched": len(bg_slots),
         "bg_peers_active_at_end": still_running,
+        "pre_run_process_check": pre_check,
+        "post_cleanup_process_check": post_check,
         "fit_time_s": float(doc["fit_time_s"]),
+        "steady_iter_s": doc.get("steady_iter_s"),
+        "pre_first_iter_s": doc.get("pre_first_iter_s"),
         "wall_s": round(wall_s, 4),
         "n_iter": doc.get("n_iter"),
         "threads_requested": doc.get("threads_requested"),
@@ -237,10 +420,25 @@ def _run_one_condition(
     }
 
 
+def _parse_loads(spec: str) -> list[str]:
+    loads = [tok.strip().lower() for tok in spec.split(",") if tok.strip()]
+    if "alone" not in loads:
+        raise ValueError(f"--loads must include 'alone', got {loads!r}")
+    for ld in loads:
+        if ld not in ("alone", "half_packed", "half", "packed", "full_packed", "full"):
+            raise ValueError(f"Unsupported load {ld!r}; expected alone, half_packed, packed/full_packed")
+    return loads
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Alone-vs-packed whole-node interference check (n=3)")
     ap.add_argument("--mode", choices=("cpu", "gpu"), required=True)
-    ap.add_argument("--impl", default="amica_python_jax_chunked")
+    ap.add_argument("--impl", default="amica_python_jax_chunked",
+                    help="Single implementation key (overridden if --impls is given)")
+    ap.add_argument("--impls", default=None,
+                    help="Optional comma-separated list of implementations to test sequentially")
+    ap.add_argument("--loads", default="alone,packed",
+                    help="Comma-separated node loads (e.g. 'alone,packed' or 'alone,half_packed,full_packed')")
     ap.add_argument("--dataset", default="ds004505")
     ap.add_argument("--subject", type=int, default=1)
     ap.add_argument("--input-level", default="bids")
@@ -257,6 +455,13 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
+    impl_list = (
+        [x.strip() for x in args.impls.split(",") if x.strip()]
+        if args.impls
+        else [args.impl]
+    )
+    loads = _parse_loads(args.loads)
+
     if args.mode == "cpu":
         slots = build_cpu_pinning_map(
             threads_per_run=args.threads,
@@ -270,18 +475,28 @@ def main() -> int:
 
     plan = [
         {
+            "impl": imp,
             "round_idx": r,
             "target_slot": slots[rotated_slot_index(0, r, len(slots))].slot_id,
             "cpu_range": slots[rotated_slot_index(0, r, len(slots))].cpu_range,
             "gpu_id": slots[rotated_slot_index(0, r, len(slots))].gpu_id,
-            "order": [f"alone_r{r}", f"packed_r{r}"],
-            "packed_peer_count": len(slots) - 1,
+            "order": [f"{ld}_r{r}" for ld in loads],
+            "peer_counts": {
+                ld: len(select_peer_slots(ld, slots[rotated_slot_index(0, r, len(slots))], slots))
+                for ld in loads
+            },
         }
+        for imp in impl_list
         for r in range(args.n_repeats)
     ]
 
     if args.dry_run:
-        print(json.dumps({"mode": args.mode, "impl": args.impl, "n_slots": len(slots), "plan": plan}, indent=2))
+        print(
+            json.dumps(
+                {"mode": args.mode, "impls": impl_list, "loads": loads, "n_slots": len(slots), "plan": plan},
+                indent=2,
+            )
+        )
         return 0
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -303,46 +518,35 @@ def main() -> int:
         )
     np.savez(input_path, X=np.asarray(X, dtype=np.float64))
 
-    python_exe, runner_script, base_env_extra = _resolve_target_runner(args.impl, args.mode, args.threads)
+    by_impl: dict[str, Any] = {}
+    for imp in impl_list:
+        python_exe, runner_script, base_env_extra = _resolve_target_runner(imp, args.mode, args.threads)
+        rounds_out: list[dict[str, Any]] = []
+        pairs_by_load: dict[str, list[dict[str, Any]]] = {ld: [] for ld in loads if ld != "alone"}
 
-    pairs: list[dict[str, Any]] = []
-    for r in range(args.n_repeats):
-        slot = slots[rotated_slot_index(0, r, len(slots))]
-        alone_rec = _run_one_condition(
-            condition="alone",
-            round_idx=r,
-            target_slot=slot,
-            all_slots=slots,
-            python_exe=python_exe,
-            runner_script=runner_script,
-            base_env_extra=base_env_extra,
-            input_path=input_path,
-            out_dir=args.out_dir,
-            tmp_root=tmp_root,
-            max_iter=args.max_iter,
-            n_mix=args.n_mix,
-            seed=r,
-        )
-        packed_rec = _run_one_condition(
-            condition="packed",
-            round_idx=r,
-            target_slot=slot,
-            all_slots=slots,
-            python_exe=python_exe,
-            runner_script=runner_script,
-            base_env_extra=base_env_extra,
-            input_path=input_path,
-            out_dir=args.out_dir,
-            tmp_root=tmp_root,
-            max_iter=args.max_iter,
-            n_mix=args.n_mix,
-            seed=r,
-        )
-        delta_s = packed_rec["fit_time_s"] - alone_rec["fit_time_s"]
-        ratio = packed_rec["fit_time_s"] / alone_rec["fit_time_s"]
-        pct_diff = 100.0 * (ratio - 1.0)
-        pairs.append(
-            {
+        for r in range(args.n_repeats):
+            slot = slots[rotated_slot_index(0, r, len(slots))]
+            cond_recs: dict[str, dict[str, Any]] = {}
+            for ld in loads:
+                cond_recs[ld] = _run_one_condition(
+                    impl_tag=imp,
+                    condition=ld,
+                    round_idx=r,
+                    target_slot=slot,
+                    all_slots=slots,
+                    python_exe=python_exe,
+                    runner_script=runner_script,
+                    base_env_extra=base_env_extra,
+                    input_path=input_path,
+                    out_dir=args.out_dir,
+                    tmp_root=tmp_root,
+                    max_iter=args.max_iter,
+                    n_mix=args.n_mix,
+                    seed=r,
+                )
+            alone_rec = cond_recs["alone"]
+            round_entry: dict[str, Any] = {
+                "impl": imp,
                 "round_idx": r,
                 "slot_id": slot.slot_id,
                 "cpu_range": slot.cpu_range,
@@ -350,25 +554,86 @@ def main() -> int:
                 "numa_node": slot.numa_node,
                 "gpu_id": slot.gpu_id,
                 "alone_fit_s": alone_rec["fit_time_s"],
-                "packed_fit_s": packed_rec["fit_time_s"],
-                "delta_s": round(delta_s, 4),
-                "ratio": round(ratio, 5),
-                "pct_diff": round(pct_diff, 3),
                 "alone": alone_rec,
-                "packed": packed_rec,
+                "loads": {},
             }
-        )
-        print(
-            f"[interference r={r} slot={slot.slot_id} cores={slot.cpu_range} gpu={slot.gpu_id}] "
-            f"alone={alone_rec['fit_time_s']:.3f}s packed={packed_rec['fit_time_s']:.3f}s "
-            f"delta={delta_s:+.3f}s ({pct_diff:+.2f}%)"
-        )
+            for ld, rec in cond_recs.items():
+                if ld == "alone":
+                    continue
+                delta_s = rec["fit_time_s"] - alone_rec["fit_time_s"]
+                ratio = rec["fit_time_s"] / alone_rec["fit_time_s"]
+                pct_diff = 100.0 * (ratio - 1.0)
+                pair_obj = {
+                    "round_idx": r,
+                    "slot_id": slot.slot_id,
+                    "cpu_range": slot.cpu_range,
+                    "ccd": slot.ccd,
+                    "numa_node": slot.numa_node,
+                    "gpu_id": slot.gpu_id,
+                    "alone_fit_s": alone_rec["fit_time_s"],
+                    "packed_fit_s": rec["fit_time_s"],
+                    "delta_s": round(delta_s, 4),
+                    "ratio": round(ratio, 5),
+                    "pct_diff": round(pct_diff, 3),
+                    "alone": alone_rec,
+                    "packed": rec,
+                }
+                pairs_by_load[ld].append(pair_obj)
+                round_entry["loads"][ld] = {
+                    "fit_time_s": rec["fit_time_s"],
+                    "delta_s": round(delta_s, 4),
+                    "ratio": round(ratio, 5),
+                    "pct_diff": round(pct_diff, 3),
+                    "record": rec,
+                }
+                print(
+                    f"[interference impl={imp} r={r} slot={slot.slot_id} cores={slot.cpu_range} "
+                    f"load={ld}({rec['total_slots_busy']}/{len(slots)})] "
+                    f"alone={alone_rec['fit_time_s']:.3f}s {ld}={rec['fit_time_s']:.3f}s "
+                    f"ratio={ratio:.4f}x ({pct_diff:+.2f}%)"
+                )
+            rounds_out.append(round_entry)
+
+        summary_by_load = {
+            ld: summarize_interference_pairs(plist)
+            for ld, plist in pairs_by_load.items()
+            if plist
+        }
+        by_impl[imp] = {
+            "impl": imp,
+            "rounds": rounds_out,
+            "summary_by_load": summary_by_load,
+        }
+
+    # Preserve legacy top-level keys ('impl', 'pairs', 'summary') when single-impl & 2-load.
+    primary_impl = impl_list[0]
+    primary_load = [ld for ld in loads if ld != "alone"][-1]
+    legacy_pairs = [
+        {
+            "round_idx": re_["round_idx"],
+            "slot_id": re_["slot_id"],
+            "cpu_range": re_["cpu_range"],
+            "ccd": re_["ccd"],
+            "numa_node": re_["numa_node"],
+            "gpu_id": re_["gpu_id"],
+            "alone_fit_s": re_["alone_fit_s"],
+            "packed_fit_s": re_["loads"][primary_load]["fit_time_s"],
+            "delta_s": re_["loads"][primary_load]["delta_s"],
+            "ratio": re_["loads"][primary_load]["ratio"],
+            "pct_diff": re_["loads"][primary_load]["pct_diff"],
+            "alone": re_["alone"],
+            "packed": re_["loads"][primary_load]["record"],
+        }
+        for re_ in by_impl[primary_impl]["rounds"]
+    ]
 
     summary = {
         "hostname": platform.node(),
         "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
         "mode": args.mode,
-        "impl": args.impl,
+        "impl": primary_impl,
+        "impls": impl_list,
+        "loads": loads,
         "n_slots": len(slots),
         "threads_per_slot": args.threads if args.mode == "cpu" else (slots[0].threads if slots else 12),
         "dataset": args.dataset,
@@ -377,18 +642,19 @@ def main() -> int:
         "n_samples": int(X.shape[1]),
         "max_iter": args.max_iter,
         "meta": meta,
-        "pairs": pairs,
-        "summary": summarize_interference_pairs(pairs),
+        "by_impl": by_impl,
+        "pairs": legacy_pairs,
+        "summary": summarize_interference_pairs(legacy_pairs),
     }
     out_path = args.out_dir / "interference_summary.json"
     out_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    s = summary["summary"]
-    print(
-        f"=== INTERFERENCE SUMMARY ({args.mode}, {args.impl}, n={s['n_pairs']}): "
-        f"alone_med={s['alone_fit_s']['median']:.3f}s, packed_med={s['packed_fit_s']['median']:.3f}s, "
-        f"pct_diff_med={s['pct_diff']['median']:+.2f}% (mean={s['pct_diff']['mean']:+.2f}%, "
-        f"sd={s['pct_diff']['sd']:.2f}%) -> {out_path} ==="
-    )
+    for imp, block in by_impl.items():
+        for ld, s in block["summary_by_load"].items():
+            print(
+                f"=== INTERFERENCE SUMMARY ({args.mode}, {imp}, load={ld}, n={s['n_pairs']}): "
+                f"alone_med={s['alone_fit_s']['median']:.3f}s, {ld}_med={s['packed_fit_s']['median']:.3f}s, "
+                f"ratio_med={s['ratio']['median']:.4f}x ({s['pct_diff']['median']:+.2f}%) -> {out_path} ==="
+            )
     return 0
 
 
