@@ -60,6 +60,7 @@ def _load_mod(name: str, path: Path, extra_sys_paths: tuple[Path, ...] = ()):
     spec = importlib.util.spec_from_file_location(name, path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
 
@@ -200,17 +201,15 @@ def test_r1_21_fortran_macos_getrusage_divisor(monkeypatch, tmp_path):
 
 def test_r1_03_cross_recording_cpu_does_not_skip_amica_python_jax():
     text = (CC_BENCH / "submit_cross_recording_cpu.sh").read_text(encoding="utf-8")
-    # Find the --skip line(s)
-    skip_lines = [ln for ln in text.splitlines() if "--skip" in ln and not ln.strip().startswith("#")]
-    assert skip_lines, "expected --skip in submit_cross_recording_cpu.sh"
-    for ln in skip_lines:
-        assert "amica_python_jax" not in ln, f"R1-03: submit_cross_recording_cpu.sh must not skip amica_python_jax: {ln}"
+    assert '"amica_python_jax"' in text, "R1-03: submit_cross_recording_cpu.sh must include amica_python_jax in impls"
+    assert '"amica_python_jax_chunked"' in text
+    assert "--skip amica_python_jax" not in text
 
 
 def test_r1_08_iter_curve_gpu_has_no_dead_subprocess_warmup():
     text = (CC_BENCH / "submit_iter_curve_gpu.sh").read_text(encoding="utf-8")
     assert "warmup_iter" not in text, "R1-08: dead subprocess warm-up must be removed"
-    assert "--max-iter 10" not in text, "R1-08: dead --max-iter 10 warm-up must be removed"
+    assert not re.search(r"--max-iter\s+10\b", text), "R1-08: dead --max-iter 10 warm-up must be removed"
 
 
 def test_r1_10_fixed_iter_submit_scripts_disable_earlystop_and_bind_cores():
@@ -218,11 +217,13 @@ def test_r1_10_fixed_iter_submit_scripts_disable_earlystop_and_bind_cores():
         CC_BENCH / "submit_iter_curve_cpu.sh",
         CC_BENCH / "submit_cross_recording_cpu.sh",
         CC_BENCH / "submit_mem_recheck.sh",
+        CC_BENCH / "submit_interference_check_cpu.sh",
         SWEEP / "submit_chunk_sweep_cpu.sh",
     ]
     gpu_scripts = [
         CC_BENCH / "submit_iter_curve_gpu.sh",
         CC_BENCH / "submit_cross_recording_gpu.sh",
+        CC_BENCH / "submit_interference_check_gpu.sh",
         SWEEP / "submit_chunk_sweep_gpu.sh",
     ]
     for path in cpu_scripts + gpu_scripts:
@@ -230,21 +231,33 @@ def test_r1_10_fixed_iter_submit_scripts_disable_earlystop_and_bind_cores():
         assert "AMICA_DISABLE_EARLYSTOP" in text, f"{path.name} must export AMICA_DISABLE_EARLYSTOP"
     for path in cpu_scripts:
         text = path.read_text(encoding="utf-8")
-        assert "--cpu-bind=cores" in text, f"{path.name} must enforce --cpu-bind=cores"
+        assert "--exclusive" in text and "--nodes=1" in text, f"{path.name} must run as whole-node packed batch on fir"
         assert "--exclude=fc30620" in text, f"{path.name} must exclude fc30620"
+        assert ("packed_node_runner.py" in text or "interference_check.py" in text), f"{path.name} must use CCD-pinned packed runner"
+    for path in gpu_scripts:
+        text = path.read_text(encoding="utf-8")
+        assert "#SBATCH --account=aip-kjerbi" in text, f"{path.name} must target TamIA aip-kjerbi"
+        assert "#SBATCH --partition=gpubase_bynode_b1" in text, f"{path.name} must target TamIA gpubase_bynode_b1"
+        assert "#SBATCH --gpus-per-node=h100:4" in text, f"{path.name} must request whole-node 4x H100"
+        assert "#SBATCH --cpus-per-task=48" in text, f"{path.name} must request 48 CPUs (12 per GPU)"
+        assert "XLA_PYTHON_CLIENT_PREALLOCATE=false" in text, f"{path.name} must disable JAX preallocation"
+        assert "tamia_env.sh" in text, f"{path.name} must source tamia_env.sh (SLURM_TMPDIR caches)"
 
 
-def test_r1_04_r1_17_chunk_sweep_no_exclusive_same_fir_all_impls_and_4_cpus_gpu():
+def test_r1_04_r1_17_chunk_sweep_packed_fir_cpu_and_tamia_gpu_all_impls():
     cpu_sh = (SWEEP / "submit_chunk_sweep_cpu.sh").read_text(encoding="utf-8")
     gpu_sh = (SWEEP / "submit_chunk_sweep_gpu.sh").read_text(encoding="utf-8")
-    assert not re.search(r"^#SBATCH\s+.*--exclusive", cpu_sh, re.M), "R1-04/R1-17: CPU chunk sweep must drop --exclusive"
-    assert not re.search(r"^#SBATCH\s+.*--mem=0\b", cpu_sh, re.M), "R1-17: CPU chunk sweep must drop whole-node --mem=0"
-    assert "--array=1,2,3,5,10,13,18,22" in cpu_sh, "D3: CPU chunk sweep must use deterministic 8-subj cohort"
-    assert "--array=1,2,3,5,10,13,18,22" in gpu_sh, "D3: GPU chunk sweep must use deterministic 8-subj cohort"
-    assert "--cpus-per-task=4" in gpu_sh, "R1-17: GPU chunk sweep must request 4 CPUs on fir, not 24"
-    assert "--cpus-per-task=24" not in gpu_sh
-    assert "--impls" in cpu_sh and "fortran" in cpu_sh and "pamica" in cpu_sh
-    assert "--impls" in gpu_sh and "pamica" in gpu_sh and "pyamica" in gpu_sh
+    assert "#SBATCH --nodes=1" in cpu_sh and "#SBATCH --exclusive" in cpu_sh
+    assert "#SBATCH --array=0-1" in cpu_sh, "CPU sweep packs 8 stratified subjects onto 2 whole fir nodes"
+    for s in ("1 22 13 2", "5 3 10 18"):
+        assert s in cpu_sh, f"CPU sweep missing balanced 8-subject shard {s!r}"
+    assert "#SBATCH --account=aip-kjerbi" in gpu_sh and "#SBATCH --partition=gpubase_bynode_b1" in gpu_sh
+    assert "#SBATCH --gpus-per-node=h100:4" in gpu_sh and "#SBATCH --cpus-per-task=48" in gpu_sh
+    assert "#SBATCH --array=0-3" in gpu_sh, "GPU sweep packs 8 stratified subjects onto 4 whole TamIA nodes (2 subj/node)"
+    for s in ("1 2", "5 18", "3 10", "22 13"):
+        assert s in gpu_sh, f"GPU sweep missing balanced 8-subject shard {s!r}"
+    assert "fortran" in cpu_sh and "pamica" in cpu_sh and "packed_node_runner.py" in cpu_sh
+    assert "pamica" in gpu_sh and "pyamica" in gpu_sh and "packed_node_runner.py" in gpu_sh
 
 
 def test_r1_04_aggregate_chunk_sweep_rejects_mixed_hardware():
@@ -300,7 +313,7 @@ def test_r1_22_submit_mem_recheck_and_mem_compare_gpu_fixes():
     mem_cmp = (CC_BENCH / "submit_mem_compare.sh").read_text(encoding="utf-8")
     mem_gpu = (CC_BENCH / "submit_mem_gpu.sh").read_text(encoding="utf-8")
     assert 'COMPETITORS_VENV:-$REPO_ROOT/.venv_competitors/bin/python' in mem_cmp
-    assert 'COMPETITORS_VENV:-$REPO_ROOT/.venv_competitors/bin/python' in mem_gpu
+    assert 'COMPETITORS_VENV:-' in mem_gpu
     assert '"$REPO_ROOT/.venv_competitors/bin/python" -c' not in mem_gpu
 
 
@@ -985,4 +998,102 @@ def test_r1_19_r1_21_decision3_run_scott_huberty_schema_and_shared_init(monkeypa
     doc2 = json.loads(out2.read_text(encoding="utf-8"))
     assert doc2["block_size"] == 200
     assert doc2["effective_config"]["block_size"] == 200
+
+
+# ---------------------------------------------------------------------------
+# Whole-node packed CPU (fir 24-CCD / 48-half-CCD), TamIA GPU (4x H100),
+# alone-vs-packed interference check, and pyamica OMP_THREAD_LIMIT forcing
+# ---------------------------------------------------------------------------
+
+
+def test_packed_node_cpu_and_gpu_pinning_maps_and_rotation(tmp_path):
+    pnr = _load_mod("_prb_pnr", CC_BENCH / "packed_node_runner.py")
+
+    # fir EPYC 9655 T=8: 24 full CCDs of 8 cores (8k..8k+7)
+    cpu8 = pnr.build_cpu_pinning_map(threads_per_run=8)
+    assert len(cpu8) == 24
+    assert cpu8[0].cpu_range == "0-7" and cpu8[0].ccd == 0 and cpu8[0].numa_node == 0 and cpu8[0].socket == 0
+    assert cpu8[3].cpu_range == "24-31" and cpu8[3].ccd == 3 and cpu8[3].numa_node == 1 and cpu8[3].socket == 0
+    assert cpu8[23].cpu_range == "184-191" and cpu8[23].ccd == 23 and cpu8[23].numa_node == 7 and cpu8[23].socket == 1
+
+    # fir EPYC 9655 T=4: 48 half-CCD slots of 4 cores (4k..4k+3)
+    cpu4 = pnr.build_cpu_pinning_map(threads_per_run=4)
+    assert len(cpu4) == 48
+    assert cpu4[0].cpu_range == "0-3" and cpu4[0].ccd == 0 and cpu4[0].ccd_half == 0
+    assert cpu4[1].cpu_range == "4-7" and cpu4[1].ccd == 0 and cpu4[1].ccd_half == 1
+    assert cpu4[47].cpu_range == "188-191" and cpu4[47].ccd == 23 and cpu4[47].ccd_half == 1
+
+    # TamIA 4x H100: 4 slots, 1 GPU + 12 CPUs each
+    gpu4 = pnr.build_gpu_pinning_map(n_gpus=4, total_cores=48)
+    assert len(gpu4) == 4
+    assert [(s.gpu_id, s.cpu_range, s.socket) for s in gpu4] == [
+        (0, "0-11", 0),
+        (1, "12-23", 0),
+        (2, "24-35", 1),
+        (3, "36-47", 1),
+    ]
+
+    # Rotation across 3 rounds visits distinct CCDs & distinct GPUs
+    cpu_slots_r = [pnr.rotated_slot_index(2, r, 24) for r in range(3)]
+    assert len(set(cpu_slots_r)) == 3
+    gpu_slots_r = [pnr.rotated_slot_index(1, r, 4) for r in range(3)]
+    assert gpu_slots_r == [1, 2, 3]
+
+    # Slot environment enforces SLURM_TMPDIR caches + XLA_PYTHON_CLIENT_PREALLOCATE=false on GPU
+    g_env = pnr.build_slot_env(gpu4[2], {}, tmp_root=tmp_path)
+    assert g_env["CUDA_VISIBLE_DEVICES"] == "2"
+    assert g_env["XLA_PYTHON_CLIENT_PREALLOCATE"] == "false"
+    assert str(tmp_path) in g_env["XDG_CACHE_HOME"]
+    assert str(tmp_path) in g_env["JAX_COMPILATION_CACHE_DIR"]
+    assert str(tmp_path) in g_env["TRITON_CACHE_DIR"]
+
+    c_env = pnr.build_slot_env(cpu8[5], {}, tmp_root=tmp_path)
+    assert c_env["AMICA_THREADS"] == "8"
+    assert c_env["OMP_THREAD_LIMIT"] == "8"
+    assert c_env["PJRT_NPROC"] == "8"
+
+    # Dry-run wave scheduling packs cleanly with zero slot collisions
+    tasks = [
+        {"task_id": f"i{i}_r{r}", "impl": f"impl{i}", "impl_idx": i, "round_idx": r, "cmd": ["true"]}
+        for r in range(3) for i in range(4)
+    ]
+    summary = pnr.run_packed_waves(tasks, gpu4, tmp_root=tmp_path, log_dir=tmp_path / "logs", fill_idle_slots=True, dry_run=True)
+    assert summary["n_waves"] == 3 and summary["n_tasks"] == 12 and not summary["any_failed"]
+    # Verify impl0 rotated across GPUs 0, 1, 2 across rounds 0, 1, 2
+    impl0_gpus = [t["gpu_id"] for t in summary["tasks"] if t["impl"] == "impl0"]
+    assert impl0_gpus == [0, 1, 2]
+
+
+def test_interference_check_summary_stats_and_dry_run_plan():
+    ic = _load_mod("_prb_ic", CC_BENCH / "interference_check.py", extra_sys_paths=(CC_BENCH, REPO))
+    pairs = [
+        {"alone_fit_s": 10.0, "packed_fit_s": 10.5},
+        {"alone_fit_s": 10.2, "packed_fit_s": 10.8},
+        {"alone_fit_s": 9.8,  "packed_fit_s": 10.2},
+    ]
+    res = ic.summarize_interference_pairs(pairs)
+    assert res["n_pairs"] == 3
+    assert res["alone_fit_s"]["median"] == pytest.approx(10.0)
+    assert res["packed_fit_s"]["median"] == pytest.approx(10.5)
+    assert res["delta_s"]["median"] == pytest.approx(0.5)
+    assert res["pct_diff"]["median"] == pytest.approx(5.0)
+    assert res["pct_diff"]["sd"] == pytest.approx(
+        float(np.std([5.0, 100.0 * (10.8 / 10.2 - 1.0), 100.0 * (10.2 / 9.8 - 1.0)], ddof=1))
+    )
+
+
+def test_pyamica_omp_thread_limit_set_before_import():
+    thr = _load_mod("_prb_thr_omp", RUNNERS / "_threads.py")
+    assert "OMP_THREAD_LIMIT" in thr.BLAS_OMP_ENV_VARS
+    env: dict[str, str] = {"AMICA_THREADS": "4"}
+    n = thr.configure_cpu_threads(for_jax=False, env=env)
+    assert n == 4
+    assert env["OMP_THREAD_LIMIT"] == "4"
+    assert env["OMP_NUM_THREADS"] == "4"
+    assert env["FLEXIBLAS_NUM_THREADS"] == "4"
+
+    py_txt = (RUNNERS / "run_pyamica.py").read_text(encoding="utf-8")
+    assert py_txt.index("configure_cpu_threads") < py_txt.index("import torch")
+    assert "omp_thread_limit" in py_txt and "omp_cap_enforced" in py_txt
+
 

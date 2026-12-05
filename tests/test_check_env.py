@@ -68,10 +68,10 @@ def test_specs_version_pins_and_git_pins(capsys):
     assert ce.cmd_specs(ce.load_venv(PINS, "pamica")) == 0
     assert capsys.readouterr().out.strip() == \
         "git+https://github.com/sccn/pAMICA.git@d2edec8af67bc3a2285e43efe7ca33f04b096ada"
-    # fir jamica is a git commit pin (install = "git") -> `git+url@commit` (fa1fe4b)
+    # fir jamica is a git commit pin (install = "git") -> `git+url@commit` (ac8bbc3)
     assert ce.cmd_specs(ce.load_venv(PINS, "fir")) == 0
     assert capsys.readouterr().out.strip() == \
-        "git+https://github.com/snesmaeili/jamica.git@fa1fe4b46f2b223207204e2db7855163606c76b2"
+        "git+https://github.com/snesmaeili/jamica.git@ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c"
     # neuromechanist is a git commit pin -> `git+url@commit`
     assert ce.cmd_specs(ce.load_venv(PINS, "neuromechanist")) == 0
     assert capsys.readouterr().out.strip() == \
@@ -221,7 +221,7 @@ def test_strict_requires_a_committed_published_lock(monkeypatch, tmp_path, capsy
     venv = ce.load_venv(PINS, "fir")
     dists = [_FakeDist(
         "jamica", "0.3.0", "git+https://github.com/snesmaeili/jamica.git",
-        "fa1fe4b46f2b223207204e2db7855163606c76b2",
+        "ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c",
     )]
     _patch_installed(monkeypatch, ce, dists)
     assert ce.cmd_verify(venv, strict=True) == 1
@@ -232,7 +232,7 @@ def test_pin_prints_single_field(capsys):
     ce = load_check_env()
     fir = ce.load_venv(PINS, "fir")
     assert ce.cmd_pin(fir, "jamica", "commit") == 0
-    assert capsys.readouterr().out.strip() == "fa1fe4b46f2b223207204e2db7855163606c76b2"
+    assert capsys.readouterr().out.strip() == "ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c"
     comp = ce.load_venv(PINS, "competitors")
     assert ce.cmd_pin(comp, "pyamica", "version") == 0
     assert capsys.readouterr().out.strip() == "0.3.0"

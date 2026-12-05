@@ -133,7 +133,14 @@ def test_slurm_accounts_match_cpu_gpu_policy():
                     flags=re.MULTILINE,
                 )
             )
-            want = "def-kjerbi_gpu" if is_gpu else "rrg-kjerbi_cpu"
+            is_tamia_gpu = bool(
+                re.search(r"^#SBATCH\s+--partition=gpubase_bynode_b1\b", block, flags=re.MULTILINE)
+                and re.search(r"^#SBATCH\s+--gpus-per-node=h100:4\b", block, flags=re.MULTILINE)
+            )
+            if is_tamia_gpu:
+                want = "aip-kjerbi"
+            else:
+                want = "def-kjerbi_gpu" if is_gpu else "rrg-kjerbi_cpu"
             for match in re.finditer(r"^#SBATCH\s+--account=(\S+)", block, flags=re.MULTILINE):
                 if match.group(1) != want:
                     bad.append(
@@ -353,10 +360,10 @@ def test_comparator_pins_daarem_and_common_provenance():
     assert by_pkg["amica-python"]["commit"].startswith("e15e158")
     assert by_pkg["amica-python"]["version"] == "0.1.2"
     assert by_pkg["pyamica"]["commit"].startswith("a8a4d7e")
-    assert by_pkg["jamica"]["commit"].startswith("fa1fe4b")
+    assert by_pkg["jamica"]["commit"].startswith("ac8bbc3")
     assert by_pkg["jamica"]["install"] == "git"
-    assert by_pkg["jamica"]["provisional"] is True
-    assert "bump to main after jamica Tasks 1-3 merge, before any campaign run" in by_pkg["jamica"]["provisional_note"]
+    assert by_pkg["jamica"]["provisional"] is False
+    assert "ac8bbc3" in by_pkg["jamica"]["frozen_note"]
 
     impl_perf = (REPO / "benchmark" / "comparator" / "implementation_perf.py").read_text(encoding="utf-8")
     assert "scott_huberty_torch_daarem" in impl_perf
@@ -385,16 +392,18 @@ def test_gpu_scripts_use_explicit_h100_or_mig_gres_comment_and_xla_flags():
         if not re.search(r"^#SBATCH\s+.*(--gres=gpu|--gpus|--partition=[^\s]*gpu)", text, re.M):
             continue
         rel = path.relative_to(REPO).as_posix()
-        want_gres = (
-            "#SBATCH --gres=gpu:nvidia_h100_80gb_hbm3_3g.40gb:1"
-            if rel in smoke_scripts
-            else "#SBATCH --gres=gpu:h100:1"
-        )
+        is_tamia = "#SBATCH --account=aip-kjerbi" in text and "#SBATCH --partition=gpubase_bynode_b1" in text
+        if is_tamia:
+            want_gres = "#SBATCH --gpus-per-node=h100:4"
+        elif rel in smoke_scripts:
+            want_gres = "#SBATCH --gres=gpu:nvidia_h100_80gb_hbm3_3g.40gb:1"
+        else:
+            want_gres = "#SBATCH --gres=gpu:h100:1"
         if want_gres not in text:
             bad.append(f"{rel}: missing {want_gres}")
         if "# GPU allocation:" not in text:
             bad.append(f"{rel}: missing '# GPU allocation:' comment")
-        sources_env = any(s in text for s in ("fir_env.sh", "fir_env_synthetic.sh", "reval_env.sh", "narval.env"))
+        sources_env = any(s in text for s in ("fir_env.sh", "tamia_env.sh", "fir_env_synthetic.sh", "reval_env.sh", "narval.env"))
         if not sources_env:
             if "StdEnv/2023 python/3.11" not in text or "cuda/12.9" not in text:
                 bad.append(f"{rel}: missing StdEnv/2023 python/3.11 cuda/12.9")
