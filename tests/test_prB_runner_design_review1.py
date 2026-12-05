@@ -1406,6 +1406,197 @@ def test_interference_check_stray_runner_detection_and_multiload_plan(tmp_path):
     assert 'TARGET_SLOTS="${INTERF_TARGET_SLOTS:-0,10,20}"' in sh_txt
 
 
+# ---------------------------------------------------------------------------
+# Review A campaign changes (Items 1-8, 14-15)
+# ---------------------------------------------------------------------------
+
+
+def test_reviewA_item1_multimodel_cohort_tamia_packed():
+    mm_sh = (REPO / "scripts" / "multimodel" / "paper_protocol" / "submit_multimodel_cohort.sh").read_text(encoding="utf-8")
+    assert "OUT OF B1 CAMPAIGN" not in mm_sh.upper()
+    assert "aip-kjerbi" in mm_sh and "gpubase_bynode_b1" in mm_sh
+    assert "XLA_PYTHON_CLIENT_PREALLOCATE=false" in mm_sh
+    assert "SLURM_TMPDIR" in mm_sh
+    assert "packed_node_runner.py" in mm_sh
+    assert "NSUB=42" in mm_sh and "NSUB=25" in mm_sh and "NSUB=29" in mm_sh
+    assert "--skip-underpowered" in mm_sh
+
+
+def test_reviewA_item2_fig2c_20seeds_tamia_and_data_seed_flag():
+    f2_src = (REPO / "benchmark" / "mne_synthetic" / "run_figure2_topography.py").read_text(encoding="utf-8")
+    assert "--data-seed" in f2_src
+    assert "data_seed: int = DATA_SEED" in f2_src
+    s20 = (REPO / "benchmark" / "mne_synthetic" / "submit_figure2_topography_20seeds.sh").read_text(encoding="utf-8")
+    assert "#SBATCH --account=aip-kjerbi" in s20
+    assert "#SBATCH --partition=gpubase_bynode_b1" in s20
+    assert "XLA_PYTHON_CLIENT_PREALLOCATE=false" in s20
+    assert "packed_node_runner.py" in s20
+    assert "101" in s20 and "2020" in s20
+
+
+def test_reviewA_item3_14_15_iter_curve_extra_and_daarem_removed():
+    # Extra 1,000-iter cross-recording scripts on ds004504 sub-37 (15 PCs) and ds004621 sub-01 (64 PCs)
+    ex_cpu = (CC_BENCH / "submit_iter_curve_extra_cpu.sh").read_text(encoding="utf-8")
+    ex_gpu = (CC_BENCH / "submit_iter_curve_extra_gpu.sh").read_text(encoding="utf-8")
+    for txt in (ex_cpu, ex_gpu):
+        assert "ds004504" in txt and "sub-37" in txt and "15" in txt
+        assert "ds004621" in txt and "sub-01" in txt and "64" in txt
+        assert "100, 400, 700, 1000" in txt
+        assert "0, 1, 2" in txt
+        # DAAREM must be explicitly skipped (never scheduled as an active impl)
+        assert '"scott_huberty_torch_daarem"' in txt
+        assert 'skip = ["scott_huberty_torch_daarem"]' in txt or '"scott_huberty_torch_daarem"]' in txt
+    assert '"amica_python_numpy"' in ex_cpu
+    assert "#SBATCH --account=rrg-kjerbi_cpu" in ex_cpu and "--exclude=fc30620" in ex_cpu
+    assert "#SBATCH --account=aip-kjerbi" in ex_gpu and "--nvml-crosscheck" in ex_gpu
+
+    # Item 14: DAAREM must be explicitly skipped and NEVER in any active impl list
+    for rel in (
+        "submit_iter_curve_cpu.sh",
+        "submit_iter_curve_gpu.sh",
+        "submit_cross_recording_cpu.sh",
+        "submit_cross_recording_gpu.sh",
+        "submit_mem_compare.sh",
+        "submit_mem_gpu.sh",
+    ):
+        txt = (CC_BENCH / rel).read_text(encoding="utf-8")
+        # Every line mentioning scott_huberty_torch_daarem must be a comment or a --skip / skip = line
+        for ln in txt.splitlines():
+            if "scott_huberty_torch_daarem" in ln:
+                s = ln.lstrip()
+                assert s.startswith("#") or "skip" in s.lower(), (
+                    f"Item 14: active scott_huberty_torch_daarem in {rel}: {ln!r}"
+                )
+    ic_cpu = (CC_BENCH / "submit_iter_curve_cpu.sh").read_text(encoding="utf-8")
+    ic_gpu = (CC_BENCH / "submit_iter_curve_gpu.sh").read_text(encoding="utf-8")
+    assert 'SEEDS="${AMICA_SEEDS:-0,1,2}"' in ic_cpu and 'SEEDS="${AMICA_SEEDS:-0,1,2}"' in ic_gpu
+
+
+def test_reviewA_item4_separate_cpu_layouts_interference_script(tmp_path):
+    sh = (CC_BENCH / "submit_interference_check_cpu_layouts.sh").read_text(encoding="utf-8")
+    assert "#SBATCH --array=0-1" in sh
+    assert "#SBATCH --account=rrg-kjerbi_cpu" in sh and "--exclude=fc30620" in sh
+    assert "--threads 64" in sh and '--target-slots "0,1,2"' in sh
+    assert "--threads 1" in sh and "--ccd-stride 1" in sh and "fortran_amica17" in sh
+
+    # Dry-run 64-core 3/node layout
+    cp64 = subprocess.run(
+        [
+            sys.executable, str(CC_BENCH / "interference_check.py"),
+            "--mode", "cpu", "--impls", "amica_python_jax_chunked",
+            "--loads", "alone,full_packed", "--n-repeats", "3",
+            "--threads", "64", "--target-slots", "0,1,2",
+            "--out-dir", str(tmp_path / "out64"), "--dry-run",
+        ],
+        capture_output=True, text=True, check=True,
+    )
+    p64 = json.loads(cp64.stdout)
+    assert p64["n_slots"] == 3
+    assert [r["cpu_range"] for r in p64["plan"]] == ["0-63", "64-127", "128-191"]
+    assert p64["plan"][0]["peer_counts"] == {"alone": 0, "full_packed": 2}
+
+    # Dry-run single-threaded Fortran 24/node (1 core per CCD) layout
+    cp1 = subprocess.run(
+        [
+            sys.executable, str(CC_BENCH / "interference_check.py"),
+            "--mode", "cpu", "--impls", "fortran_amica17",
+            "--loads", "alone,full_packed", "--n-repeats", "3",
+            "--threads", "1", "--ccd-stride", "1", "--target-slots", "0,10,20",
+            "--out-dir", str(tmp_path / "out1"), "--dry-run",
+        ],
+        capture_output=True, text=True, check=True,
+    )
+    p1 = json.loads(cp1.stdout)
+    assert p1["n_slots"] == 24
+    assert [r["cpu_range"] for r in p1["plan"]] == ["0", "80", "160"]
+    assert p1["plan"][0]["peer_counts"] == {"alone": 0, "full_packed": 23}
+
+
+def test_reviewA_items5_6_removed_scripts_marked():
+    for path in (
+        CC_BENCH / "submit_seed_robustness.sh",
+        CC_BENCH / "submit_scaling_gpu.sh",
+        REPO / "scripts" / "multimodel" / "paper_protocol" / "submit_multimodel_demo.sh",
+    ):
+        txt = path.read_text(encoding="utf-8")
+        assert "REMOVED FROM CAMPAIGN" in txt.upper(), f"{path.name} missing REMOVED FROM CAMPAIGN notice"
+
+
+def test_reviewA_item7_audit_mem_pairs_metrics_and_submit_hook(tmp_path):
+    amp = _load_mod("_prb_amp", COMPARATOR / "audit_mem_pairs.py", extra_sys_paths=(REPO, COMPARATOR))
+    rng = np.random.default_rng(7)
+    W_full = rng.standard_normal((6, 6))
+    # Permute & sign-flip rows plus small perturbation
+    perm = [2, 0, 5, 1, 4, 3]
+    signs = np.array([1, -1, 1, -1, -1, 1])[:, None]
+    W_chunk = W_full[perm] * signs + 1e-4 * rng.standard_normal((6, 6))
+
+    sub_dir = tmp_path / "sub-01"
+    sub_dir.mkdir()
+    (sub_dir / "amica_python_jax_sub-01_seed0_result.json").write_text(json.dumps({
+        "W": W_full.tolist(),
+        "ll_history": [-2.0, -1.5, -1.25],
+        "ll_final": -1.25,
+        "block_size": 785328,
+        "fit_time_s": 10.0,
+        "peak_rss_gb": 4.0,
+        "n_samples": 785328,
+    }), encoding="utf-8")
+    (sub_dir / "amica_python_jax_chunked_sub-01_seed0_result.json").write_text(json.dumps({
+        "W": W_chunk.tolist(),
+        "ll_history": [-2.0, -1.5, -1.25002],
+        "ll_final": -1.25002,
+        "block_size": 16384,
+        "fit_time_s": 10.5,
+        "peak_rss_gb": 1.2,
+        "n_samples": 785328,
+    }), encoding="utf-8")
+
+    summary = amp.audit_mem_recheck_dir(tmp_path, seed=0)
+    assert summary["n_pairs"] == 1
+    row = summary["pairs"][0]
+    assert row["subject"] == "sub-01"
+    assert row["abs_final_ll_diff"] == pytest.approx(2e-5, abs=1e-10)
+    assert row["rel_frobenius_w_diff"] < 1e-3
+    assert row["worst_hungarian_row_abs_r"] > 0.9999
+    assert row["rss_reduction_pct"] == pytest.approx(70.0)
+
+    sh = (CC_BENCH / "submit_mem_recheck.sh").read_text(encoding="utf-8")
+    assert "audit_mem_pairs.py" in sh
+
+
+def test_reviewA_item8_run_one_subject_nvml_50ms_hook(monkeypatch):
+    ros = _load_mod("_prb_ros", CC_BENCH / "run_one_subject.py", extra_sys_paths=(REPO, COMPARATOR, RUNNERS))
+
+    fake_runner = types.ModuleType("amica_python.benchmark.runner")
+    fake_runner._measure_peak_memory = lambda backend, device, fn, *a, **kw: {"peak_mem_gb": 1.23, "result": fn()}
+
+    def _fake_run_benchmark(*args, **kwargs):
+        mem = fake_runner._measure_peak_memory("jax", kwargs.get("device", "gpu"), lambda: "ok")
+        return {"device": kwargs.get("device", "gpu"), "peak_mem_gb": mem["peak_mem_gb"]}
+
+    fake_runner.run_benchmark = _fake_run_benchmark
+
+    fake_common = types.ModuleType("_common")
+    captured_interval = {}
+    fake_common.nvml_used_gb = lambda enabled: 0.50 if enabled else None
+    fake_common.start_nvml_sampler = lambda enabled, interval_s=0.05: (
+        captured_interval.update({"interval_s": interval_s}) or ("handle" if enabled else None)
+    )
+    fake_common.stop_nvml_sampler = lambda handle: 3.75 if handle is not None else None
+
+    monkeypatch.setattr(ros, "_runner", fake_runner)
+    monkeypatch.setitem(sys.modules, "_common", fake_common)
+
+    ros._install_nvml_50ms_hook()
+    res = fake_runner.run_benchmark(device="gpu")
+    assert captured_interval["interval_s"] == pytest.approx(0.05)
+    assert res["nvml_peak_vram_gb"] == pytest.approx(3.75)
+    assert res["nvml_post_init_gb"] == pytest.approx(0.50)
+    assert res["nvml_interval_s"] == pytest.approx(0.05)
+
+
+
 
 
 

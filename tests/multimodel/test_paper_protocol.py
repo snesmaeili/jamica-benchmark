@@ -206,14 +206,19 @@ def test_r5_16_r5_20_broken_harmonized_and_dead_code_removed_while_stage1_heldou
     assert (mm_dir / "stage1" / "heldout.py").exists()
 
 
-def test_d4_r5_19_cohort_out_of_b1_mig_smoke_and_load_events_warning(monkeypatch, tmp_path):
-    """D4 & R5-19: Cohort script marked out of B1, uses 3g.40gb MIG smoke; _load_events warns if missing."""
+def test_d4_r5_19_cohort_tamia_packed_and_load_events_warning(monkeypatch, tmp_path):
+    """Review A Decision 4 & R5-19: Cohort script re-enabled on TamIA 4x H100 packed; _load_events warns if missing."""
     cohort_src = (PAPER_PROTO / "submit_multimodel_cohort.sh").read_text(encoding="utf-8")
-    assert "OUT OF B1 CAMPAIGN" in cohort_src.upper() or "REMOVED FROM B1" in cohort_src.upper()
-    assert "nvidia_h100_80gb_hbm3_3g.40gb:1" in cohort_src
-    # Smoke submission must NOT use full H100 $GPU_OPTS
-    smoke_line = next(line for line in cohort_src.splitlines() if "SMOKE=$(sbatch" in line)
-    assert "SMOKE_GPU_OPTS" in smoke_line
+    assert "OUT OF B1 CAMPAIGN" not in cohort_src.upper()
+    assert "REMOVED FROM B1" not in cohort_src.upper()
+    assert "aip-kjerbi" in cohort_src
+    assert "gpubase_bynode_b1" in cohort_src
+    assert "XLA_PYTHON_CLIENT_PREALLOCATE=false" in cohort_src
+    assert "SLURM_TMPDIR" in cohort_src
+    assert "NSUB=42" in cohort_src  # ds004621 full 42-subject cohort
+    assert "NSUB=25" in cohort_src  # ds004505 + ds004505_ch19
+    assert "NSUB=29" in cohort_src  # ds004504
+    assert "--skip-underpowered" in cohort_src
 
     import run_multimodel_benchmark as rmb
 

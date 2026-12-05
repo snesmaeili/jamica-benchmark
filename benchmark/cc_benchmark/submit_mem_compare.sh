@@ -77,6 +77,7 @@ srun --nodes=1 --ntasks=1 --cpu-bind=cores python ../comparator/implementation_p
     --max-iter "${AMICA_MEM_ITER:-100}" \
     --amica-device cpu --competitor-device cpu \
     --amica-chunk-size "${AMICA_MEM_CHUNK:-auto}" \
-    $FORTRAN_OPT $TAG_OPT
+    $FORTRAN_OPT $TAG_OPT \
+    --skip scott_huberty_torch_daarem
 
 echo "=== DONE. Results under $AMICA_COMPARATOR_RESULTS/ ==="

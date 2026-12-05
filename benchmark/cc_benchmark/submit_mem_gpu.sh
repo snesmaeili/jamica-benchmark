@@ -68,6 +68,6 @@ CUDA_VISIBLE_DEVICES=0 taskset -c 0-11 python ../comparator/implementation_perf.
     --amica-device gpu --competitor-device gpu $NVML_OPT \
     --amica-chunk-size "${AMICA_MEM_CHUNK:-auto}" \
     $TAG_OPT \
-    --skip amica_python_jax amica_python_numpy neuromechanist_numpy fortran_amica17
+    --skip amica_python_jax amica_python_numpy scott_huberty_torch_daarem neuromechanist_numpy fortran_amica17
 
 echo "=== DONE. Results under $AMICA_COMPARATOR_RESULTS/ ==="

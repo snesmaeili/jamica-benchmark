@@ -95,4 +95,9 @@ python "$SLURM_SUBMIT_DIR/packed_node_runner.py" \
     --tmp-root "$TMP_WORK" \
     --fill-idle-slots
 
-echo "=== DONE packed memory re-check. Results under $AMICA_COMPARATOR_RESULTS/ ==="
+# Review A / Decision 2: compute per-pair |dLL|, ||dW||_F/||W||_F, and worst Hungarian row |r|.
+python "$SLURM_SUBMIT_DIR/../comparator/audit_mem_pairs.py" \
+    --root "${AMICA_COMPARATOR_RESULTS}/mem_recheck" \
+    --out "${AMICA_COMPARATOR_RESULTS}/mem_recheck_pair_parity.json"
+
+echo "=== DONE packed memory re-check + paired parity audit. Results under $AMICA_COMPARATOR_RESULTS/ ==="

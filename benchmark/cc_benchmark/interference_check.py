@@ -475,7 +475,9 @@ def main() -> int:
     ap.add_argument("--max-iter", type=int, default=100)
     ap.add_argument("--n-mix", type=int, default=3)
     ap.add_argument("--n-repeats", type=int, default=3)
-    ap.add_argument("--threads", type=int, default=8, help="CPU threads per slot (8=24 CCDs, 4=48 half-CCDs)")
+    ap.add_argument("--threads", type=int, default=8, help="CPU threads per slot (8=24 CCDs, 4=48 half-CCDs, 64=3x8 CCDs, 1 w/ --ccd-stride 1=24x1)")
+    ap.add_argument("--ccd-stride", type=int, default=None,
+                    help="Optional CCD stride per CPU slot (e.g. 1 with --threads 1 -> 24 single-core CCD slots)")
     ap.add_argument("--target-slots", default=None,
                     help="Optional comma-separated target slot IDs per round (default on 24-CCD CPU: 0,10,20)")
     ap.add_argument("--n-gpus", type=int, default=4)
@@ -501,6 +503,7 @@ def main() -> int:
         slots = build_cpu_pinning_map(
             threads_per_run=args.threads,
             total_cores=args.total_cores or 192,
+            ccd_stride=args.ccd_stride,
         )
     else:
         slots = build_gpu_pinning_map(

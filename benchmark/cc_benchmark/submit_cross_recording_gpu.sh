@@ -77,7 +77,6 @@ gpu_impls = [
     "amica_python_jax_chunked",
     "pamica_torch",
     "scott_huberty_torch",
-    "scott_huberty_torch_daarem",
     "pyamica_torch",
 ]
 recs = [
@@ -90,7 +89,7 @@ script = str((Path("..") / "comparator" / "implementation_perf.py").resolve())
 tasks = []
 for r_idx, (ds, subj, ncomp, npz) in enumerate(recs):
     for impl_idx, keep in enumerate(gpu_impls):
-        skip = ["amica_python_numpy", "amica_python_jax"] + [
+        skip = ["amica_python_numpy", "amica_python_jax", "scott_huberty_torch_daarem"] + [
             x for x in gpu_impls if x != keep
         ]
         tasks.append({

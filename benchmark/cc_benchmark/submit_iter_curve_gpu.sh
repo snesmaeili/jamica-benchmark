@@ -5,9 +5,9 @@
 #   * TamIA ONLY: --account=aip-kjerbi, --partition=gpubase_bynode_b1 (3h cap),
 #     --nodes=1 --gpus-per-node=h100:4 --cpus-per-task=48 (4 runs/node, 1 GPU +
 #     12 CPUs each: GPU 0/0-11, GPU 1/12-23, GPU 2/24-35, GPU 3/36-47).
-#   * All 60 runs (5 GPU impls x 4 iter caps {100, 400, 700, 1000} x 3 rounds/
-#     seeds) pack onto 1 whole TamIA node, rotating implementation <-> GPU slot
-#     across rounds under uniform 4-GPU full-node load (--fill-idle-slots).
+#   * All 48 runs (4 GPU impls excl. DAAREM x 4 iter caps {100, 400, 700, 1000} x
+#     3 rounds/seeds {0,1,2}) pack onto 1 whole TamIA node, rotating implementation <->
+#     GPU slot across rounds under uniform 4-GPU full-node load (--fill-idle-slots).
 #   * All caches live in $SLURM_TMPDIR; XLA_PYTHON_CLIENT_PREALLOCATE=false for
 #     JAX runners; NVML whole-GPU peak + framework allocator peak recorded side
 #     by side (Decision 9); iter100 supplies canonical GPU memory fixture (R1-17).
@@ -122,7 +122,6 @@ gpu_impls = [
     "amica_python_jax_chunked",
     "pamica_torch",
     "scott_huberty_torch",
-    "scott_huberty_torch_daarem",
     "pyamica_torch",
 ]
 seeds = [int(s) for s in seeds_s.split(",") if s.strip()]
@@ -134,7 +133,7 @@ tasks = []
 for r_idx, seed in enumerate(seeds):
     for it in sorted(iters, reverse=True):
         for impl_idx, keep in enumerate(gpu_impls):
-            skip = ["amica_python_numpy", "amica_python_jax"] + [
+            skip = ["amica_python_numpy", "amica_python_jax", "scott_huberty_torch_daarem"] + [
                 x for x in gpu_impls if x != keep
             ]
             tasks.append({

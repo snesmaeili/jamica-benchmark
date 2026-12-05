@@ -105,7 +105,6 @@ impls = [
     "amica_python_numpy",
     "pamica_torch",
     "scott_huberty_torch",
-    "scott_huberty_torch_daarem",
     "pyamica_torch",
 ]
 if inc_fort:
@@ -122,7 +121,7 @@ tasks = []
 for r_idx, (ds, subj, ncomp, npz) in enumerate(recs):
     for impl_idx, keep in enumerate(impls):
         # Note R1-03: amica_python_jax is kept as its own task (never omitted from the cohort).
-        skip = [
+        skip = ["scott_huberty_torch_daarem"] + [
             x for x in impls if x != keep and x != "fortran_amica17"
         ]
         cmd = [
