@@ -453,6 +453,8 @@ def _run_one_condition(
     mne_max_iter: int,
     n_mix: int,
     seed: int,
+    peer_impls: Sequence[str] | None = None,
+    threads: int = 8,
 ) -> dict[str, Any]:
     device = "gpu" if target_slot.mode == "gpu" else "cpu"
 
@@ -480,21 +482,35 @@ def _run_one_condition(
     bg_procs: list[subprocess.Popen] = []
     bg_slots = select_peer_slots(condition, target_slot, all_slots)
     bg_iters = max(max_iter * 2, max_iter + 50)  # keep background peers busy past target completion
+    peer_impl_pool = list(peer_impls) if peer_impls else [impl_tag]
+    peer_assignments: list[dict[str, Any]] = []
     target_proc: subprocess.Popen | None = None
 
     try:
         if bg_slots:
-            for s in bg_slots:
-                bg_json = tmp_root / f"bg_{safe_impl}_{condition}_r{round_idx}_slot{s.slot_id:02d}.json"
+            for p_idx, s in enumerate(bg_slots):
+                p_impl = peer_impl_pool[p_idx % len(peer_impl_pool)]
+                if p_impl == impl_tag:
+                    p_py, p_runner, p_extra_base = python_exe, runner_script, base_env_extra
+                else:
+                    p_py, p_runner, p_extra_base = _resolve_target_runner(p_impl, device, threads)
+                safe_p_impl = "".join(c if (c.isalnum() or c in "-_") else "_" for c in p_impl)
+                bg_json = tmp_root / f"bg_{safe_impl}_peer_{safe_p_impl}_{condition}_r{round_idx}_slot{s.slot_id:02d}.json"
                 bg_cfg: dict[str, Any] = {"max_iter": bg_iters, "n_mix": n_mix, "seed": seed + s.slot_id + 1, "do_newton": True}
-                bg_extra = dict(base_env_extra)
-                if _is_mne_impl(impl_tag):
-                    bg_cfg["mne_method"] = impl_tag.removeprefix("mne_")
+                bg_extra = dict(p_extra_base)
+                if _is_mne_impl(p_impl):
+                    bg_cfg["mne_method"] = p_impl.removeprefix("mne_")
                     bg_cfg["mne_max_iter"] = int(mne_max_iter)
                     bg_extra["AMICA_MNE_BG_LOOP"] = "1"
                 bg_cmd = build_pin_prefix(s) + _build_runner_cmd(
-                    python_exe, runner_script, input_path, bg_json, bg_cfg, device=device
+                    p_py, p_runner, input_path, bg_json, bg_cfg, device=device
                 )
+                if peer_impls:
+                    # Keep mixed-speed peers (e.g. fast jamica alongside slower PyTorch targets)
+                    # continuously loaded for the full target window; killed cleanly via killpg.
+                    import shlex
+                    quoted = " ".join(shlex.quote(tok) for tok in bg_cmd)
+                    bg_cmd = ["bash", "-c", f"trap 'exit 0' TERM INT; while true; do {quoted} || break; done"]
                 bg_env = build_slot_env(s, os.environ, tmp_root=tmp_root, extra_env=bg_extra)
                 p = subprocess.Popen(
                     bg_cmd,
@@ -504,6 +520,7 @@ def _run_one_condition(
                     start_new_session=True,
                 )
                 bg_procs.append(p)
+                peer_assignments.append({"slot_id": s.slot_id, "gpu_id": s.gpu_id, "cpu_range": s.cpu_range, "impl": p_impl})
             # Brief ramp so peer processes enter steady-state execution before target starts.
             ramp_s = 3.0 if device == "gpu" else (5.0 if len(bg_slots) >= 20 else 2.0)
             time.sleep(ramp_s)
@@ -555,7 +572,8 @@ def _run_one_condition(
         "total_slots_busy": 1 + len(bg_slots),
         "bg_peers_launched": len(bg_slots),
         "bg_peers_active_at_end": still_running,
-        "peer_impl": impl_tag,
+        "peer_impl": (",".join(a["impl"] for a in peer_assignments) if peer_impls else impl_tag),
+        "peer_assignments": peer_assignments,
         "pre_run_process_check": pre_check,
         "post_cleanup_process_check": post_check,
         "fit_time_s": float(doc["fit_time_s"]),
@@ -614,9 +632,13 @@ def main() -> int:
                     help="Iteration count for untimed MNE ICA warm-up fit (default: 10)")
     ap.add_argument("--n-mix", type=int, default=3)
     ap.add_argument("--n-repeats", type=int, default=3)
-    ap.add_argument("--threads", type=int, default=8, help="CPU threads per slot (8=24 CCDs, 4=48 half-CCDs, 64=3x8 CCDs, 1 w/ --ccd-stride 1=24x1)")
+    ap.add_argument("--threads", type=int, default=8, help="CPU threads per slot (8=24 CCDs, 4=48 half-CCDs, 64=3x8 CCDs or 2x socket-isolated, 1 w/ --ccd-stride 1=24x1)")
     ap.add_argument("--ccd-stride", type=int, default=None,
                     help="Optional CCD stride per CPU slot (e.g. 1 with --threads 1 -> 24 single-core CCD slots)")
+    ap.add_argument("--socket-isolated", action="store_true",
+                    help="Place 1 CPU slot per physical socket (e.g. --threads 64 -> slot 0: 0-63, slot 1: 96-159)")
+    ap.add_argument("--mixed-peers", action="store_true",
+                    help="Run the other implementations from --impls simultaneously on peer slots (rotating target slots across impls & rounds)")
     ap.add_argument("--target-slots", default=None,
                     help="Optional comma-separated target slot IDs per round (default on 24-CCD CPU: 0,10,20)")
     ap.add_argument("--n-gpus", type=int, default=4)
@@ -643,6 +665,7 @@ def main() -> int:
             threads_per_run=args.threads,
             total_cores=args.total_cores or 192,
             ccd_stride=args.ccd_stride,
+            socket_isolated=args.socket_isolated,
         )
     else:
         slots = build_gpu_pinning_map(
@@ -651,9 +674,11 @@ def main() -> int:
         )
 
     plan = []
-    for imp in impl_list:
+    for impl_idx, imp in enumerate(impl_list):
+        mixed_peer_list = [x for x in impl_list if x != imp] if (args.mixed_peers and len(impl_list) > 1) else None
         for r in range(args.n_repeats):
-            tslot = select_target_slot(r, slots, explicit_target_slots)
+            slot_step = (r + impl_idx) if args.mixed_peers else r
+            tslot = select_target_slot(slot_step, slots, explicit_target_slots)
             plan.append(
                 {
                     "impl": imp,
@@ -664,6 +689,7 @@ def main() -> int:
                     "numa_node": tslot.numa_node,
                     "socket": tslot.socket,
                     "gpu_id": tslot.gpu_id,
+                    "peer_impls": mixed_peer_list,
                     "order": [f"{ld}_r{r}" for ld in loads],
                     "peer_counts": {
                         ld: len(select_peer_slots(ld, tslot, slots))
@@ -737,11 +763,12 @@ def main() -> int:
     np.savez(input_path, X=np.asarray(X, dtype=np.float64))
 
     by_impl: dict[str, Any] = {}
-    for imp in impl_list:
+    for impl_idx, imp in enumerate(impl_list):
         python_exe, runner_script, base_env_extra = _resolve_target_runner(imp, args.mode, args.threads)
+        mixed_peer_list = [x for x in impl_list if x != imp] if (args.mixed_peers and len(impl_list) > 1) else None
         warmup_rec: dict[str, Any] | None = None
         if args.warmup:
-            warmup_slot = select_target_slot(0, slots, explicit_target_slots)
+            warmup_slot = select_target_slot(impl_idx if args.mixed_peers else 0, slots, explicit_target_slots)
             warmup_rec = _run_warmup_fit(
                 impl_tag=imp,
                 warmup_slot=warmup_slot,
@@ -760,7 +787,8 @@ def main() -> int:
         pairs_by_load: dict[str, list[dict[str, Any]]] = {ld: [] for ld in loads if ld != "alone"}
 
         for r in range(args.n_repeats):
-            slot = select_target_slot(r, slots, explicit_target_slots)
+            slot_step = (r + impl_idx) if args.mixed_peers else r
+            slot = select_target_slot(slot_step, slots, explicit_target_slots)
             cond_recs: dict[str, dict[str, Any]] = {}
             for ld in loads:
                 cond_recs[ld] = _run_one_condition(
@@ -779,6 +807,8 @@ def main() -> int:
                     mne_max_iter=args.mne_max_iter,
                     n_mix=args.n_mix,
                     seed=r,
+                    peer_impls=mixed_peer_list,
+                    threads=args.threads,
                 )
             alone_rec = cond_recs["alone"]
             round_entry: dict[str, Any] = {

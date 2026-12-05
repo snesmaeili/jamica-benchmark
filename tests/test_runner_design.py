@@ -2463,6 +2463,75 @@ def test_submit_realeeg_cpu_timed_script_and_numa8_layout():
     assert "_valid_timing_rows" in pf_txt and "timing_valid" in pf_txt
 
 
+def test_socket_isolated_64core_layout_and_interference_dry_runs(tmp_path):
+    """2/node socket-isolated 64-core CPU layout (slot 0: 0-63, slot 1: 96-159) + mixed GPU peers."""
+    import packed_node_runner as pnr
+
+    slots = pnr.build_cpu_pinning_map(threads_per_run=64, socket_isolated=True)
+    assert len(slots) == 2
+    assert (slots[0].slot_id, slots[0].cpu_range, slots[0].ccd, slots[0].numa_node, slots[0].socket, slots[0].threads) == (
+        0, "0-63", 0, 0, 0, 64,
+    )
+    assert (slots[1].slot_id, slots[1].cpu_range, slots[1].ccd, slots[1].numa_node, slots[1].socket, slots[1].threads) == (
+        1, "96-159", 12, 4, 1, 64,
+    )
+    # Zero cross-socket straddling: 0..63 in socket 0 (0..95), 96..159 in socket 1 (96..191)
+    assert slots[0].cpu_end < 96 and slots[1].cpu_start >= 96 and slots[1].cpu_end < 192
+
+    # Invalid cases rejected cleanly
+    with pytest.raises(ValueError):
+        pnr.build_cpu_pinning_map(threads_per_run=104, socket_isolated=True)
+    with pytest.raises(ValueError):
+        pnr.build_cpu_pinning_map(threads_per_run=64, ccd_stride=8, socket_isolated=True)
+
+    # CLI --print-layout
+    cp_layout = subprocess.run(
+        [sys.executable, str(CC_BENCH / "packed_node_runner.py"), "--mode", "cpu", "--threads", "64", "--socket-isolated", "--print-layout"],
+        capture_output=True, text=True, check=True,
+    )
+    assert "0-63" in cp_layout.stdout and "96-159" in cp_layout.stdout and "64-127" not in cp_layout.stdout
+
+    # interference_check.py --socket-isolated dry-run (all 5 CPU impls)
+    cp_cpu = subprocess.run(
+        [
+            sys.executable, str(CC_BENCH / "interference_check.py"),
+            "--mode", "cpu", "--threads", "64", "--socket-isolated",
+            "--impls", "amica_python_jax_chunked,amica_python_numpy,pyamica_torch,pamica_torch,scott_huberty_torch",
+            "--loads", "alone,full_packed", "--n-repeats", "3", "--warmup",
+            "--out-dir", str(tmp_path / "cpu2"), "--dry-run",
+        ],
+        capture_output=True, text=True, check=True,
+    )
+    plan_cpu = json.loads(cp_cpu.stdout)
+    assert plan_cpu["n_slots"] == 2
+    assert len(plan_cpu["plan"]) == 15
+    assert {p["cpu_range"] for p in plan_cpu["plan"]} == {"0-63", "96-159"}
+    assert all(p["peer_counts"] == {"alone": 0, "full_packed": 1} for p in plan_cpu["plan"])
+
+    # interference_check.py --mixed-peers GPU dry-run (4 impls rotating across 4 GPUs)
+    cp_gpu = subprocess.run(
+        [
+            sys.executable, str(CC_BENCH / "interference_check.py"),
+            "--mode", "gpu", "--mixed-peers",
+            "--impls", "amica_python_jax_chunked,pamica_torch,pyamica_torch,scott_huberty_torch",
+            "--loads", "alone,packed", "--n-repeats", "3", "--warmup",
+            "--out-dir", str(tmp_path / "gpu4"), "--dry-run",
+        ],
+        capture_output=True, text=True, check=True,
+    )
+    plan_gpu = json.loads(cp_gpu.stdout)
+    assert plan_gpu["n_slots"] == 4
+    assert len(plan_gpu["plan"]) == 12
+    for entry in plan_gpu["plan"]:
+        assert entry["peer_counts"] == {"alone": 0, "packed": 3}
+        assert len(entry["peer_impls"]) == 3
+        assert entry["impl"] not in entry["peer_impls"]
+    # Round 0 places each of the 4 impls on a distinct GPU (0, 1, 2, 3)
+    r0_gpus = [e["gpu_id"] for e in plan_gpu["plan"] if e["round_idx"] == 0]
+    assert sorted(r0_gpus) == [0, 1, 2, 3]
+
+
+
 
 
 

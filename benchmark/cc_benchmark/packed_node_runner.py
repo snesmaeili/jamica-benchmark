@@ -81,10 +81,15 @@ def build_cpu_pinning_map(
     ccds_per_numa: int = FIR_CCDS_PER_NUMA,
     ccds_per_socket: int = FIR_CCDS_PER_SOCKET,
     ccd_stride: int | None = None,
+    socket_isolated: bool = False,
 ) -> list[SlotSpec]:
     """Build deterministic CCD-aligned CPU pinning slots for a whole fir node.
 
-    Supported layouts on fir EPYC 9655 (192 cores = 24 CCDs x 8 cores):
+    Supported layouts on fir EPYC 9655 (192 cores = 24 CCDs x 8 cores,
+    2 sockets x 96 cores = 12 CCDs/socket):
+      - ``threads_per_run=64, socket_isolated=True`` -> 2 socket-isolated slots
+        (slot 0 = ``0-63`` on socket 0 / NUMA 0..2; slot 1 = ``96-159`` on
+        socket 1 / NUMA 4..6; zero cross-socket straddling or shared NUMA).
       - ``threads_per_run=64`` -> 3 multi-CCD slots of 8 whole CCDs each
         (``0-63``, ``64-127``, ``128-191``).
       - ``threads_per_run=8``  -> 24 full-CCD slots (``8k..8k+7``).
@@ -101,6 +106,14 @@ def build_cpu_pinning_map(
     n_ccds = total_cores // ccd_size
     out: list[SlotSpec] = []
 
+    if socket_isolated:
+        if ccd_stride is not None and int(ccd_stride) != ccds_per_socket:
+            raise ValueError(
+                f"socket_isolated=True conflicts with ccd_stride={ccd_stride} "
+                f"(expected None or ccds_per_socket={ccds_per_socket})"
+            )
+        ccd_stride = ccds_per_socket
+
     if ccd_stride is not None:
         stride_ccds = int(ccd_stride)
         if stride_ccds < 1 or n_ccds % stride_ccds != 0 or t > stride_ccds * ccd_size:
@@ -114,6 +127,10 @@ def build_cpu_pinning_map(
             cpu_end = cpu_start + t - 1
             numa_node = ccd // ccds_per_numa
             socket = ccd // ccds_per_socket
+            if socket_isolated and (cpu_end // (ccds_per_socket * ccd_size)) != socket:
+                raise ValueError(
+                    f"Socket-isolated slot {s} ({cpu_start}-{cpu_end}) straddles sockets"
+                )
             out.append(
                 SlotSpec(
                     slot_id=s,
@@ -968,6 +985,8 @@ def main() -> int:
                     help="CPU threads per run (64=8 CCDs, 8=1 CCD, 4=half CCD, 1 with --ccd-stride 1=1/CCD)")
     ap.add_argument("--ccd-stride", type=int, default=None,
                     help="Optional CCD stride per CPU slot (e.g. 1 with --threads 1 -> 24 slots, 1 core/CCD)")
+    ap.add_argument("--socket-isolated", action="store_true",
+                    help="Place 1 CPU slot per physical socket (e.g. --threads 64 -> 0-63 on S0, 96-159 on S1)")
     ap.add_argument("--total-cores", type=int, default=None)
     ap.add_argument("--ccd-size", type=int, default=FIR_CCD_SIZE)
     ap.add_argument("--n-gpus", type=int, default=TAMIA_N_GPUS)
@@ -992,6 +1011,7 @@ def main() -> int:
             total_cores=args.total_cores or FIR_TOTAL_CORES,
             ccd_size=args.ccd_size,
             ccd_stride=args.ccd_stride,
+            socket_isolated=args.socket_isolated,
         )
     else:
         slots = build_gpu_pinning_map(
