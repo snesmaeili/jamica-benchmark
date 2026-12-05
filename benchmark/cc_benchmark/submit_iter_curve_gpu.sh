@@ -1,40 +1,45 @@
 #!/bin/bash
-# Cluster GPU: runtime as a function of iteration count, every GPU-capable
-# implementation.
+# Whole-node packed GPU iteration-curve campaign on TamIA (4x H100 SXM 80GB).
 #
-# Fixed-iteration timing campaign (R1-08, R1-10, R1-14):
-#   * Four iteration caps {100, 400, 700, 1000} with AMICA_DISABLE_EARLYSTOP=1
-#     and r=3 interleaved repeats (AMICA_SEEDS=0,1,2) so steady-state ms/iter
-#     comes from OLS slope +/- SE/95% CI, cleanly separating fixed JIT/init
-#     intercept from per-iteration cost without a dead subprocess warm-up (R1-08).
-#   * NVML whole-GPU peak + framework allocator peak recorded side-by-side
-#     (Decision 9); iter100 also supplies the canonical GPU memory fixture (R1-17).
+# Execution discipline:
+#   * TamIA ONLY: --account=aip-kjerbi, --partition=gpubase_bynode_b1 (3h cap),
+#     --nodes=1 --gpus-per-node=h100:4 --cpus-per-task=48 (4 runs/node, 1 GPU +
+#     12 CPUs each: GPU 0/0-11, GPU 1/12-23, GPU 2/24-35, GPU 3/36-47).
+#   * All 60 runs (5 GPU impls x 4 iter caps {100, 400, 700, 1000} x 3 rounds/
+#     seeds) pack onto 1 whole TamIA node, rotating implementation <-> GPU slot
+#     across rounds under uniform 4-GPU full-node load (--fill-idle-slots).
+#   * All caches live in $SLURM_TMPDIR; XLA_PYTHON_CLIENT_PREALLOCATE=false for
+#     JAX runners; NVML whole-GPU peak + framework allocator peak recorded side
+#     by side (Decision 9); iter100 supplies canonical GPU memory fixture (R1-17).
+#   * Fixed-iter mode (AMICA_DISABLE_EARLYSTOP=1, R1-10) + OLS slope separates
+#     fixed JIT/init intercept from steady-state ms/iter without dead warm-up (R1-08).
+#
+# NOTE: Campaign runs ONLY after jamica-benchmark repins to frozen jamica ac8bbc3.
 #
 #SBATCH --job-name=amica_iter_curve_gpu
-#SBATCH --account=def-kjerbi_gpu
-# Partition auto-selected by fir scheduler (04:00:00 exceeds gpubase_bygpu_b1 3h cap).
-# GPU allocation: full H100 for uncontended paper timing (smoke jobs use 3g.40gb MIG slice).
-#SBATCH --gres=gpu:h100:1
-#SBATCH --time=04:00:00
-#SBATCH --ntasks=1
-#SBATCH --cpus-per-task=4
-#SBATCH --mem=32G
-#SBATCH --array=0-3
-#SBATCH --output=%x-%A_%a.out
-#SBATCH --error=%x-%A_%a.err
+#SBATCH --account=aip-kjerbi
+#SBATCH --partition=gpubase_bynode_b1
+# GPU allocation: whole-node 4x H100 SXM 80GB on TamIA (aip-kjerbi, gpubase_bynode_b1, 1 GPU + 12 CPUs per run).
+#SBATCH --nodes=1
+#SBATCH --gpus-per-node=h100:4
+#SBATCH --cpus-per-task=48
+#SBATCH --time=03:00:00
+#SBATCH --output=%x-%j.out
+#SBATCH --error=%x-%j.err
 set -o pipefail
 
 cd "$SLURM_SUBMIT_DIR"          # benchmark/cc_benchmark/
-source fir_env.sh || exit 1
+source tamia_env.sh || exit 1
 
 REPO_ROOT="${REPO_ROOT:-$(cd "$SLURM_SUBMIT_DIR/../.." && pwd)}"
-export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV:-$REPO_ROOT/.venv_fir_cuda129}/bin/python}"
+export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV}/bin/python}"
 
+_TAMIA_USER_ROOT="${TAMIA_BENCH_ROOT:-/project/aip-kjerbi/$USER/jamica_opt_bench}"
 if [ -z "${COMPETITORS_VENV:-}" ]; then
     if [ -x "$REPO_ROOT/.venv_competitors/bin/python" ]; then
         COMPETITORS_VENV="$REPO_ROOT/.venv_competitors/bin/python"
     else
-        COMPETITORS_VENV="/scratch/$USER/jamica/.venv_competitors/bin/python"
+        COMPETITORS_VENV="${_TAMIA_USER_ROOT}/.venv_competitors/bin/python"
     fi
 fi
 export COMPETITORS_VENV
@@ -42,7 +47,7 @@ if [ -z "${PAMICA_VENV:-}" ]; then
     if [ -x "$REPO_ROOT/.venv_pamica/bin/python" ]; then
         PAMICA_VENV="$REPO_ROOT/.venv_pamica/bin/python"
     else
-        PAMICA_VENV="/scratch/$USER/jamica-benchmark/.venv_pamica/bin/python"
+        PAMICA_VENV="${_TAMIA_USER_ROOT}/.venv_pamica/bin/python"
     fi
 fi
 export PAMICA_VENV
@@ -57,16 +62,13 @@ STRICT_FLAG="--strict"
 source "$SLURM_SUBMIT_DIR/assert_jamica.sh" || exit 1
 
 export AMICA_DISABLE_EARLYSTOP="${AMICA_DISABLE_EARLYSTOP:-1}"
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
 
-ITERS=(100 400 700 1000)
-IT="${ITERS[$SLURM_ARRAY_TASK_ID]}"
-SEEDS="${AMICA_SEEDS:-0,1,2}"
-
-export AMICA_COMPARATOR_RESULTS="${AMICA_MEM_RESULTS:-${AMICA_RESULTS_DIR:-/scratch/$USER/amica_mem}}/itercurve/gpu"
+export AMICA_COMPARATOR_RESULTS="${AMICA_MEM_RESULTS:-/project/aip-kjerbi/$USER/amica_mem}/itercurve/gpu"
 mkdir -p "$AMICA_COMPARATOR_RESULTS"
 
-echo "=== GPU iteration curve: max_iter=$IT (seeds=$SEEDS, interleaved) ==="
-nvidia-smi --query-gpu=name,memory.used,memory.total,compute_mode --format=csv,noheader || true
+echo "=== Whole-node packed TamIA GPU iteration curve (4x H100, 12 CPUs/GPU, caches in SLURM_TMPDIR) ==="
+nvidia-smi --query-gpu=index,name,memory.used,memory.total,compute_mode --format=csv,noheader || true
 
 gpu_check() {
     "$1" - "$2" <<'PYCHK'
@@ -81,29 +83,99 @@ if u.find_spec("jax") is not None:
 if u.find_spec("torch") is not None:
     import torch
     ok = torch.cuda.is_available()
-    print(f"  {label} torch {torch.__version__} cuda: {ok}")
-    if ok:
-        torch.zeros(1024, 1024, device="cuda"); torch.cuda.synchronize()
+    print(f"  {label} torch {torch.__version__} cuda: {ok} (n_gpus={torch.cuda.device_count()})")
 sys.exit(0 if ok else 1)
 PYCHK
 }
-gpu_check "$AMICA_PYTHON_VENV" jamica       || { echo "FATAL: jamica venv cannot see the GPU" >&2; exit 1; }
-gpu_check "$COMPETITORS_VENV"  competitors || { echo "FATAL: competitors venv cannot see the GPU" >&2; exit 1; }
-gpu_check "$PAMICA_VENV"       pamica      || { echo "FATAL: pamica venv cannot see the GPU" >&2; exit 1; }
+JAX_PLATFORMS=cuda gpu_check "$AMICA_PYTHON_VENV" jamica      || { echo "FATAL: jamica venv cannot see GPU" >&2; exit 1; }
+gpu_check "$COMPETITORS_VENV"  competitors || { echo "FATAL: competitors venv cannot see GPU" >&2; exit 1; }
+gpu_check "$PAMICA_VENV"       pamica      || { echo "FATAL: pamica venv cannot see GPU" >&2; exit 1; }
 
-echo "--- timed run: max_iter=$IT (OLS slope separates fixed JIT/init intercept from steady-state ms/iter) ---"
-python ../comparator/implementation_perf.py \
-    --dataset "${AMICA_MEM_DATASET:-ds004505}" \
-    --subject "${AMICA_MEM_SUBJECT:-1}" \
-    --input-level "${AMICA_INPUT_LEVEL:-bids}" \
-    --n-components "${AMICA_MEM_NCOMP:-64}" \
-    --max-iter "$IT" \
-    --seeds "$SEEDS" \
-    --execution-order interleaved \
-    --amica-device gpu --competitor-device gpu \
-    --amica-chunk-size "${AMICA_MEM_CHUNK:-auto}" \
-    --nvml-crosscheck \
-    --out-tag "itercurve_gpu/iter${IT}" \
-    --skip amica_python_numpy amica_python_jax
+DS="${AMICA_MEM_DATASET:-ds004505}"
+SUBJ="${AMICA_MEM_SUBJECT:-1}"
+NCOMP="${AMICA_MEM_NCOMP:-64}"
+CHUNK="${AMICA_MEM_CHUNK:-auto}"
+SEEDS="${AMICA_SEEDS:-0,1,2}"
+ITERS="${AMICA_ITERS:-100 400 700 1000}"
 
-echo "=== DONE (max_iter=$IT). Results under $AMICA_COMPARATOR_RESULTS/itercurve_gpu/ ==="
+TMP_WORK="${SLURM_TMPDIR:-/tmp}/itercurve_gpu_${SLURM_JOB_ID:-$$}"
+mkdir -p "$TMP_WORK"
+PREP_TAG="itercurve_gpu/_prep_input"
+
+JAX_PLATFORMS=cpu python ../comparator/implementation_perf.py \
+    --dataset "$DS" --subject "$SUBJ" --input-level "${AMICA_INPUT_LEVEL:-bids}" \
+    --n-components "$NCOMP" --max-iter 100 --seeds "${SEEDS%%,*}" \
+    --out-tag "$PREP_TAG" --prepare-only
+
+SUBJ_TAG=$(printf "sub-%02d" "$SUBJ")
+[ "$DS" = "mne_sample" ] && SUBJ_TAG="mne_sample"
+CACHED_NPZ="${AMICA_COMPARATOR_RESULTS}/${PREP_TAG}/input_${SUBJ_TAG}.npz"
+[ -f "$CACHED_NPZ" ] || { echo "FATAL: missing preprocessed input $CACHED_NPZ" >&2; exit 1; }
+
+MANIFEST_JSON="${TMP_WORK}/tasks_itercurve_gpu.json"
+python - "$MANIFEST_JSON" "$CACHED_NPZ" "$DS" "$SUBJ" "${AMICA_INPUT_LEVEL:-bids}" "$NCOMP" "$CHUNK" "$SEEDS" "$ITERS" <<'PYGEN'
+import json, sys
+from pathlib import Path
+
+manifest_out, cached_npz, ds, subj, level, ncomp, chunk, seeds_s, iters_s = sys.argv[1:10]
+gpu_impls = [
+    "amica_python_jax_chunked",
+    "pamica_torch",
+    "scott_huberty_torch",
+    "scott_huberty_torch_daarem",
+    "pyamica_torch",
+]
+seeds = [int(s) for s in seeds_s.split(",") if s.strip()]
+iters = [int(x) for x in iters_s.split() if x.strip()]
+py_exe = sys.executable
+script = str((Path("..") / "comparator" / "implementation_perf.py").resolve())
+
+tasks = []
+for r_idx, seed in enumerate(seeds):
+    for it in sorted(iters, reverse=True):
+        for impl_idx, keep in enumerate(gpu_impls):
+            skip = ["amica_python_numpy", "amica_python_jax"] + [
+                x for x in gpu_impls if x != keep
+            ]
+            tasks.append({
+                "task_id": f"{keep}_iter{it}_seed{seed}",
+                "impl": keep,
+                "impl_idx": impl_idx,
+                "round_idx": r_idx,
+                "max_iter": it,
+                "seed": seed,
+                "env": {"XLA_PYTHON_CLIENT_PREALLOCATE": "false"},
+                "cmd": [
+                    py_exe, script,
+                    "--dataset", ds,
+                    "--subject", str(subj),
+                    "--input-level", level,
+                    "--n-components", str(ncomp),
+                    "--max-iter", str(it),
+                    "--seeds", str(seed),
+                    "--cached-input", cached_npz,
+                    "--no-summary",
+                    "--amica-device", "gpu",
+                    "--competitor-device", "gpu",
+                    "--amica-chunk-size", chunk,
+                    "--nvml-crosscheck",
+                    "--out-tag", f"itercurve_gpu/iter{it}",
+                    "--skip", *skip,
+                ],
+            })
+
+Path(manifest_out).write_text(json.dumps(tasks, indent=2), encoding="utf-8")
+print(f"[submit_iter_curve_gpu] generated {len(tasks)} packed TamIA GPU tasks -> {manifest_out}")
+PYGEN
+
+python "$SLURM_SUBMIT_DIR/packed_node_runner.py" \
+    --mode gpu \
+    --n-gpus 4 \
+    --total-cores 48 \
+    --manifest "$MANIFEST_JSON" \
+    --out-manifest "${AMICA_COMPARATOR_RESULTS}/itercurve_gpu/batch_manifest_gpu_${SLURM_JOB_ID:-local}.json" \
+    --log-dir "${AMICA_COMPARATOR_RESULTS}/itercurve_gpu/slot_logs" \
+    --tmp-root "$TMP_WORK" \
+    --fill-idle-slots
+
+echo "=== DONE whole-node packed TamIA GPU iter curve. Results under $AMICA_COMPARATOR_RESULTS/itercurve_gpu/ ==="

@@ -288,6 +288,8 @@ def main() -> int:
     ap.add_argument("--cell-timeout", type=float, default=None,
                     help="seconds per cell (default 4 h on GPU, 6 h on CPU)")
     ap.add_argument("--skip-existing", action="store_true", help="skip cells whose result JSON exists without error")
+    ap.add_argument("--prepare-only", action="store_true", help="only build/verify the cached input .npz and exit")
+    ap.add_argument("--no-manifest", action="store_true", help="skip writing manifest_<subj>.json (for packed parallel workers)")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
@@ -313,6 +315,9 @@ def main() -> int:
         input_level=args.input_level,
         seed=args.seed,
     )
+    if args.prepare_only:
+        print(f"[sweep] prepare-only complete -> {input_path}")
+        return 0
 
     cells: list[tuple[int | str, int]] = [(c, args.max_iter) for c in chunks]
     cells += [(args.ladder_chunk, it) for it in ladder if it != args.max_iter]
@@ -356,8 +361,10 @@ def main() -> int:
     manifest_path = dev_dir / f"manifest_{subject_tag}.json"
 
     def save_manifest() -> None:
+        if args.no_manifest:
+            return
         manifest["updated"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        tmp = manifest_path.with_suffix(".json.tmp")
+        tmp = manifest_path.with_suffix(f".json.tmp.{os.getpid()}")
         tmp.write_text(json.dumps(manifest, indent=2, default=str), encoding="utf-8")
         os.replace(tmp, manifest_path)
 

@@ -1,5 +1,6 @@
 #!/bin/bash
-# Cross-implementation MEMORY comparison — CPU peak RSS (standalone capsule).
+# Cross-implementation MEMORY comparison — CPU peak RSS (standalone capsule,
+# whole-node packed on fir).
 #
 # DEPRECATION NOTE (R1-17): For the Core Paper Campaign on fir, this standalone
 # job is REDUNDANT with `submit_iter_curve_cpu.sh` (its `iter100` task already
@@ -9,10 +10,10 @@
 #SBATCH --job-name=amica_mem_compare
 #SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --exclude=fc30620
+#SBATCH --nodes=1
+#SBATCH --exclusive
+#SBATCH --mem=0
 #SBATCH --time=02:00:00
-#SBATCH --ntasks=1
-#SBATCH --cpus-per-task=8
-#SBATCH --mem=40G
 #SBATCH --output=%x-%j.out
 #SBATCH --error=%x-%j.err
 set -o pipefail
@@ -20,11 +21,12 @@ set -o pipefail
 cd "$SLURM_SUBMIT_DIR"          # benchmark/cc_benchmark/
 source fir_env.sh || exit 1
 REPO_ROOT="$(cd "$SLURM_SUBMIT_DIR/../.." && pwd)"
-export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV:-$REPO_ROOT/.venv_fir_cuda129}/bin/python}"
+export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV:-$REPO_ROOT/.venv_fir_cuda129_ac8bbc3}/bin/python}"
 source "$SLURM_SUBMIT_DIR/assert_jamica.sh" || exit 1
 
-export AMICA_THREADS="${AMICA_THREADS:-${SLURM_CPUS_PER_TASK:-8}}"
+export AMICA_THREADS="${AMICA_THREADS:-8}"
 export AMICA_DISABLE_EARLYSTOP="${AMICA_DISABLE_EARLYSTOP:-1}"
+export GNU_TIME_BIN="${GNU_TIME_BIN:-/usr/bin/time}"
 
 COMP_PY="${COMPETITORS_VENV:-$REPO_ROOT/.venv_competitors/bin/python}"
 PAM_PY="${PAMICA_VENV:-$REPO_ROOT/.venv_pamica/bin/python}"
@@ -58,7 +60,6 @@ if [ -x "${AMICA17_BIN}" ]; then
         exit 1
     fi
     module load openmpi/4.1.5 flexiblas 2>/dev/null || true
-    export GNU_TIME_BIN="${GNU_TIME_BIN:-/usr/bin/time}"
     FORTRAN_OPT="--include-fortran"
     echo "Fortran amica17 verified ($AMICA17_BIN, sha ${_sha:0:12}...) -> including it."
 else
@@ -68,7 +69,7 @@ fi
 TAG_OPT=""; [ -n "${AMICA_MEM_TAG:-}" ] && TAG_OPT="--out-tag ${AMICA_MEM_TAG}"
 
 echo "=== CPU memory comparison (T=$AMICA_THREADS): dataset=${AMICA_MEM_DATASET:-ds004505} subject=${AMICA_MEM_SUBJECT:-1} ==="
-srun --cpu-bind=cores python ../comparator/implementation_perf.py \
+srun --nodes=1 --ntasks=1 --cpu-bind=cores python ../comparator/implementation_perf.py \
     --dataset "${AMICA_MEM_DATASET:-ds004505}" \
     --subject "${AMICA_MEM_SUBJECT:-1}" \
     --input-level "${AMICA_INPUT_LEVEL:-bids}" \
