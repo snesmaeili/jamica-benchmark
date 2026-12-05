@@ -1,25 +1,26 @@
 #!/bin/bash
-#SBATCH --account=def-kjerbi_gpu
-#SBATCH --cpus-per-task=4
-#SBATCH --mem=32G
-# GPU allocation: full H100 for uncontended paper timing (smoke jobs use 3g.40gb MIG slice).
-#SBATCH --gres=gpu:h100:1
+#SBATCH --account=aip-kjerbi
+#SBATCH --partition=gpubase_bynode_b1
+# GPU allocation: whole-node 4x H100 SXM 80GB on TamIA (aip-kjerbi, gpubase_bynode_b1, 1 GPU + 12 CPUs per run).
+#SBATCH --nodes=1
+#SBATCH --gpus-per-node=h100:4
+#SBATCH --cpus-per-task=48
 #SBATCH --time=03:00:00
 #SBATCH --output=logs/%x-%j.out
 #SBATCH --error=logs/%x-%j.err
 
 set -euo pipefail
 cd "$SLURM_SUBMIT_DIR"
-source conf/narval.env
+source benchmark/cc_benchmark/tamia_env.sh
 export JAX_PLATFORMS=cuda
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
+unset JAX_COMPILATION_CACHE_DIR
 
 mkdir -p logs
 
-echo "=== $(date) === Job $SLURM_JOB_ID on $(hostname), GPU: $CUDA_VISIBLE_DEVICES ==="
+echo "=== $(date) === Job $SLURM_JOB_ID on $(hostname) ==="
 echo "Script: $SCRIPT"
 echo "Args:   ${ARGS:-}"
-
-nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
 
 python -u "$SCRIPT" ${ARGS:-}
 

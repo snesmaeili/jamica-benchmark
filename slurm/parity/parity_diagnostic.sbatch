@@ -1,6 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=amica-parity-diag
 #SBATCH --account=rrg-kjerbi_cpu
+#SBATCH --exclude=fc30620
 #SBATCH --time=00:30:00
 #SBATCH --mem=16G
 #SBATCH --cpus-per-task=2

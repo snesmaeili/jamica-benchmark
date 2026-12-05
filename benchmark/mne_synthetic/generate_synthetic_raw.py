@@ -20,7 +20,7 @@ jobs racing to generate the same cache safe.
 Usage
 -----
     python benchmark/mne_synthetic/generate_synthetic_raw.py \\
-        --config benchmark/mne_synthetic/configs/benchmark_v2.json \\
+        --config benchmark/mne_synthetic/configs/benchmark.json \\
         --condition clean --seed 101 \\
         --cache-dir results/v2/cache
 """

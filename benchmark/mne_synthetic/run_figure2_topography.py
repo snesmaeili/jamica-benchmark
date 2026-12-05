@@ -792,7 +792,7 @@ def main() -> None:
     parser.add_argument(
         "--config",
         type=Path,
-        default=THIS_DIR / "configs" / "benchmark_v2.json",
+        default=THIS_DIR / "configs" / "benchmark.json",
     )
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--data-seed", type=int, default=DATA_SEED,

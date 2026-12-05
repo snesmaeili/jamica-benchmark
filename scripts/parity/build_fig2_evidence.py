@@ -39,7 +39,7 @@ PANEL_A_CELL_SPEC = (
     ("single_K1_newton_no-reject", "6-ch synthetic\nK=1, Newton"),
     ("single_K3_newton_no-reject", "6-ch synthetic\nK=3, Newton"),
     ("single_K3_natgrad_no-reject", "6-ch synthetic\nK=3, natural gradient"),
-    ("real_ds004505_sub01_pca32_newton", "ds004505 sub-01\n32 PCs, 200 iterations"),
+    ("real_ds004505_sub01_pca64_newton", "ds004505 sub-01\n64 PCs, 100 iterations"),
 )
 
 

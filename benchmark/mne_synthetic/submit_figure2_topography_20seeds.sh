@@ -31,7 +31,7 @@ source "$CC/assert_jamica.sh"
 
 export JAX_ENABLE_X64=1
 export XLA_PYTHON_CLIENT_PREALLOCATE=false
-export AMICA_FIG2_CONFIG="${AMICA_FIG2_CONFIG:-$SLURM_SUBMIT_DIR/configs/benchmark_v2.json}"
+export AMICA_FIG2_CONFIG="${AMICA_FIG2_CONFIG:-$SLURM_SUBMIT_DIR/configs/benchmark.json}"
 export AMICA_FIGURE2_RESULTS_DIR="${AMICA_FIGURE2_RESULTS_DIR:-/project/aip-kjerbi/$USER/amica_figure2_topography_20seeds}"
 mkdir -p "$AMICA_FIGURE2_RESULTS_DIR"
 

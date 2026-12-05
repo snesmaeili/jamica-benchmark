@@ -1,6 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=amica_smoke_mne
 #SBATCH --account=rrg-kjerbi_cpu
+#SBATCH --exclude=fc30620
 #SBATCH --time=00:30:00
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16G

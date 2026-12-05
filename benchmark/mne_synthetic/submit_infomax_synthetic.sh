@@ -1,6 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=synth_infomax
 #SBATCH --account=rrg-kjerbi_cpu
+#SBATCH --exclude=fc30620
 #SBATCH --array=1-100%20
 #SBATCH --time=06:00:00
 #SBATCH --mem=16G
@@ -16,7 +17,7 @@ mkdir -p logs
 source fir_env_synthetic.sh
 
 python run_one_synthetic.py \
-    --config "${AMICA_SYNTH_CONFIG:-configs/benchmark_v2.json}" \
+    --config "${AMICA_SYNTH_CONFIG:-configs/benchmark.json}" \
     --method infomax \
     --task-index "$SLURM_ARRAY_TASK_ID" \
     --results-dir "$AMICA_SYNTH_RESULTS_DIR"

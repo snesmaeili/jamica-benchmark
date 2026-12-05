@@ -1,7 +1,8 @@
 #!/bin/bash
 #SBATCH --job-name=amica-parity
 #SBATCH --account=rrg-kjerbi_cpu
-#SBATCH --array=1-25
+#SBATCH --exclude=fc30620
+#SBATCH --array=1-27
 #SBATCH --time=00:30:00
 #SBATCH --mem=16G
 #SBATCH --cpus-per-task=2

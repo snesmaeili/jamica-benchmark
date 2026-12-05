@@ -1,50 +1,105 @@
 #!/bin/bash
-#SBATCH --job-name=amica_ds004504_jax_gpu
-#SBATCH --account=def-kjerbi_gpu
-#SBATCH --partition=gpubase_bygpu_b1
-#SBATCH --array=37-65
-#SBATCH --time=01:00:00
-#SBATCH --mem=16G
-#SBATCH --cpus-per-task=4
-# GPU allocation: full H100 for uncontended paper timing (smoke jobs use 3g.40gb MIG slice).
-#SBATCH --gres=gpu:h100:1
-#SBATCH --output=%x-%A_%a.out
-#SBATCH --error=%x-%A_%a.err
+# Whole-node packed TamIA GPU float64 real-EEG benchmark on ds004504 (29 HC participants
+# sub-037..sub-065, 19 ch -> 15 PCs, 50 Hz notch, 3,000 iterations, dipoles ON).
 #
-# AMICA-JAX on ds004504 (Miltiadous et al. 2023, MDPI Data 8:95) -- eyes-closed resting
-# EEG, healthy-control cohort sub-037..sub-065 (29 subjects). 19-ch 10-20 montage ->
-# --n-components 15 (under the 19 data rank). 3000 iterations, matching the ds004505
-# headline. Per-site preprocessing (50 Hz mains notch + 500->250 Hz resample) is applied
-# automatically by runner.load_data/preprocess. Pairs with submit_comparators_ds004504.sh.
-set -euo pipefail
-cd "$SLURM_SUBMIT_DIR"
+#SBATCH --job-name=jamica_ds004504_gpu
+#SBATCH --account=aip-kjerbi
+#SBATCH --partition=gpubase_bynode_b1
+# GPU allocation: whole-node 4x H100 SXM 80GB on TamIA (aip-kjerbi, gpubase_bynode_b1, 1 GPU + 12 CPUs per run).
+#SBATCH --nodes=1
+#SBATCH --gpus-per-node=h100:4
+#SBATCH --cpus-per-task=48
+#SBATCH --time=01:00:00
+#SBATCH --output=%x-%j.out
+#SBATCH --error=%x-%j.err
+set -o pipefail
 
-source fir_env.sh
+cd "$SLURM_SUBMIT_DIR"
+source tamia_env.sh || exit 1
+source assert_jamica.sh || exit 1
 
 export AMICA_N_ITER="${AMICA_N_ITER:-3000}"
 export AMICA_COMPUTE_DIPOLES="${AMICA_COMPUTE_DIPOLES:-1}"
 export AMICA_TIMING_VALID=1
-export AMICA_RESULTS_DIR="${DS4504_RESULTS_DIR:-/scratch/$USER/amica_ds004504_v3}"
-mkdir -p "$AMICA_RESULTS_DIR" "$AMICA_RESULTS_DIR/warmup"
+export AMICA_CHUNK_SIZE="${AMICA_CHUNK_SIZE:-auto}"
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
+unset JAX_COMPILATION_CACHE_DIR
 
-# Untimed lightweight warm-up (5 iters, dipoles off) into warmup/ with is_warmup=True.
-AMICA_IS_WARMUP=1 AMICA_COMPUTE_DIPOLES=0 python run_one_subject.py \
-    --subject "$SLURM_ARRAY_TASK_ID" \
-    --dataset ds004504 \
-    --backend jax \
-    --device gpu \
-    --n-iter 5 \
-    --n-components 15 \
-    --schema-version v3 \
-    --chunk-size "${AMICA_CHUNK_SIZE:-auto}" \
-    --output-dir "$AMICA_RESULTS_DIR/warmup"
+OUT_DIR="${DS4504_RESULTS_DIR:-/project/aip-kjerbi/$USER/jamica_paper_results/results/realeeg_f64/ds004504}"
+WARMUP_OUT="${OUT_DIR}/warmup"
+mkdir -p "$OUT_DIR" "$WARMUP_OUT"
 
-AMICA_IS_WARMUP=0 python run_one_subject.py \
-    --subject "$SLURM_ARRAY_TASK_ID" \
-    --dataset ds004504 \
-    --backend jax \
-    --device gpu \
-    --n-iter "$AMICA_N_ITER" \
-    --n-components 15 \
-    --schema-version v3 \
-    --chunk-size "${AMICA_CHUNK_SIZE:-auto}"
+TMP_WORK="${SLURM_TMPDIR:-/tmp}/realeeg_f64_ds004504_${SLURM_JOB_ID:-$$}"
+mkdir -p "$TMP_WORK"
+MANIFEST_JSON="${TMP_WORK}/tasks_ds004504_gpu.json"
+WARMUP_JSON="${TMP_WORK}/warmup_ds004504_gpu.json"
+
+python - "$MANIFEST_JSON" "$WARMUP_JSON" "$WARMUP_OUT" "$OUT_DIR" "$AMICA_N_ITER" "$AMICA_CHUNK_SIZE" "$AMICA_COMPUTE_DIPOLES" <<'PYGEN'
+import json, sys
+from pathlib import Path
+
+manifest_out, warmup_out, warmup_dir, out_dir, niter_s, chunk_s, dipoles = sys.argv[1:8]
+py_exe = sys.executable
+runner = str(Path("run_one_subject.py").resolve())
+
+warmup_tasks = [{
+    "task_id": "warmup_ds004504_sub37_f64",
+    "impl": "jamica_gpu",
+    "impl_idx": 0,
+    "round_idx": 0,
+    "is_warmup": True,
+    "env": {
+        "AMICA_COMPUTE_DIPOLES": "0",
+        "AMICA_IS_WARMUP": "1",
+        "AMICA_RESULTS_DIR": warmup_dir,
+        "XLA_PYTHON_CLIENT_PREALLOCATE": "false",
+    },
+    "cmd": [
+        py_exe, runner,
+        "--subject", "37", "--dataset", "ds004504",
+        "--backend", "jax", "--device", "gpu", "--n-iter", "5",
+        "--n-components", "15", "--schema-version", "v3",
+        "--chunk-size", chunk_s, "--output-dir", warmup_dir,
+    ],
+}]
+
+tasks = []
+for idx, subj in enumerate(range(37, 66)):
+    tasks.append({
+        "task_id": f"ds004504_sub{subj:02d}_f64",
+        "impl": "jamica_gpu",
+        "impl_idx": idx % 4,
+        "round_idx": idx // 4,
+        "env": {
+            "AMICA_COMPUTE_DIPOLES": dipoles,
+            "AMICA_IS_WARMUP": "0",
+            "AMICA_TIMING_VALID": "1",
+            "AMICA_RESULTS_DIR": out_dir,
+            "XLA_PYTHON_CLIENT_PREALLOCATE": "false",
+        },
+        "cmd": [
+            py_exe, runner,
+            "--subject", str(subj), "--dataset", "ds004504",
+            "--backend", "jax", "--device", "gpu", "--n-iter", niter_s,
+            "--n-components", "15", "--schema-version", "v3",
+            "--chunk-size", chunk_s, "--output-dir", out_dir,
+        ],
+    })
+
+Path(warmup_out).write_text(json.dumps(warmup_tasks, indent=2), encoding="utf-8")
+Path(manifest_out).write_text(json.dumps(tasks, indent=2), encoding="utf-8")
+PYGEN
+
+python packed_node_runner.py \
+    --mode gpu --n-gpus 4 --total-cores 48 --schedule pool \
+    --manifest "$WARMUP_JSON" \
+    --out-manifest "${WARMUP_OUT}/warmup_manifest_${SLURM_JOB_ID:-local}.json" \
+    --log-dir "${WARMUP_OUT}/slot_logs" \
+    --tmp-root "${TMP_WORK}/warmup"
+
+python packed_node_runner.py \
+    --mode gpu --n-gpus 4 --total-cores 48 --schedule pool \
+    --manifest "$MANIFEST_JSON" \
+    --out-manifest "${OUT_DIR}/batch_manifest_${SLURM_JOB_ID:-local}.json" \
+    --log-dir "${OUT_DIR}/slot_logs" \
+    --tmp-root "$TMP_WORK"
