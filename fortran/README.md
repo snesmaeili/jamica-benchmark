@@ -47,6 +47,14 @@ The benchmark reproduces the Fortran reference **from this vendored source**
   and `-O3 -march=native` pass all 25/25 CPU parity gates, while
   `-O3 -march=native` delivers 1.3×–2.9× speedup (`48.0 ms/iter` vs
   `140.7 ms/iter` on `ds004505 sub-01` 32 PCs).
+- **Patch-sensitivity alternative builds (`fir` job `8657449`, `fc30528`,
+  `-O3 -march=native`, `fix_init=0` manifest cells 26–27):**
+  - `amica17_seeding_only` (drops Fix #2 reduction guards and Fix #3 `comp_list`
+    init): sha256 `cee41f96f4819acfd5b74ee93b1b81dbe20f938dbba31f1eb5d87db311e4b9ec`
+  - `amica17_seeding_reduction_guards` (drops Fix #3 `comp_list` init only):
+    sha256 `7f1c683f581ae699e28546ac077e6519121faea9a0e0a634bc72fca487452d09`
+  See `docs/FORTRAN_VALIDATION_GUIDE.md` §3.1 for exact compile commands and
+  `slurm/parity/parity_campaign.sbatch` variant routing.
 - Dynamically linked against `fir`'s CVMFS `gentoo/2023` libraries — **runs on
   `fir` compute nodes only**, not a laptop.
 - **Binaries are not bit-reproducible across toolchains**, so this SHA is

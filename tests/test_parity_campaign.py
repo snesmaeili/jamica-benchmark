@@ -773,3 +773,37 @@ def test_fortran_read_posteriors_handles_rejected_rows(tmp_path):
     np.testing.assert_allclose(post[:, 3], [0.5, 0.5])
     np.testing.assert_allclose(post[:, mask].sum(axis=0), 1.0)
 
+
+def test_build_variant_cells_use_fix_init_zero_and_sbatch_routes_variants():
+    rows = list(manifest_rows())
+    by_id = {r["cell_id"]: r for r in rows}
+    for variant in ("seeding_only", "seeding_reduction_guards"):
+        cid = f"single_K3_newton_build_{variant}"
+        assert cid in by_id
+        assert int(by_id[cid]["fix_init"]) == 0
+        assert int(by_id[cid]["max_iter"]) == 2000
+        assert by_id[cid]["fortran_build_variant"] == variant
+
+    # CSV matches manifest_rows() fix_init values for cells 26-27
+    csv_path = REPO_ROOT / "manifests" / "parity_cells.csv"
+    with csv_path.open(newline="", encoding="utf-8") as handle:
+        csv_by_id = {r["cell_id"]: r for r in csv.DictReader(handle)}
+    for variant in ("seeding_only", "seeding_reduction_guards"):
+        cid = f"single_K3_newton_build_{variant}"
+        assert int(csv_by_id[cid]["fix_init"]) == 0
+
+    # parity_campaign.sbatch routes all 3 variants + pins their recorded SHA-256s
+    sbatch_txt = (REPO_ROOT / "slurm" / "parity" / "parity_campaign.sbatch").read_text(encoding="utf-8")
+    for tok in (
+        "fortran_build_variant",
+        "all_four_changes",
+        "seeding_only",
+        "seeding_reduction_guards",
+        "AMICA17_SEEDING_ONLY_BIN",
+        "AMICA17_SEEDING_GUARDS_BIN",
+        "cee41f96f4819acfd5b74ee93b1b81dbe20f938dbba31f1eb5d87db311e4b9ec",
+        "7f1c683f581ae699e28546ac077e6519121faea9a0e0a634bc72fca487452d09",
+    ):
+        assert tok in sbatch_txt, f"parity_campaign.sbatch missing {tok!r}"
+
+
