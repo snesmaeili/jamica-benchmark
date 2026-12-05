@@ -166,6 +166,29 @@ Every continuous gate enforces at least a `2×` safety margin over the worst obs
 | `model_weight_mean_absolute` | `7.216e-16` (`O2:multi_M3_K3_newton_seed0`) | `1.0e-04` | `1.39e11×` | Model weights `gm` |
 | `posterior_mean_absolute` | `5.551e-20` (`O3:multi_M3_K3_newton_seed2`) | `1.0e-04` | `1.80e15×` | Final-iterate recomputed posteriors |
 
+### 5.1 GPU-vs-Fortran Parity Validation (Cell 26: `gpu_K3_newton_no-reject`)
+
+Standalone GPU-vs-Fortran parity cell 26 (`gpu_K3_newton_no-reject`, `K=3`, Newton, no rejection, `fix_init=1`, `max_iter=200`) was executed on Compute Canada `tamia` in Slurm job **`892735`** (`COMPLETED`, `ExitCode 0:0`, `Elapsed 00:00:37`, `MaxRSS 1647752K`, peak GPU VRAM `1042 MiB`, `0.0411` bynode GPU-h; `fir` job `8456594` was cancelled prior to start after 21+ h pending priority):
+
+- **Cluster / node:** `tamia` (`--account=aip-kjerbi`, `--partition=gpubase_bynode_b1`, `--gpus-per-node=h100:4`, `--cpus-per-task=48`, `--mem=0`, `--time=00:10:00`), node `tg11301.tamia.ecpia.ca`, CPU `Intel(R) Xeon(R) Gold 6442Y`, GPU `NVIDIA H100 80GB HBM3` (driver `580.178.04`, CUDA `12.9`, `XLA_PYTHON_CLIENT_PREALLOCATE=false`, caches in `$SLURM_TMPDIR`).
+- **Software provenance:** `jamica @ 6d17dc7e9e174128403e970293b70f7fab54a295 (0.3.0)`, verified `11/11` strict stack match against the published `fir` lock (`StdEnv/2023 python/3.11 cuda/12.9`).
+- **Fortran reference binary:** `tamia`-native `amica17_tamia` built with `-O3 -march=native` (`sha256: d35d1f2dbcd435085f33428e31e1ab5bf48a7e61e2aab9fc8e08cb3252d98e1a`). Cross-checked against `fir` CPU job `8452383`: `data_sha256` exact match (`7e44f86080ad1703d5c81949faeef3433e5bab8745905ff2b64aa6c47386eee4`), `|tamia GPU jamica LL - fir Fortran O3 ref LL| = 2.148e-07` (`rel = 2.915e-07`).
+- **Timing:** Fortran CPU reference `4.530 s` (`22.65 ms/iter`), `jamica` H100 GPU `5.215 s` (`26.07 ms/iter`, including cold XLA JIT).
+- **Output JSON (`tamia`):** `/project/aip-kjerbi/hamza97/jamica_opt_bench/prA_parity_val/val_out_tamia_standalone/cells/gpu_K3_newton_no-reject.json` (`22242` bytes)
+- **Output JSON SHA-256:** `0c0eb764f886025568b5ad36d1285987c93d8b0fe9a2d780ca740908b3e5522f`
+- **Slurm logs (`tamia`):** `/project/aip-kjerbi/hamza97/jamica_opt_bench/prA_parity_val/tamia_gpu_standalone_892735.{out,err}`
+
+| Check | Status | Measured Value (`tamia 892735`) | Gate |
+|---|---|---|---|
+| `n_iter` | **PASS** | `200` / `200` (`n_iter_match = true`) | exact (`200`) |
+| `final_ll` | **PASS** | `rel = 2.416e-07` (`\|ΔLL\| = 1.781e-07`; cand `-0.737104771224694` vs ref `-0.737104593154301`) | `<= 1.0e-05` |
+| `ll_trajectory` | **PASS** | `max \|ΔLL(t)\| = 7.951e-07` (`mean = 8.220e-08`) | `<= 5.0e-04` |
+| `unmixing` | **PASS** | `min \|r\| = 0.9999999776` (`mean \|r\| = 0.9999999931`) | `>= 0.99999` |
+| `w_frobenius` | **PASS** | `W_aligned_frobenius_rel = 8.721e-05` | `<= 1.0e-03` |
+| `row_scale` | **PASS** | `[0.9999436, 1.0002781]` (`max \|scale - 1\| = 2.781e-04`) | `<= 1.0e-03` |
+| `center_c` | **PASS** | `c_max_abs_diff = 8.604e-18` | `<= 1.0e-06` |
+| `density` | **PASS** | `max nRMSE = 1.560e-03` (`alpha=1.254e-03`, `beta=1.560e-03`, `mu=4.757e-04`, `rho=3.317e-04`) | `<= 1.5e-02` |
+
 ---
 
 ## 6. Known Scope Boundaries

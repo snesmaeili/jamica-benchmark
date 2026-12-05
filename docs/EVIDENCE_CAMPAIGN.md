@@ -44,7 +44,7 @@ The manifest covers:
 - 1 independent-ZCA sphering + rectangular PCA synthetic cell (`category=single_model`; `8 ch -> pcakeep=4`)
 - 5 free-init single-model synthetic cells (`category=free_init`; `seeds 0..4`, reporting median/min/max spread)
 - 1 real-EEG rectangular PCA cell (`category=single_model`; `ds004505 sub-01`, `pcakeep=32 < n_channels`, independent ZCA sphering)
-- 1 GPU-vs-Fortran cell (`category=gpu`; `slurm/parity/parity_gpu.sbatch`, task index 26)
+- 1 GPU-vs-Fortran cell (`category=gpu`; `slurm/parity/parity_gpu.sbatch`, task index 26 — verified **8/8 PASS** on `tamia` H100 standalone job `892735`; see `docs/FORTRAN_VALIDATION_GUIDE.md` §5.1 for all measured values and SHA-256)
 
 Passing cells support claims only for those explicit configurations; manuscript tables report measured numerical metrics rather than pass counts (see `docs/FORTRAN_VALIDATION_GUIDE.md` §5 for gate calibration disclosure).
 
