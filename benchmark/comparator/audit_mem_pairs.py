@@ -93,7 +93,7 @@ def audit_mem_recheck_dir(root: Path, *, seed: int = 0) -> dict[str, Any]:
     """Audit all paired ``sub-*`` directories under ``root``."""
     pairs: list[dict[str, Any]] = []
     for sub_dir in sorted(root.glob("sub-*")):
-        if not sub_dir.is_dir():
+        if not sub_dir.is_dir() or sub_dir.name.lower() in ("warmup", "warmups"):
             continue
         subj = sub_dir.name
         full_p = sub_dir / f"amica_python_jax_{subj}_seed{seed}_result.json"
@@ -102,6 +102,8 @@ def audit_mem_recheck_dir(root: Path, *, seed: int = 0) -> dict[str, Any]:
             continue
         full_doc = json.loads(full_p.read_text(encoding="utf-8"))
         chunk_doc = json.loads(chunk_p.read_text(encoding="utf-8"))
+        if full_doc.get("is_warmup", False) or chunk_doc.get("is_warmup", False):
+            continue
         rec = compute_pair_parity(full_doc, chunk_doc)
         rec["subject"] = subj
         rec["full_json"] = str(full_p)

@@ -113,11 +113,12 @@ CACHED_NPZ="${AMICA_COMPARATOR_RESULTS}/${PREP_TAG}/input_${SUBJ_TAG}.npz"
 [ -f "$CACHED_NPZ" ] || { echo "FATAL: missing preprocessed input $CACHED_NPZ" >&2; exit 1; }
 
 MANIFEST_JSON="${TMP_WORK}/tasks_itercurve_gpu.json"
-python - "$MANIFEST_JSON" "$CACHED_NPZ" "$DS" "$SUBJ" "${AMICA_INPUT_LEVEL:-bids}" "$NCOMP" "$CHUNK" "$SEEDS" "$ITERS" <<'PYGEN'
+WARMUP_MANIFEST_JSON="${TMP_WORK}/prewarm_tasks_gpu.json"
+python - "$MANIFEST_JSON" "$WARMUP_MANIFEST_JSON" "$CACHED_NPZ" "$DS" "$SUBJ" "${AMICA_INPUT_LEVEL:-bids}" "$NCOMP" "$CHUNK" "$SEEDS" "$ITERS" <<'PYGEN'
 import json, sys
 from pathlib import Path
 
-manifest_out, cached_npz, ds, subj, level, ncomp, chunk, seeds_s, iters_s = sys.argv[1:10]
+manifest_out, warmup_out, cached_npz, ds, subj, level, ncomp, chunk, seeds_s, iters_s = sys.argv[1:11]
 gpu_impls = [
     "amica_python_jax_chunked",
     "amica_python_jax_mixed",
@@ -130,32 +131,48 @@ iters = [int(x) for x in iters_s.split() if x.strip()]
 py_exe = sys.executable
 script = str((Path("..") / "comparator" / "implementation_perf.py").resolve())
 
+def _build_cmd(keep: str, max_iter: int, seed: int, out_tag: str) -> list[str]:
+    skip = ["amica_python_numpy", "amica_python_jax", "scott_huberty_torch_daarem"] + [
+        x for x in gpu_impls if x != keep and x != "amica_python_jax_mixed"
+    ]
+    cmd = [
+        py_exe, script,
+        "--dataset", ds,
+        "--subject", str(subj),
+        "--input-level", level,
+        "--n-components", str(ncomp),
+        "--max-iter", str(max_iter),
+        "--seeds", str(seed),
+        "--cached-input", cached_npz,
+        "--no-summary",
+        "--amica-device", "gpu",
+        "--competitor-device", "gpu",
+        "--amica-chunk-size", chunk,
+        "--nvml-crosscheck",
+        "--out-tag", out_tag,
+        "--skip", *skip,
+    ]
+    if keep == "amica_python_jax_mixed":
+        cmd.append("--include-mixed")
+    return cmd
+
+# Untimed lightweight warm-up: ONE 5-iter fit per GPU impl into itercurve_gpu/warmup (is_warmup=True).
+warmup_tasks = []
+for impl_idx, keep in enumerate(gpu_impls):
+    warmup_tasks.append({
+        "task_id": f"warmup_{keep}",
+        "impl": keep,
+        "impl_idx": impl_idx,
+        "round_idx": 0,
+        "is_warmup": True,
+        "env": {"XLA_PYTHON_CLIENT_PREALLOCATE": "false", "AMICA_IS_WARMUP": "1"},
+        "cmd": _build_cmd(keep, 5, 999, "itercurve_gpu/warmup"),
+    })
+
 tasks = []
 for r_idx, seed in enumerate(seeds):
     for it in sorted(iters, reverse=True):
         for impl_idx, keep in enumerate(gpu_impls):
-            skip = ["amica_python_numpy", "amica_python_jax", "scott_huberty_torch_daarem"] + [
-                x for x in gpu_impls if x != keep and x != "amica_python_jax_mixed"
-            ]
-            cmd = [
-                py_exe, script,
-                "--dataset", ds,
-                "--subject", str(subj),
-                "--input-level", level,
-                "--n-components", str(ncomp),
-                "--max-iter", str(it),
-                "--seeds", str(seed),
-                "--cached-input", cached_npz,
-                "--no-summary",
-                "--amica-device", "gpu",
-                "--competitor-device", "gpu",
-                "--amica-chunk-size", chunk,
-                "--nvml-crosscheck",
-                "--out-tag", f"itercurve_gpu/iter{it}",
-                "--skip", *skip,
-            ]
-            if keep == "amica_python_jax_mixed":
-                cmd.append("--include-mixed")
             tasks.append({
                 "task_id": f"{keep}_iter{it}_seed{seed}",
                 "impl": keep,
@@ -164,17 +181,19 @@ for r_idx, seed in enumerate(seeds):
                 "max_iter": it,
                 "seed": seed,
                 "env": {"XLA_PYTHON_CLIENT_PREALLOCATE": "false"},
-                "cmd": cmd,
+                "cmd": _build_cmd(keep, it, seed, f"itercurve_gpu/iter{it}"),
             })
 
+Path(warmup_out).write_text(json.dumps(warmup_tasks, indent=2), encoding="utf-8")
 Path(manifest_out).write_text(json.dumps(tasks, indent=2), encoding="utf-8")
-print(f"[submit_iter_curve_gpu] generated {len(tasks)} packed TamIA GPU tasks -> {manifest_out}")
+print(f"[submit_iter_curve_gpu] generated {len(warmup_tasks)} warmup + {len(tasks)} timed TamIA GPU tasks -> {manifest_out}")
 PYGEN
 
 python "$SLURM_SUBMIT_DIR/packed_node_runner.py" \
     --mode gpu \
     --n-gpus 4 \
     --total-cores 48 \
+    --warmup-manifest "$WARMUP_MANIFEST_JSON" \
     --manifest "$MANIFEST_JSON" \
     --out-manifest "${AMICA_COMPARATOR_RESULTS}/itercurve_gpu/batch_manifest_gpu_${SLURM_JOB_ID:-local}.json" \
     --log-dir "${AMICA_COMPARATOR_RESULTS}/itercurve_gpu/slot_logs" \

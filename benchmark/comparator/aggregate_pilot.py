@@ -57,12 +57,18 @@ SUBJECT_RE = re.compile(r"sub-(\d+)")
 SEED_RE = re.compile(r"_seed(\d+)_result\.json$")
 
 
+def _is_warmup(path: Path, doc: dict | None = None) -> bool:
+    if any(part.lower() in ("warmup", "warmups") for part in path.parts) or path.name.lower().startswith("warmup_"):
+        return True
+    return bool(isinstance(doc, dict) and doc.get("is_warmup", False))
+
+
 def discover_subject_dirs(root: Path, subjects: list[int] | None) -> list[Path]:
     out = []
     if not root.exists():
         return out
     for child in sorted(root.iterdir()):
-        if not child.is_dir():
+        if not child.is_dir() or child.name.lower() in ("warmup", "warmups"):
             continue
         if not any(child.glob("*_result.json")):
             continue
@@ -77,10 +83,10 @@ def discover_subject_dirs(root: Path, subjects: list[int] | None) -> list[Path]:
 
 
 def discover_impl_jsons(subject_dir: Path) -> list[Path]:
-    """All per-impl result JSONs (excludes aggregated implementation_perf_*.json)."""
+    """All per-impl result JSONs (excludes aggregated implementation_perf_*.json and warm-up files)."""
     return sorted(
         p for p in subject_dir.glob("*_result.json")
-        if not p.name.startswith("implementation_perf")
+        if not p.name.startswith("implementation_perf") and not _is_warmup(p)
     )
 
 
@@ -161,6 +167,8 @@ def main() -> None:
 
         for jp in discover_impl_jsons(sd):
             res = load_impl_result(jp)
+            if _is_warmup(jp, res):
+                continue
             impl = res.get("implementation", jp.stem)
             if include_impls is not None and impl not in include_impls:
                 print(f"  skip {subject_tag}/{impl} (not in --impls allowlist)")

@@ -93,17 +93,38 @@ done
 TMP_WORK="${SLURM_TMPDIR:-/tmp}/iter65k_cpu_${SLURM_JOB_ID:-$$}_${SLURM_ARRAY_TASK_ID:-0}"
 mkdir -p "$TMP_WORK"
 MANIFEST_JSON="${TMP_WORK}/tasks_iter65k_cpu.json"
+WARMUP_MANIFEST_JSON="${TMP_WORK}/warmup_iter65k_cpu.json"
 
-python - "$MANIFEST_JSON" "$SUBJECTS" "$SWEEP_IMPLS" "$ITER_BUDGETS" "$FIXED_BLOCK" "${AMICA_INPUT_LEVEL:-bids}" "$SWEEP_RESULTS_DIR" <<'PYGEN'
+python - "$MANIFEST_JSON" "$WARMUP_MANIFEST_JSON" "$SUBJECTS" "$SWEEP_IMPLS" "$ITER_BUDGETS" "$FIXED_BLOCK" "${AMICA_INPUT_LEVEL:-bids}" "$SWEEP_RESULTS_DIR" <<'PYGEN'
 import json, sys
 from pathlib import Path
 
-manifest_out, subj_s, impls_s, iters_s, block_s, level, out_root = sys.argv[1:8]
+manifest_out, warmup_out, subj_s, impls_s, iters_s, block_s, level, out_root = sys.argv[1:9]
 subjects = [int(s) for s in subj_s.split() if s.strip()]
 impls = [x.strip() for x in impls_s.split(",") if x.strip()]
 iters = sorted([int(x) for x in iters_s.split(",") if x.strip()], reverse=True)
 py_exe = sys.executable
 cell_script = str(Path("chunk_sweep_cell.py").resolve())
+
+# Untimed lightweight warm-up: ONE 5-iter fit per impl on this node into cpu/warmup/ (is_warmup=True).
+warmup_tasks = []
+for impl_idx, impl in enumerate(impls):
+    warmup_tasks.append({
+        "task_id": f"warmup_sub{subjects[0]:02d}_{impl}",
+        "impl": impl,
+        "impl_idx": impl_idx,
+        "round_idx": 0,
+        "is_warmup": True,
+        "env": {"AMICA_IS_WARMUP": "1"},
+        "cmd": [
+            py_exe, cell_script,
+            "--dataset", "ds004505", "--subject", str(subjects[0]),
+            "--input-level", level, "--n-components", "64",
+            "--device", "cpu", "--max-iter", "5", "--seed", "999",
+            "--impls", impl, "--chunks", block_s, "--ladder-iters", "",
+            "--out-root", out_root, "--no-manifest", "--is-warmup",
+        ],
+    })
 
 tasks = []
 # Slowest iteration budgets first; rotate impl <-> 64-core slot across (subject, budget).
@@ -125,14 +146,16 @@ for s_idx, subj in enumerate(subjects):
                 ],
             })
 
+Path(warmup_out).write_text(json.dumps(warmup_tasks, indent=2), encoding="utf-8")
 Path(manifest_out).write_text(json.dumps(tasks, indent=2), encoding="utf-8")
-print(f"[submit_iter_sweep_65k_cpu] generated {len(tasks)} packed 64-core tasks -> {manifest_out}")
+print(f"[submit_iter_sweep_65k_cpu] generated {len(warmup_tasks)} warmup + {len(tasks)} timed 64-core tasks -> {manifest_out}")
 PYGEN
 
 python "$SLURM_SUBMIT_DIR/../packed_node_runner.py" \
     --mode cpu \
     --threads "$AMICA_THREADS" \
     --schedule pool \
+    --warmup-manifest "$WARMUP_MANIFEST_JSON" \
     --manifest "$MANIFEST_JSON" \
     --out-manifest "${SWEEP_RESULTS_DIR}/cpu/batch_manifest_iter65k_node${SLURM_ARRAY_TASK_ID:-0}_${SLURM_JOB_ID:-local}.json" \
     --log-dir "${SWEEP_RESULTS_DIR}/cpu/slot_logs_iter65k_node${SLURM_ARRAY_TASK_ID:-0}" \

@@ -119,6 +119,12 @@ def verify_provenance_homogeneity(rows: list[dict]) -> None:
                 )
 
 
+def _is_warmup(path: Path, doc: dict | None = None) -> bool:
+    if any(part.lower() in ("warmup", "warmups") for part in path.parts) or path.name.lower().startswith("warmup_"):
+        return True
+    return bool(isinstance(doc, dict) and doc.get("is_warmup", False))
+
+
 def load_cells(root: Path) -> list[dict]:
     rows = []
     for device in ("gpu", "cpu"):
@@ -126,10 +132,14 @@ def load_cells(root: Path) -> list[dict]:
         if not ddir.is_dir():
             continue
         for cell_dir in sorted(ddir.iterdir()):
+            if cell_dir.name.lower() in ("warmup", "warmups"):
+                continue
             m = CELL_RE.match(cell_dir.name)
             if not m:
                 continue
             for f in sorted(cell_dir.glob("*_result.json")):
+                if _is_warmup(f):
+                    continue
                 rm = RES_RE.match(f.name)
                 if not rm:
                     continue
@@ -137,6 +147,8 @@ def load_cells(root: Path) -> list[dict]:
                     d = json.loads(f.read_text(encoding="utf-8"))
                 except Exception as e:
                     print(f"[agg] unreadable {f}: {e}")
+                    continue
+                if _is_warmup(f, d):
                     continue
                 if "error" in d:
                     print(f"[agg] error cell {f}: {d.get('error')}")

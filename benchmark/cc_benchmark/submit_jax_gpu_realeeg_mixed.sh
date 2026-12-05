@@ -76,16 +76,48 @@ mkdir -p "$OUT_DIR"
 TMP_WORK="${SLURM_TMPDIR:-/tmp}/realeeg_mixed_${DS}_${SLURM_JOB_ID:-$$}"
 mkdir -p "$TMP_WORK"
 MANIFEST_JSON="${TMP_WORK}/tasks_realeeg_mixed_${DS}.json"
+WARMUP_MANIFEST_JSON="${TMP_WORK}/warmup_realeeg_mixed_${DS}.json"
+WARMUP_OUT="${OUT_DIR}/warmup"
+mkdir -p "$WARMUP_OUT"
 
-python - "$MANIFEST_JSON" "$DS" "$SUB_START" "$SUB_END" "$NCOMP" "$AMICA_N_ITER" "$AMICA_CHUNK_SIZE" "$OUT_DIR" "$INPUT_LEVEL_FLAG" <<'PYGEN'
+python - "$MANIFEST_JSON" "$WARMUP_MANIFEST_JSON" "$WARMUP_OUT" "$DS" "$SUB_START" "$SUB_END" "$NCOMP" "$AMICA_N_ITER" "$AMICA_CHUNK_SIZE" "$OUT_DIR" "$INPUT_LEVEL_FLAG" <<'PYGEN'
 import json, shlex, sys
 from pathlib import Path
 
-manifest_out, ds, s0_s, s1_s, ncomp_s, niter_s, chunk_s, out_dir, extra_flag = sys.argv[1:10]
+manifest_out, warmup_out, warmup_dir, ds, s0_s, s1_s, ncomp_s, niter_s, chunk_s, out_dir, extra_flag = sys.argv[1:12]
 s0, s1 = int(s0_s), int(s1_s)
 py_exe = sys.executable
 runner = str(Path("run_one_subject.py").resolve())
 extra_toks = shlex.split(extra_flag) if extra_flag.strip() else []
+
+# Untimed lightweight warm-up: ONE 5-iter mixed-precision fit on this node into warmup/ (is_warmup=True).
+warmup_tasks = [{
+    "task_id": f"warmup_{ds}_sub{s0:02d}_mixed",
+    "impl": "jamica_mixed",
+    "impl_idx": 0,
+    "round_idx": 0,
+    "is_warmup": True,
+    "env": {
+        "AMICA_COMPUTE_DIPOLES": "0",
+        "AMICA_IS_WARMUP": "1",
+        "AMICA_RESULTS_DIR": warmup_dir,
+        "XLA_PYTHON_CLIENT_PREALLOCATE": "false",
+    },
+    "cmd": [
+        py_exe, runner,
+        "--subject", str(s0),
+        "--dataset", ds,
+        "--backend", "jax",
+        "--device", "gpu",
+        "--dtype", "mixed",
+        "--n-iter", "5",
+        "--n-components", ncomp_s,
+        "--schema-version", "v3",
+        "--chunk-size", chunk_s,
+        "--output-dir", warmup_dir,
+        *extra_toks,
+    ],
+}]
 
 tasks = []
 for idx, subj in enumerate(range(s0, s1 + 1)):
@@ -116,16 +148,18 @@ for idx, subj in enumerate(range(s0, s1 + 1)):
         "cmd": cmd,
     })
 
+Path(warmup_out).write_text(json.dumps(warmup_tasks, indent=2), encoding="utf-8")
 Path(manifest_out).write_text(json.dumps(tasks, indent=2), encoding="utf-8")
-print(f"[submit_jax_gpu_realeeg_mixed] generated {len(tasks)} packed TamIA GPU tasks for {ds} -> {manifest_out}")
+print(f"[submit_jax_gpu_realeeg_mixed] generated {len(warmup_tasks)} warmup + {len(tasks)} timed TamIA GPU tasks for {ds} -> {manifest_out}")
 PYGEN
 
-echo "=== Whole-node packed TamIA GPU realeeg_mixed ($DS sub-$SUB_START..$SUB_END, NCOMP=$NCOMP, dipoles=1, NVML 50 ms) ==="
+echo "=== Whole-node packed TamIA GPU realeeg_mixed ($DS sub-$SUB_START..$SUB_END, NCOMP=$NCOMP, dipoles=1, NVML 50 ms, warmup=1) ==="
 python packed_node_runner.py \
     --mode gpu \
     --n-gpus 4 \
     --total-cores 48 \
     --schedule pool \
+    --warmup-manifest "$WARMUP_MANIFEST_JSON" \
     --manifest "$MANIFEST_JSON" \
     --out-manifest "${OUT_DIR}/batch_manifest_${DS}_${SLURM_JOB_ID:-local}.json" \
     --log-dir "${OUT_DIR}/slot_logs_${DS}" \

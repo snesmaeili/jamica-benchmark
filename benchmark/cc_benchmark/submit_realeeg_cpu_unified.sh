@@ -57,20 +57,63 @@ N_SHARDS="${UNIFIED_N_SHARDS:-2}"
 TMP_WORK="${SLURM_TMPDIR:-/tmp}/realeeg_cpu_unified_${SLURM_JOB_ID:-$$}_s${SHARD}"
 mkdir -p "$TMP_WORK"
 MANIFEST_JSON="${TMP_WORK}/tasks_realeeg_cpu_unified_s${SHARD}.json"
+WARMUP_MANIFEST_JSON="${TMP_WORK}/warmup_realeeg_cpu_unified_s${SHARD}.json"
+WARMUP_OUT="${OUT_DS4505}/warmup/shard_${SHARD}"
+mkdir -p "$WARMUP_OUT"
 
-python - "$MANIFEST_JSON" "$SHARD" "$N_SHARDS" "$OUT_DS4505" "$OUT_DS4504" "$OUT_DS4621" "$AMICA_N_ITER" "$AMICA_SEED" "$AMICA_CHUNK_SIZE" "$AMICA_INPUT_LEVEL" <<'PYGEN'
+python - "$MANIFEST_JSON" "$WARMUP_MANIFEST_JSON" "$WARMUP_OUT" "$SHARD" "$N_SHARDS" "$OUT_DS4505" "$OUT_DS4504" "$OUT_DS4621" "$AMICA_N_ITER" "$AMICA_SEED" "$AMICA_CHUNK_SIZE" "$AMICA_INPUT_LEVEL" <<'PYGEN'
 import json, os, sys
 from pathlib import Path
 
 (
-    manifest_out, shard_s, nshards_s,
+    manifest_out, warmup_out, warmup_dir, shard_s, nshards_s,
     out_4505, out_4504, out_4621,
     n_iter, seed, chunk_size, input_level,
-) = sys.argv[1:11]
+) = sys.argv[1:13]
 shard, nshards = int(shard_s), int(nshards_s)
 py_exe = sys.executable
 run_one = str(Path("run_one_subject.py").resolve())
 bids_4505 = os.environ.get("BIDS_ROOT_DS4505", "")
+
+# Untimed lightweight warm-up: ONE fit per method on this node (5 iters AMICA / 10 iters MNE)
+# written strictly into warmup/ with AMICA_IS_WARMUP=1 & dipoles disabled so warm-up is fast (~15 s)
+# and excluded from every aggregator.
+w_subj = 1 if shard == 0 else 2
+warmup_tasks = [
+    {
+        "task_id": f"warmup_jamica_jax_cpu_s{shard}",
+        "impl": "jamica_jax_cpu", "impl_idx": 0, "round_idx": 0, "is_warmup": True,
+        "env": {"JAX_PLATFORMS": "cpu", "AMICA_THREADS": "4", "AMICA_IS_WARMUP": "1", "AMICA_COMPUTE_DIPOLES": "0", "AMICA_RESULTS_DIR": warmup_dir},
+        "cmd": [py_exe, run_one, "--subject", str(w_subj), "--dataset", "ds004505", "--backend", "jax", "--device", "cpu", "--dtype", "float64", "--n-iter", "5", "--n-components", "64", "--random-state", "999", "--input-level", input_level, "--schema-version", "v3", "--chunk-size", chunk_size, "--output-dir", warmup_dir],
+    },
+    {
+        "task_id": f"warmup_jamica_numpy_cpu_s{shard}",
+        "impl": "jamica_numpy_cpu", "impl_idx": 1, "round_idx": 0, "is_warmup": True,
+        "env": {"JAMICA_NO_JAX": "1", "JAX_PLATFORMS": "cpu", "AMICA_THREADS": "4", "AMICA_IS_WARMUP": "1", "AMICA_COMPUTE_DIPOLES": "0", "AMICA_RESULTS_DIR": warmup_dir},
+        "cmd": [py_exe, run_one, "--subject", str(w_subj), "--dataset", "ds004505", "--backend", "numpy", "--device", "cpu", "--dtype", "float64", "--n-iter", "5", "--n-components", "64", "--random-state", "999", "--input-level", input_level, "--schema-version", "v3", "--chunk-size", chunk_size, "--output-dir", warmup_dir],
+    },
+    {
+        "task_id": f"warmup_jamica_numpy_mixed_s{shard}",
+        "impl": "jamica_numpy_mixed", "impl_idx": 2, "round_idx": 0, "is_warmup": True,
+        "env": {"JAMICA_NO_JAX": "1", "JAX_PLATFORMS": "cpu", "AMICA_THREADS": "4", "AMICA_IS_WARMUP": "1", "AMICA_COMPUTE_DIPOLES": "0", "AMICA_RESULTS_DIR": warmup_dir},
+        "cmd": [py_exe, run_one, "--subject", str(w_subj), "--dataset", "ds004505", "--backend", "numpy", "--device", "cpu", "--dtype", "mixed", "--n-iter", "5", "--n-components", "64", "--random-state", "999", "--input-level", input_level, "--schema-version", "v3", "--chunk-size", chunk_size, "--output-dir", warmup_dir],
+    },
+]
+for m_i, meth in enumerate(("picard", "infomax", "fastica"), start=3):
+    w_cmd = [
+        py_exe, "-m", "amica_python.benchmark.comparators",
+        "--subject", str(w_subj), "--dataset", "ds004505", "--method", meth,
+        "--output-dir", warmup_dir, "--input-level", input_level,
+        "--n-components", "64", "--random-state", "999", "--max-iter", "10",
+    ]
+    if bids_4505:
+        w_cmd.extend(["--bids-root", bids_4505])
+    warmup_tasks.append({
+        "task_id": f"warmup_{meth}_s{shard}",
+        "impl": meth, "impl_idx": m_i, "round_idx": 0, "is_warmup": True,
+        "env": {"AMICA_THREADS": "4", "AMICA_IS_WARMUP": "1", "AMICA_COMPUTE_DIPOLES": "0", "AMICA_RESULTS_DIR": warmup_dir},
+        "cmd": w_cmd,
+    })
 
 # Longest tasks first (LPT pool order) with methods interleaved across shards (subj % nshards == shard).
 tasks = []
@@ -164,14 +207,16 @@ for subj in range(37, 66):
         ]
         _add(f"ds004504_sub{subj:02d}_{meth}", meth, cmd, {"AMICA_THREADS": "4", "AMICA_RESULTS_DIR": out_4504})
 
+Path(warmup_out).write_text(json.dumps(warmup_tasks, indent=2), encoding="utf-8")
 Path(manifest_out).write_text(json.dumps(tasks, indent=2), encoding="utf-8")
-print(f"[submit_realeeg_cpu_unified] shard {shard}/{nshards}: {len(tasks)} interleaved T=4 tasks -> {manifest_out}")
+print(f"[submit_realeeg_cpu_unified] shard {shard}/{nshards}: {len(warmup_tasks)} warmup + {len(tasks)} timed interleaved T=4 tasks -> {manifest_out}")
 PYGEN
 
 python "$SLURM_SUBMIT_DIR/packed_node_runner.py" \
     --mode cpu \
     --threads "$AMICA_THREADS" \
     --schedule pool \
+    --warmup-manifest "$WARMUP_MANIFEST_JSON" \
     --manifest "$MANIFEST_JSON" \
     --out-manifest "${OUT_DS4505}/batch_manifest_realeeg_unified_s${SHARD}_${SLURM_JOB_ID:-local}.json" \
     --log-dir "${OUT_DS4505}/slot_logs_unified_s${SHARD}" \

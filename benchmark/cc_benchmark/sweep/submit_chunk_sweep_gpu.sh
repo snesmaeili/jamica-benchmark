@@ -105,17 +105,42 @@ JAX_PLATFORMS=cpu python chunk_sweep_cell.py \
 TMP_WORK="${SLURM_TMPDIR:-/tmp}/sweep_gpu_${SLURM_JOB_ID:-$$}_sub${SUBJ}"
 mkdir -p "$TMP_WORK"
 MANIFEST_JSON="${TMP_WORK}/tasks_sweep_gpu_sub${SUBJ}.json"
+WARMUP_MANIFEST_JSON="${TMP_WORK}/warmup_sweep_gpu_sub${SUBJ}.json"
 
-python - "$MANIFEST_JSON" "$SUBJ" "$SWEEP_IMPLS" "$CHUNKS" "${AMICA_INPUT_LEVEL:-bids}" "$SWEEP_RESULTS_DIR" <<'PYGEN'
+python - "$MANIFEST_JSON" "$WARMUP_MANIFEST_JSON" "$SUBJ" "$SWEEP_IMPLS" "$CHUNKS" "${AMICA_INPUT_LEVEL:-bids}" "$SWEEP_RESULTS_DIR" <<'PYGEN'
 import json, sys
 from pathlib import Path
 
-manifest_out, subj_s, impls_s, chunks_s, level, out_root = sys.argv[1:7]
+manifest_out, warmup_out, subj_s, impls_s, chunks_s, level, out_root = sys.argv[1:8]
 subj = int(subj_s)
 impls = [x.strip() for x in impls_s.split(",") if x.strip()]
 chunks = [x.strip() for x in chunks_s.split(",") if x.strip()]
 py_exe = sys.executable
 cell_script = str(Path("chunk_sweep_cell.py").resolve())
+
+# Untimed lightweight warm-up: ONE 5-iter fit per GPU impl at block=65536 into gpu/warmup/ (is_warmup=True).
+warmup_tasks = []
+for impl_idx, impl in enumerate(impls):
+    warmup_tasks.append({
+        "task_id": f"warmup_sub{subj:02d}_{impl}",
+        "impl": impl,
+        "impl_idx": impl_idx,
+        "round_idx": 0,
+        "is_warmup": True,
+        "env": {
+            "XLA_PYTHON_CLIENT_PREALLOCATE": "false",
+            "AMICA_NVML_CROSSCHECK": "1",
+            "AMICA_IS_WARMUP": "1",
+        },
+        "cmd": [
+            py_exe, cell_script,
+            "--dataset", "ds004505", "--subject", str(subj),
+            "--input-level", level, "--n-components", "64",
+            "--device", "gpu", "--max-iter", "5", "--seed", "999",
+            "--impls", impl, "--chunks", "65536", "--ladder-iters", "",
+            "--out-root", out_root, "--no-manifest", "--is-warmup",
+        ],
+    })
 
 tasks = []
 # Order slowest block first (1024 -> full) and rotate impl <-> GPU across blocks.
@@ -140,8 +165,9 @@ for c_idx, ch in enumerate(chunks):
             ],
         })
 
+Path(warmup_out).write_text(json.dumps(warmup_tasks, indent=2), encoding="utf-8")
 Path(manifest_out).write_text(json.dumps(tasks, indent=2), encoding="utf-8")
-print(f"[submit_chunk_sweep_gpu] generated {len(tasks)} packed TamIA GPU tasks for sub-{subj:02d} -> {manifest_out}")
+print(f"[submit_chunk_sweep_gpu] generated {len(warmup_tasks)} warmup + {len(tasks)} timed TamIA GPU tasks for sub-{subj:02d} -> {manifest_out}")
 PYGEN
 
 python "$SLURM_SUBMIT_DIR/../packed_node_runner.py" \
@@ -149,6 +175,7 @@ python "$SLURM_SUBMIT_DIR/../packed_node_runner.py" \
     --n-gpus 4 \
     --total-cores 48 \
     --schedule pool \
+    --warmup-manifest "$WARMUP_MANIFEST_JSON" \
     --manifest "$MANIFEST_JSON" \
     --out-manifest "${SWEEP_RESULTS_DIR}/gpu/batch_manifest_sub$(printf '%02d' "$SUBJ")_${SLURM_JOB_ID:-local}.json" \
     --log-dir "${SWEEP_RESULTS_DIR}/gpu/slot_logs_sub$(printf '%02d' "$SUBJ")" \

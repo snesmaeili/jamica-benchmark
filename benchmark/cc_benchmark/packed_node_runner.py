@@ -232,6 +232,8 @@ def default_rotation_stride(n_slots: int) -> int:
         return 1
     if n_slots in (3, 4):
         return 1
+    if n_slots == 8:
+        return 3  # coprime to 8; hops across NUMA domains and both sockets on fir (1-per-NUMA)
     if n_slots == 24:
         return 5  # coprime to 24 and 3 (hops across both CCDs and NUMA domains)
     if n_slots == 48:
@@ -967,6 +969,8 @@ def main() -> int:
     ap.add_argument("--ccd-size", type=int, default=FIR_CCD_SIZE)
     ap.add_argument("--n-gpus", type=int, default=TAMIA_N_GPUS)
     ap.add_argument("--manifest", type=Path, help="Input JSON list of task dicts")
+    ap.add_argument("--warmup-manifest", type=Path, default=None,
+                    help="Optional JSON list of untimed warm-up tasks run once per impl before --manifest (AMICA_IS_WARMUP=1)")
     ap.add_argument("--out-manifest", type=Path, help="Output batch provenance JSON path")
     ap.add_argument("--log-dir", type=Path, default=None)
     ap.add_argument("--tmp-root", type=Path, default=None)
@@ -1006,6 +1010,42 @@ def main() -> int:
     tmp_root = args.tmp_root or Path(os.environ.get("SLURM_TMPDIR") or tempfile.gettempdir()) / "packed_slots"
     log_dir = args.log_dir or (args.out_manifest.parent / "slot_logs" if args.out_manifest else tmp_root / "logs")
 
+    warmup_summary = None
+    if args.warmup_manifest is not None:
+        raw_warmup = json.loads(args.warmup_manifest.read_text(encoding="utf-8"))
+        if not isinstance(raw_warmup, list):
+            raise ValueError("warmup manifest JSON must be a list of task objects")
+        warmup_tasks = []
+        for wt in raw_warmup:
+            wt_copy = dict(wt)
+            wt_env = dict(wt_copy.get("env") or {})
+            wt_env["AMICA_IS_WARMUP"] = "1"
+            wt_copy["env"] = wt_env
+            wt_copy["is_warmup"] = True
+            warmup_tasks.append(wt_copy)
+        warmup_summary = run_packed_waves(
+            warmup_tasks,
+            slots,
+            tmp_root=tmp_root / "warmup",
+            log_dir=log_dir / "warmup",
+            fill_idle_slots=False,
+            soak_python=args.soak_python,
+            dry_run=args.dry_run,
+            stride=args.stride,
+        )
+        print(
+            f"[packed_node_runner] warmup mode={warmup_summary['mode']} slots={warmup_summary['n_slots']} "
+            f"tasks={warmup_summary['n_tasks']} failed={warmup_summary['any_failed']}"
+        )
+        if warmup_summary["any_failed"] and not args.dry_run:
+            if args.out_manifest:
+                args.out_manifest.parent.mkdir(parents=True, exist_ok=True)
+                args.out_manifest.write_text(
+                    json.dumps({"warmup": warmup_summary, "any_failed": True, "tasks": []}, indent=2),
+                    encoding="utf-8",
+                )
+            return 1
+
     runner_fn = run_packed_pool if args.schedule == "pool" else run_packed_waves
     summary = runner_fn(
         tasks,
@@ -1017,6 +1057,8 @@ def main() -> int:
         dry_run=args.dry_run,
         stride=args.stride,
     )
+    if warmup_summary is not None:
+        summary["warmup"] = warmup_summary
     if args.out_manifest:
         args.out_manifest.parent.mkdir(parents=True, exist_ok=True)
         args.out_manifest.write_text(json.dumps(summary, indent=2), encoding="utf-8")

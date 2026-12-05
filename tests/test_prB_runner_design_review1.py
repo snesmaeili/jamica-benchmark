@@ -2022,6 +2022,151 @@ def test_items4_5_6_caps_table_s5_deleted_mne_ica_and_unified_realeeg_cpu(tmp_pa
         assert tok in uni, f"submit_realeeg_cpu_unified.sh missing {tok}"
 
 
+def test_numa8_iter_curve_fortran_alone_warmup_and_4c48_interference(tmp_path):
+    """Items 1-4: 8/node NUMA-isolated iter curves, Fortran alone, untimed warm-up exclusion in all aggregators, and 4c48 interference."""
+    pnr = _load_mod("_prb_pnr_numa8_items", CC_BENCH / "packed_node_runner.py")
+    ic = _load_mod("_prb_ic_4c48", CC_BENCH / "interference_check.py", extra_sys_paths=(CC_BENCH, REPO))
+    agg_sweep = _load_mod("_prb_agg_sweep_wu", SWEEP / "aggregate_chunk_sweep.py")
+    agg_pilot = _load_mod("_prb_agg_pilot_wu", COMPARATOR / "aggregate_pilot.py", extra_sys_paths=(COMPARATOR,))
+    amf = _load_mod("_prb_amf_wu", COMPARATOR / "audit_mixed_vs_f64.py", extra_sys_paths=(COMPARATOR,))
+    amp = _load_mod("_prb_amp_wu", COMPARATOR / "audit_mem_pairs.py", extra_sys_paths=(COMPARATOR,))
+    bmt = _load_mod("_prb_bmt_wu", COMPARATOR / "build_mem_table.py")
+
+    # 1) packed_node_runner --threads 8 --ccd-stride 3 yields exact 8 NUMA-isolated slots (1 CCD per NUMA domain)
+    numa8 = pnr.build_cpu_pinning_map(threads_per_run=8, ccd_stride=3)
+    assert len(numa8) == 8
+    assert [s.cpu_range for s in numa8] == [
+        "0-7", "24-31", "48-55", "72-79", "96-103", "120-127", "144-151", "168-175"
+    ]
+    assert [s.numa_node for s in numa8] == list(range(8))
+    assert pnr.default_rotation_stride(8) == 3
+
+    # 2) submit_iter_curve_cpu.sh & submit_iter_curve_extra_cpu.sh use 8/node (--ccd-stride 3),
+    #    run Fortran sequentially ALONE in Phase 2, and run untimed warm-up first.
+    for rel, expected_time in (
+        ("submit_iter_curve_cpu.sh", "#SBATCH --time=08:00:00"),
+        ("submit_iter_curve_extra_cpu.sh", "#SBATCH --time=03:00:00"),
+    ):
+        txt = (CC_BENCH / rel).read_text(encoding="utf-8")
+        assert expected_time in txt, f"{rel} missing {expected_time}"
+        assert "--ccd-stride 3" in txt, f"{rel} must use 1-per-NUMA --ccd-stride 3"
+        assert "--warmup-manifest" in txt, f"{rel} must run untimed warm-up manifest"
+        assert "Phase 2: Fortran AMICA 1.7" in txt and "--physcpubind=0-7" in txt
+        assert "AMICA_IS_WARMUP=1" in txt
+
+    # 3) Every active timing script invokes untimed warm-up before timed fits
+    for p in (
+        CC_BENCH / "submit_iter_curve_gpu.sh",
+        CC_BENCH / "submit_iter_curve_extra_gpu.sh",
+        CC_BENCH / "submit_realeeg_cpu_unified.sh",
+        CC_BENCH / "submit_jax_gpu_realeeg_mixed.sh",
+        CC_BENCH / "submit_jax_cpu_v3.sh",
+        CC_BENCH / "submit_numpy_cpu_v3.sh",
+        SWEEP / "submit_chunk_sweep_cpu.sh",
+        SWEEP / "submit_chunk_sweep_cpu_fortran.sh",
+        SWEEP / "submit_chunk_sweep_gpu.sh",
+        SWEEP / "submit_iter_sweep_65k_cpu.sh",
+        SWEEP / "submit_iter_sweep_65k_cpu_fortran.sh",
+        SWEEP / "submit_iter_sweep_65k_gpu.sh",
+        SWEEP / "submit_numpy_sweep_optA_cpu.sh",
+    ):
+        txt = p.read_text(encoding="utf-8")
+        assert "--warmup-manifest" in txt and "AMICA_IS_WARMUP" in txt, f"{p.name} missing untimed warm-up"
+
+    for p in (
+        CC_BENCH / "submit_jax_gpu_v3.sh",
+        CC_BENCH / "submit_jax_gpu_ds004504.sh",
+        CC_BENCH / "submit_jax_gpu_ds004621.sh",
+    ):
+        txt = p.read_text(encoding="utf-8")
+        assert "AMICA_IS_WARMUP=1" in txt and "/warmup" in txt, f"{p.name} missing untimed warm-up"
+
+    # 4) Aggregators MUST strictly exclude warm-up files (both warmup/ dirs AND is_warmup=True JSONs!)
+    W = np.eye(4)
+    # 4a) aggregate_chunk_sweep.py
+    sw_root = tmp_path / "sw"
+    (sw_root / "cpu" / "warmup").mkdir(parents=True)
+    (sw_root / "cpu" / "c65536_i250_r1").mkdir(parents=True)
+    (sw_root / "cpu" / "warmup" / "amica_python_jax_chunked_sub-01_seed999_result.json").write_text(json.dumps({
+        "fit_time_s": 999.0, "ll_final": -9.0, "n_iter": 5, "max_iter": 5, "n_samples": 1000,
+        "peak_rss_gb": 1.0, "threads_requested": 64, "is_warmup": True, "provenance": {"cpu_model": "EPYC"},
+    }), encoding="utf-8")
+    (sw_root / "cpu" / "c65536_i250_r1" / "amica_python_jax_chunked_sub-01_seed999_result.json").write_text(json.dumps({
+        "fit_time_s": 888.0, "ll_final": -9.0, "n_iter": 5, "max_iter": 5, "n_samples": 1000,
+        "peak_rss_gb": 1.0, "threads_requested": 64, "is_warmup": True, "provenance": {"cpu_model": "EPYC"},
+    }), encoding="utf-8")
+    (sw_root / "cpu" / "c65536_i250_r1" / "amica_python_jax_chunked_sub-01_seed0_result.json").write_text(json.dumps({
+        "fit_time_s": 42.0, "ll_final": -1.2, "n_iter": 250, "max_iter": 250, "n_samples": 1000,
+        "peak_rss_gb": 1.0, "threads_requested": 64, "is_warmup": False, "provenance": {"cpu_model": "EPYC"},
+    }), encoding="utf-8")
+    sw_rows = agg_sweep.load_cells(sw_root)
+    assert len(sw_rows) == 1 and sw_rows[0]["fit_time_s"] == pytest.approx(42.0)
+
+    # 4b) aggregate_pilot.py + build_mem_table.py
+    pil_root = tmp_path / "pilot"
+    (pil_root / "warmup").mkdir(parents=True)
+    (pil_root / "ds004505_sub-01").mkdir(parents=True)
+    (pil_root / "warmup" / "amica_python_jax_sub-01_seed999_result.json").write_text(json.dumps({
+        "implementation": "amica_python_jax", "fit_time_s": 999.0, "is_warmup": True,
+    }), encoding="utf-8")
+    (pil_root / "ds004505_sub-01" / "warmup_amica_python_jax_sub-01_seed999_result.json").write_text(json.dumps({
+        "implementation": "amica_python_jax", "fit_time_s": 888.0, "is_warmup": True,
+    }), encoding="utf-8")
+    (pil_root / "ds004505_sub-01" / "amica_python_jax_sub-01_seed0_result.json").write_text(json.dumps({
+        "implementation": "amica_python_jax", "fit_time_s": 50.0, "is_warmup": False, "peak_rss_gb": 1.5, "n_iter": 100,
+    }), encoding="utf-8")
+    assert len(agg_pilot.discover_subject_dirs(pil_root, None)) == 1
+    assert len(agg_pilot.discover_impl_jsons(pil_root / "ds004505_sub-01")) == 1
+    bmt_loaded = bmt.load(pil_root / "ds004505_sub-01")
+    assert set(bmt_loaded.keys()) == {"amica_python_jax"} and bmt_loaded["amica_python_jax"]["fit_time_s"] == 50.0
+
+    # 4c) audit_mixed_vs_f64.py (comparator & realeeg) + audit_mem_pairs.py ignore warm-ups
+    mix_dir = tmp_path / "mix"
+    (mix_dir / "warmup").mkdir(parents=True)
+    (mix_dir / "iter100").mkdir(parents=True)
+    for dsub, is_wu, ll_m in ((mix_dir / "warmup", True, -9.0), (mix_dir / "iter100", False, -1.201)):
+        (dsub / "amica_python_jax_chunked_sub-01_seed0_result.json").write_text(json.dumps({
+            "fit_time_s": 10.0, "ll_final": -1.2, "W": W.tolist(), "is_warmup": is_wu,
+        }), encoding="utf-8")
+        (dsub / "amica_python_jax_mixed_sub-01_seed0_result.json").write_text(json.dumps({
+            "fit_time_s": 7.0, "ll_final": ll_m, "W": W.tolist(), "is_warmup": is_wu,
+        }), encoding="utf-8")
+    csum = amf.audit_comparator_dir(mix_dir)
+    assert csum["n_pairs"] == 1 and csum["pairs"][0]["mixed_ll_final"] == pytest.approx(-1.201)
+
+    mp_dir = tmp_path / "memp"
+    (mp_dir / "sub-01").mkdir(parents=True)
+    (mp_dir / "sub-02").mkdir(parents=True)
+    (mp_dir / "sub-01" / "amica_python_jax_sub-01_seed0_result.json").write_text(json.dumps({
+        "W": W.tolist(), "ll_history": [-2.0, -1.2], "is_warmup": True,
+    }), encoding="utf-8")
+    (mp_dir / "sub-01" / "amica_python_jax_chunked_sub-01_seed0_result.json").write_text(json.dumps({
+        "W": W.tolist(), "ll_history": [-2.0, -1.2], "is_warmup": True,
+    }), encoding="utf-8")
+    (mp_dir / "sub-02" / "amica_python_jax_sub-02_seed0_result.json").write_text(json.dumps({
+        "W": W.tolist(), "ll_history": [-2.0, -1.2], "is_warmup": False,
+    }), encoding="utf-8")
+    (mp_dir / "sub-02" / "amica_python_jax_chunked_sub-02_seed0_result.json").write_text(json.dumps({
+        "W": W.tolist(), "ll_history": [-2.0, -1.2], "is_warmup": False,
+    }), encoding="utf-8")
+    mp_res = amp.audit_mem_recheck_dir(mp_dir)
+    assert mp_res["n_pairs"] == 1 and mp_res["pairs"][0]["subject"] == "sub-02"
+
+    # 5) Item 4: 4c48 interference check script & MNE ICA support + warm-up
+    s48 = (CC_BENCH / "submit_interference_check_cpu_4c48.sh").read_text(encoding="utf-8")
+    assert "#SBATCH --account=rrg-kjerbi_cpu" in s48 and "#SBATCH --exclude=fc30620" in s48
+    assert "#SBATCH --time=02:00:00" in s48 and 'AMICA_THREADS="${AMICA_THREADS:-4}"' in s48
+    assert "--warmup" in s48 and "20,40,0" in s48
+    for tok in ("amica_python_jax_chunked", "amica_python_numpy", "mne_picard", "mne_infomax", "lscpu", "numactl -H"):
+        assert tok in s48
+    assert "run_mne_ica.py" in ic.RUNNER_PROCESS_TOKENS
+    _, runner_p, env_p = ic._resolve_target_runner("mne_picard", "cpu", 4)
+    assert runner_p.name == "run_mne_ica.py" and env_p["AMICA_MNE_METHOD"] == "picard"
+    _, runner_i, env_i = ic._resolve_target_runner("mne_infomax", "cpu", 4)
+    assert runner_i.name == "run_mne_ica.py" and env_i["AMICA_MNE_METHOD"] == "infomax"
+
+
+
 
 
 

@@ -24,9 +24,21 @@ source fir_env.sh
 export AMICA_N_ITER="${AMICA_N_ITER:-3000}"
 export AMICA_COMPUTE_DIPOLES="${AMICA_COMPUTE_DIPOLES:-1}"
 export AMICA_RESULTS_DIR="${DS4504_RESULTS_DIR:-/scratch/$USER/amica_ds004504_v3}"
-mkdir -p "$AMICA_RESULTS_DIR"
+mkdir -p "$AMICA_RESULTS_DIR" "$AMICA_RESULTS_DIR/warmup"
 
-python run_one_subject.py \
+# Untimed lightweight warm-up (5 iters, dipoles off) into warmup/ with is_warmup=True.
+AMICA_IS_WARMUP=1 AMICA_COMPUTE_DIPOLES=0 python run_one_subject.py \
+    --subject "$SLURM_ARRAY_TASK_ID" \
+    --dataset ds004504 \
+    --backend jax \
+    --device gpu \
+    --n-iter 5 \
+    --n-components 15 \
+    --schema-version v3 \
+    --chunk-size "${AMICA_CHUNK_SIZE:-auto}" \
+    --output-dir "$AMICA_RESULTS_DIR/warmup"
+
+AMICA_IS_WARMUP=0 python run_one_subject.py \
     --subject "$SLURM_ARRAY_TASK_ID" \
     --dataset ds004504 \
     --backend jax \

@@ -156,15 +156,29 @@ def _subject_key_from_v3(path: Path, doc: dict[str, Any]) -> tuple[str, str, str
     return ds, subj, backend, device
 
 
+def _is_warmup(path: Path, doc: dict[str, Any] | None = None) -> bool:
+    if any(part.lower() in ("warmup", "warmups") for part in path.parts) or path.name.lower().startswith("warmup_"):
+        return True
+    if isinstance(doc, dict):
+        if bool(doc.get("is_warmup", False)):
+            return True
+        blk = doc.get("amica")
+        if isinstance(blk, dict) and bool(blk.get("is_warmup", False)):
+            return True
+    return False
+
+
 def audit_realeeg_dirs(f64_root: Path, mixed_root: Path) -> dict[str, Any]:
     """Pair all v3 mixed-precision JSONs (JAX GPU or NumPy CPU) against matching ``float64`` v3 JSONs."""
     f64_map: dict[tuple[str, str, str, str], Path] = {}
     for p in sorted(f64_root.rglob("benchmark_*.json")):
-        if "_mixed_" in p.name or "_f32_" in p.name:
+        if _is_warmup(p) or "_mixed_" in p.name or "_f32_" in p.name:
             continue
         try:
             doc = json.loads(p.read_text(encoding="utf-8"))
         except Exception:
+            continue
+        if _is_warmup(p, doc):
             continue
         blk = _extract_v3_block(doc)
         if str(blk.get("dtype", "float64")).lower() != "float64":
@@ -174,9 +188,13 @@ def audit_realeeg_dirs(f64_root: Path, mixed_root: Path) -> dict[str, Any]:
     pairs: list[dict[str, Any]] = []
     unmatched_mixed: list[str] = []
     for mp in sorted(mixed_root.rglob("benchmark_*.json")):
+        if _is_warmup(mp):
+            continue
         try:
             mdoc = json.loads(mp.read_text(encoding="utf-8"))
         except Exception:
+            continue
+        if _is_warmup(mp, mdoc):
             continue
         mblk = _extract_v3_block(mdoc)
         if str(mblk.get("dtype", "")).lower() != "mixed" and "_mixed_" not in mp.name:
@@ -234,6 +252,8 @@ def audit_comparator_dir(root: Path) -> dict[str, Any]:
     pairs: list[dict[str, Any]] = []
     unmatched_mixed: list[str] = []
     for mp in sorted(root.rglob("*_result.json")):
+        if _is_warmup(mp):
+            continue
         m = _COMP_MIXED_RE.match(mp.name)
         if not m:
             continue
@@ -254,6 +274,8 @@ def audit_comparator_dir(root: Path) -> dict[str, Any]:
 
         fdoc = json.loads(fp.read_text(encoding="utf-8"))
         mdoc = json.loads(mp.read_text(encoding="utf-8"))
+        if _is_warmup(fp, fdoc) or _is_warmup(mp, mdoc):
+            continue
         if "error" in fdoc or "error" in mdoc:
             continue
         if not fdoc.get("W") or not mdoc.get("W"):

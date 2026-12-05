@@ -50,15 +50,40 @@ mkdir -p "$AMICA_RESULTS_DIR"
 TMP_WORK="${SLURM_TMPDIR:-/tmp}/v3_numpy_cpu_${SLURM_JOB_ID:-$$}"
 mkdir -p "$TMP_WORK"
 MANIFEST_JSON="${TMP_WORK}/tasks_v3_numpy_cpu.json"
+WARMUP_MANIFEST_JSON="${TMP_WORK}/warmup_v3_numpy_cpu.json"
+WARMUP_OUT="${AMICA_RESULTS_DIR}/warmup"
+mkdir -p "$WARMUP_OUT"
 
-python - "$MANIFEST_JSON" "$AMICA_N_ITER" "$AMICA_N_COMPONENTS" "$AMICA_SEED" "$AMICA_CHUNK_SIZE" "$AMICA_INPUT_LEVEL" "$AMICA_DTYPES" <<'PYGEN'
+python - "$MANIFEST_JSON" "$WARMUP_MANIFEST_JSON" "$WARMUP_OUT" "$AMICA_N_ITER" "$AMICA_N_COMPONENTS" "$AMICA_SEED" "$AMICA_CHUNK_SIZE" "$AMICA_INPUT_LEVEL" "$AMICA_DTYPES" <<'PYGEN'
 import json, sys
 from pathlib import Path
 
-manifest_out, n_iter, n_comp, seed, chunk_size, input_level, dtypes_s = sys.argv[1:8]
+manifest_out, warmup_out, warmup_dir, n_iter, n_comp, seed, chunk_size, input_level, dtypes_s = sys.argv[1:10]
 dtypes = [d.strip() for d in dtypes_s.split(",") if d.strip()]
 py_exe = sys.executable
 script = str(Path("run_one_subject.py").resolve())
+
+# Untimed lightweight warm-up: ONE 5-iter fit per dtype on this node into warmup/ (is_warmup=True).
+warmup_tasks = []
+for w_idx, dt in enumerate(dtypes):
+    impl_tag = "jamica_numpy_mixed" if dt == "mixed" else "jamica_numpy_cpu"
+    warmup_tasks.append({
+        "task_id": f"warmup_ds004505_sub01_numpy_{dt}_cpu",
+        "impl": impl_tag,
+        "impl_idx": w_idx,
+        "round_idx": 0,
+        "is_warmup": True,
+        "env": {"JAMICA_NO_JAX": "1", "JAX_PLATFORMS": "cpu", "AMICA_THREADS": "4", "AMICA_IS_WARMUP": "1", "AMICA_COMPUTE_DIPOLES": "0", "AMICA_RESULTS_DIR": warmup_dir},
+        "cmd": [
+            py_exe, script,
+            "--subject", "1", "--dataset", "ds004505",
+            "--backend", "numpy", "--device", "cpu", "--dtype", dt,
+            "--n-iter", "5", "--n-components", str(n_comp),
+            "--random-state", "999", "--input-level", input_level,
+            "--schema-version", "v3", "--chunk-size", chunk_size,
+            "--output-dir", warmup_dir,
+        ],
+    })
 
 # All 25 ds004505 participants in float64 and mixed (float64 first so longest fits start at t=0).
 tasks = []
@@ -93,14 +118,16 @@ for dt in dtypes:
         })
         idx += 1
 
+Path(warmup_out).write_text(json.dumps(warmup_tasks, indent=2), encoding="utf-8")
 Path(manifest_out).write_text(json.dumps(tasks, indent=2), encoding="utf-8")
-print(f"[submit_numpy_cpu_v3] generated {len(tasks)} packed NumPy-CPU tasks (dtypes={dtypes}, T=4) -> {manifest_out}")
+print(f"[submit_numpy_cpu_v3] generated {len(warmup_tasks)} warmup + {len(tasks)} timed NumPy-CPU tasks (dtypes={dtypes}, T=4) -> {manifest_out}")
 PYGEN
 
 python "$SLURM_SUBMIT_DIR/packed_node_runner.py" \
     --mode cpu \
     --threads "$AMICA_THREADS" \
     --schedule pool \
+    --warmup-manifest "$WARMUP_MANIFEST_JSON" \
     --manifest "$MANIFEST_JSON" \
     --out-manifest "${AMICA_RESULTS_DIR}/batch_manifest_v3_numpy_cpu_${SLURM_JOB_ID:-local}.json" \
     --log-dir "${AMICA_RESULTS_DIR}/slot_logs_numpy_cpu" \

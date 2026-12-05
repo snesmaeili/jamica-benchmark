@@ -14,6 +14,7 @@ the v3 JSON without modifying ``amica_python/benchmark/runner.py``.
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -89,6 +90,7 @@ def _install_nvml_50ms_hook() -> None:
         metrics_dict = out[0] if isinstance(out, tuple) else out
         ica_obj = out[1] if (isinstance(out, tuple) and len(out) > 1) else None
         if isinstance(metrics_dict, dict):
+            metrics_dict["is_warmup"] = os.environ.get("AMICA_IS_WARMUP", "0").strip() == "1"
             metrics_dict.setdefault("nvml_peak_vram_gb", last_fit["nvml_peak_vram_gb"])
             metrics_dict.setdefault("nvml_post_init_gb", last_fit["nvml_post_init_gb"])
             metrics_dict.setdefault("nvml_interval_s", last_fit["nvml_interval_s"])

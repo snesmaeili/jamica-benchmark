@@ -334,6 +334,8 @@ def main() -> int:
     ap.add_argument("--skip-existing", action="store_true", help="skip cells whose result JSON exists without error")
     ap.add_argument("--prepare-only", action="store_true", help="only build/verify the cached input .npz and exit")
     ap.add_argument("--no-manifest", action="store_true", help="skip writing manifest_<subj>.json (for packed parallel workers)")
+    ap.add_argument("--is-warmup", action="store_true",
+                    help="Mark fit as untimed warm-up (writes into <out-root>/<device>/warmup/ with is_warmup=True)")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
@@ -412,6 +414,7 @@ def main() -> int:
         tmp.write_text(json.dumps(manifest, indent=2, default=str), encoding="utf-8")
         os.replace(tmp, manifest_path)
 
+    is_warmup = bool(args.is_warmup) or (os.environ.get("AMICA_IS_WARMUP", "0").strip() == "1")
     for rep in range(1, args.reps + 1):
         for chunk, it in cells:
             for impl in impls:
@@ -423,12 +426,18 @@ def main() -> int:
                     threads=threads,
                     fortran_threads=args.fortran_threads,
                 )
-                cell_dir = dev_dir / f"c{chunk}_i{it}_r{rep}"
-                cell_dir.mkdir(parents=True, exist_ok=True)
-                out_json = cell_dir / f"{key}_{subject_tag}_seed{args.seed}_result.json"
+                if is_warmup:
+                    env_extra = {**env_extra, "AMICA_IS_WARMUP": "1"}
+                    cell_dir = dev_dir / "warmup"
+                    cell_dir.mkdir(parents=True, exist_ok=True)
+                    out_json = cell_dir / f"warmup_{key}_{subject_tag}_c{chunk}_i{it}_seed{args.seed}_result.json"
+                else:
+                    cell_dir = dev_dir / f"c{chunk}_i{it}_r{rep}"
+                    cell_dir.mkdir(parents=True, exist_ok=True)
+                    out_json = cell_dir / f"{key}_{subject_tag}_seed{args.seed}_result.json"
                 entry: dict = {
                     "impl": impl, "chunk": str(chunk), "max_iter": it, "rep": rep,
-                    "key": key, "result": str(out_json),
+                    "key": key, "result": str(out_json), "is_warmup": is_warmup,
                 }
                 if skip_reason:
                     print(f"[sweep] skip {impl} chunk={chunk}: {skip_reason}")
@@ -458,6 +467,7 @@ def main() -> int:
                     do_newton=True,
                     seed=args.seed,
                     dtype=("mixed" if impl in ("jamica_mixed", "jamica_numpy_mixed") else "float64"),
+                    is_warmup=is_warmup,
                 )
                 print(f"[sweep] cell impl={impl} chunk={chunk} iter={it} rep={rep} -> {out_json.name}")
                 if args.dry_run:

@@ -53,7 +53,11 @@ def load(d: Path) -> dict[str, dict]:
     if not d.exists():
         return out
     for p in sorted(d.glob("*_result.json")):
+        if p.name.lower().startswith("warmup_") or any(part.lower() in ("warmup", "warmups") for part in p.parts):
+            continue
         rec = json.loads(p.read_text(encoding="utf-8"))
+        if rec.get("is_warmup", False):
+            continue
         if "error" in rec:
             print(f"  skipping {p.name}: {rec['error']}")
             continue

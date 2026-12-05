@@ -43,14 +43,36 @@ mkdir -p "$AMICA_RESULTS_DIR"
 TMP_WORK="${SLURM_TMPDIR:-/tmp}/v3_jax_cpu_${SLURM_JOB_ID:-$$}"
 mkdir -p "$TMP_WORK"
 MANIFEST_JSON="${TMP_WORK}/tasks_v3_jax_cpu.json"
+WARMUP_MANIFEST_JSON="${TMP_WORK}/warmup_v3_jax_cpu.json"
+WARMUP_OUT="${AMICA_RESULTS_DIR}/warmup"
+mkdir -p "$WARMUP_OUT"
 
-python - "$MANIFEST_JSON" "$AMICA_N_ITER" "$AMICA_N_COMPONENTS" "$AMICA_SEED" "$AMICA_CHUNK_SIZE" "$AMICA_INPUT_LEVEL" <<'PYGEN'
+python - "$MANIFEST_JSON" "$WARMUP_MANIFEST_JSON" "$WARMUP_OUT" "$AMICA_N_ITER" "$AMICA_N_COMPONENTS" "$AMICA_SEED" "$AMICA_CHUNK_SIZE" "$AMICA_INPUT_LEVEL" <<'PYGEN'
 import json, sys
 from pathlib import Path
 
-manifest_out, n_iter, n_comp, seed, chunk_size, input_level = sys.argv[1:7]
+manifest_out, warmup_out, warmup_dir, n_iter, n_comp, seed, chunk_size, input_level = sys.argv[1:9]
 py_exe = sys.executable
 script = str(Path("run_one_subject.py").resolve())
+
+# Untimed lightweight warm-up: ONE 5-iter JAX-CPU fit on this node into warmup/ (is_warmup=True).
+warmup_tasks = [{
+    "task_id": "warmup_ds004505_sub01_jax_cpu",
+    "impl": "jamica_jax_cpu",
+    "impl_idx": 0,
+    "round_idx": 0,
+    "is_warmup": True,
+    "env": {"JAX_PLATFORMS": "cpu", "AMICA_THREADS": "4", "AMICA_IS_WARMUP": "1", "AMICA_COMPUTE_DIPOLES": "0", "AMICA_RESULTS_DIR": warmup_dir},
+    "cmd": [
+        py_exe, script,
+        "--subject", "1", "--dataset", "ds004505",
+        "--backend", "jax", "--device", "cpu",
+        "--n-iter", "5", "--n-components", str(n_comp),
+        "--random-state", "999", "--input-level", input_level,
+        "--schema-version", "v3", "--chunk-size", chunk_size,
+        "--output-dir", warmup_dir,
+    ],
+}]
 
 # All 25 ds004505 participants matching the preprint cross-backend design.
 tasks = []
@@ -79,13 +101,15 @@ for idx, subj in enumerate(range(1, 26)):
         ],
     })
 
+Path(warmup_out).write_text(json.dumps(warmup_tasks, indent=2), encoding="utf-8")
 Path(manifest_out).write_text(json.dumps(tasks, indent=2), encoding="utf-8")
-print(f"[submit_jax_cpu_v3] generated {len(tasks)} packed JAX-CPU tasks (T=4) -> {manifest_out}")
+print(f"[submit_jax_cpu_v3] generated {len(warmup_tasks)} warmup + {len(tasks)} timed JAX-CPU tasks (T=4) -> {manifest_out}")
 PYGEN
 
 python "$SLURM_SUBMIT_DIR/packed_node_runner.py" \
     --mode cpu \
     --threads "$AMICA_THREADS" \
+    --warmup-manifest "$WARMUP_MANIFEST_JSON" \
     --manifest "$MANIFEST_JSON" \
     --out-manifest "${AMICA_RESULTS_DIR}/batch_manifest_v3_jax_cpu_${SLURM_JOB_ID:-local}.json" \
     --log-dir "${AMICA_RESULTS_DIR}/slot_logs_jax_cpu" \

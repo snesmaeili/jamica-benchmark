@@ -76,6 +76,8 @@ case "${SLURM_ARRAY_TASK_ID:-0}" in
             --input-level "${AMICA_INPUT_LEVEL:-bids}" \
             --n-components "${AMICA_MEM_NCOMP:-64}" \
             --max-iter "$MAX_ITER" \
+            --warmup \
+            --warmup-iters "${INTERF_WARMUP_ITERS:-5}" \
             --n-repeats "$REPS" \
             --out-dir "$OUT_DIR"
         ;;
@@ -103,6 +105,8 @@ case "${SLURM_ARRAY_TASK_ID:-0}" in
             --input-level "${AMICA_INPUT_LEVEL:-bids}" \
             --n-components "${AMICA_MEM_NCOMP:-64}" \
             --max-iter "$MAX_ITER" \
+            --warmup \
+            --warmup-iters "${INTERF_WARMUP_ITERS:-5}" \
             --n-repeats "$REPS" \
             --out-dir "$OUT_DIR"
         ;;

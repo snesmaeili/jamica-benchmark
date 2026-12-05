@@ -66,15 +66,35 @@ done
 TMP_WORK="${SLURM_TMPDIR:-/tmp}/iter65k_cpu_fortran_${SLURM_JOB_ID:-$$}"
 mkdir -p "$TMP_WORK"
 MANIFEST_JSON="${TMP_WORK}/tasks_iter65k_cpu_fortran.json"
+WARMUP_MANIFEST_JSON="${TMP_WORK}/warmup_iter65k_cpu_fortran.json"
 
-python - "$MANIFEST_JSON" "$ITER_BUDGETS" "$FIXED_BLOCK" "${AMICA_INPUT_LEVEL:-bids}" "$SWEEP_RESULTS_DIR" <<'PYGEN'
+python - "$MANIFEST_JSON" "$WARMUP_MANIFEST_JSON" "$ITER_BUDGETS" "$FIXED_BLOCK" "${AMICA_INPUT_LEVEL:-bids}" "$SWEEP_RESULTS_DIR" <<'PYGEN'
 import json, sys
 from pathlib import Path
 
-manifest_out, iters_s, block_s, level, out_root = sys.argv[1:6]
+manifest_out, warmup_out, iters_s, block_s, level, out_root = sys.argv[1:7]
 iters = sorted([int(x) for x in iters_s.split(",") if x.strip()], reverse=True)
 py_exe = sys.executable
 cell_script = str(Path("chunk_sweep_cell.py").resolve())
+
+# Untimed lightweight warm-up: ONE 5-iter Fortran T=1 fit on this node into cpu/warmup/ (is_warmup=True).
+warmup_tasks = [{
+    "task_id": "warmup_sub01_fortran",
+    "impl": "fortran",
+    "impl_idx": 0,
+    "round_idx": 0,
+    "is_warmup": True,
+    "env": {"AMICA_THREADS": "1", "AMICA_IS_WARMUP": "1"},
+    "cmd": [
+        py_exe, cell_script,
+        "--dataset", "ds004505", "--subject", "1",
+        "--input-level", level, "--n-components", "64",
+        "--device", "cpu", "--max-iter", "5", "--seed", "999",
+        "--impls", "fortran", "--fortran-threads", "1",
+        "--chunks", block_s, "--ladder-iters", "",
+        "--out-root", out_root, "--no-manifest", "--is-warmup",
+    ],
+}]
 
 tasks = []
 for it_idx, it in enumerate(iters):
@@ -96,8 +116,9 @@ for it_idx, it in enumerate(iters):
             ],
         })
 
+Path(warmup_out).write_text(json.dumps(warmup_tasks, indent=2), encoding="utf-8")
 Path(manifest_out).write_text(json.dumps(tasks, indent=2), encoding="utf-8")
-print(f"[submit_iter_sweep_65k_cpu_fortran] generated {len(tasks)} packed T=1 Fortran tasks -> {manifest_out}")
+print(f"[submit_iter_sweep_65k_cpu_fortran] generated {len(warmup_tasks)} warmup + {len(tasks)} timed T=1 Fortran tasks -> {manifest_out}")
 PYGEN
 
 python "$SLURM_SUBMIT_DIR/../packed_node_runner.py" \
@@ -105,6 +126,7 @@ python "$SLURM_SUBMIT_DIR/../packed_node_runner.py" \
     --threads 1 \
     --ccd-stride 1 \
     --schedule pool \
+    --warmup-manifest "$WARMUP_MANIFEST_JSON" \
     --manifest "$MANIFEST_JSON" \
     --out-manifest "${SWEEP_RESULTS_DIR}/cpu/batch_manifest_iter65k_fortran_${SLURM_JOB_ID:-local}.json" \
     --log-dir "${SWEEP_RESULTS_DIR}/cpu/slot_logs_iter65k_fortran" \
