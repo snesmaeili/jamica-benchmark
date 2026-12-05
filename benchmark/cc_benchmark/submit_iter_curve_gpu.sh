@@ -2,29 +2,20 @@
 # Cluster GPU: runtime as a function of iteration count, every GPU-capable
 # implementation.
 #
-# Produces the GPU panel of the runtime-vs-iterations figure, and replaces the
-# archived GPU runtime points, which cannot support a curve. On the archived
-# runs amica_python_jax_chunked takes 39.9 s at 100 iterations and 14.4 s at 600
-# -- a negative per-iteration cost -- while scott_huberty and pyamica both land
-# on exactly 48.6 s at 600. At those magnitudes the measurement is dominated by
-# compilation and warm-up rather than by the fit, so the archived numbers cannot
-# be extended to 1000 iterations; they have to be replaced.
-#
-# Two things are done differently here for that reason:
-#   * four iteration caps, so the per-iteration cost comes from a slope over a
-#     range rather than from a difference between two warm-up-dominated points;
-#   * a discarded warm-up fit before each timed one, so JIT compilation and
-#     cuBLAS/cuDNN autotuning are not charged to the first timed iteration.
-#
-# One array task per iteration cap, all implementations inside it, so each task
-# is short and a failure costs one point rather than the whole panel.
+# Fixed-iteration timing campaign (R1-08, R1-10, R1-14):
+#   * Four iteration caps {100, 400, 700, 1000} with AMICA_DISABLE_EARLYSTOP=1
+#     and r=3 interleaved repeats (AMICA_SEEDS=0,1,2) so steady-state ms/iter
+#     comes from OLS slope +/- SE/95% CI, cleanly separating fixed JIT/init
+#     intercept from per-iteration cost without a dead subprocess warm-up (R1-08).
+#   * NVML whole-GPU peak + framework allocator peak recorded side-by-side
+#     (Decision 9); iter100 also supplies the canonical GPU memory fixture (R1-17).
 #
 #SBATCH --job-name=amica_iter_curve_gpu
 #SBATCH --account=def-kjerbi_gpu
 #SBATCH --partition=gpubase_bygpu_b1
 # GPU allocation: full H100 for uncontended paper timing (smoke jobs use 3g.40gb MIG slice).
 #SBATCH --gres=gpu:h100:1
-#SBATCH --time=03:00:00
+#SBATCH --time=04:00:00
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
@@ -34,13 +25,11 @@
 set -o pipefail
 
 cd "$SLURM_SUBMIT_DIR"          # benchmark/cc_benchmark/
-source fir_env.sh || exit 1               # modules (cuda/12.9) + venv + env.local
+source fir_env.sh || exit 1
 
-# --- which jamica is measured -------------------------------------------------
 REPO_ROOT="${REPO_ROOT:-$(cd "$SLURM_SUBMIT_DIR/../.." && pwd)}"
-export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}/bin/python}"
+export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV:-$REPO_ROOT/.venv_fir_cuda129}/bin/python}"
 
-# Resolve competitor venvs: explicit env var -> repo-local -> legacy scratch location.
 if [ -z "${COMPETITORS_VENV:-}" ]; then
     if [ -x "$REPO_ROOT/.venv_competitors/bin/python" ]; then
         COMPETITORS_VENV="$REPO_ROOT/.venv_competitors/bin/python"
@@ -61,37 +50,24 @@ for _v in "$AMICA_PYTHON_VENV" "$COMPETITORS_VENV" "$PAMICA_VENV"; do
     [ -x "$_v" ] || { echo "FATAL: no interpreter at $_v" >&2; exit 1; }
 done
 
-# installed == intended: assert each competitor venv holds the pinned commit
-# from pins.toml before the first fit. Catches silent upstream HEAD drift and a
-# clobbered install (e.g. the pyamica/pyAMICA name collision).
-"$COMPETITORS_VENV" "$SLURM_SUBMIT_DIR/check_env.py" verify --venv competitors || exit 1
-"$PAMICA_VENV"      "$SLURM_SUBMIT_DIR/check_env.py" verify --venv pamica      || exit 1
-
-# The measured jamica: the pinned release imported from the venv, or AMICA_SRC at
-# the pinned commit (assert_jamica.sh). Fails fast rather than benchmark the
-# wrong code, and prints the identity into the job log.
+STRICT_FLAG="--strict"
+[ "${AMICA_ALLOW_STACK_DRIFT:-0}" = "1" ] && STRICT_FLAG=""
+"$COMPETITORS_VENV" "$SLURM_SUBMIT_DIR/check_env.py" verify --venv competitors $STRICT_FLAG || exit 1
+"$PAMICA_VENV"      "$SLURM_SUBMIT_DIR/check_env.py" verify --venv pamica      $STRICT_FLAG || exit 1
 source "$SLURM_SUBMIT_DIR/assert_jamica.sh" || exit 1
-# ---------------------------------------------------------------------------
+
+export AMICA_DISABLE_EARLYSTOP="${AMICA_DISABLE_EARLYSTOP:-1}"
 
 ITERS=(100 400 700 1000)
 IT="${ITERS[$SLURM_ARRAY_TASK_ID]}"
+SEEDS="${AMICA_SEEDS:-0,1,2}"
 
-# Walltime justification. The only archived GPU per-iteration cost that is not
-# self-contradictory is pamica_torch at 1.88 s/iter, which sets the ceiling:
-# ~31 min at 1000 iterations. The other three are well under a minute per run at
-# any of these caps. 3 h is deliberate headroom, because the archived GPU
-# timings are exactly what this job exists to distrust.
 export AMICA_COMPARATOR_RESULTS="${AMICA_MEM_RESULTS:-${AMICA_RESULTS_DIR:-/scratch/$USER/amica_mem}}/itercurve/gpu"
 mkdir -p "$AMICA_COMPARATOR_RESULTS"
 
-echo "=== GPU iteration curve: max_iter=$IT ==="
+echo "=== GPU iteration curve: max_iter=$IT (seeds=$SEEDS, interleaved) ==="
 nvidia-smi --query-gpu=name,memory.used,memory.total,compute_mode --format=csv,noheader || true
 
-# Check the interpreters that actually run the fits, not the one fir_env.sh
-# happens to activate. That venv carries a CPU-only jaxlib, so probing it prints
-# "[CpuDevice(id=0)]" on a perfectly good GPU node -- which is exactly what made
-# a working allocation look broken once already. A GPU panel built from runners
-# that silently fell back to CPU would be worse than no panel, so this is fatal.
 gpu_check() {
     "$1" - "$2" <<'PYCHK'
 import importlib.util as u, sys
@@ -115,28 +91,15 @@ gpu_check "$AMICA_PYTHON_VENV" jamica       || { echo "FATAL: jamica venv cannot
 gpu_check "$COMPETITORS_VENV"  competitors || { echo "FATAL: competitors venv cannot see the GPU" >&2; exit 1; }
 gpu_check "$PAMICA_VENV"       pamica      || { echo "FATAL: pamica venv cannot see the GPU" >&2; exit 1; }
 
-# Warm-up: one short fit whose timing is thrown away, so compilation and
-# autotuning do not land inside the measured run.
-echo "--- warm-up (discarded) ---"
-python ../comparator/implementation_perf.py \
-    --dataset "${AMICA_MEM_DATASET:-ds004505}" \
-    --subject "${AMICA_MEM_SUBJECT:-1}" \
-    --input-level "${AMICA_INPUT_LEVEL:-bids}" \
-    --n-components "${AMICA_MEM_NCOMP:-64}" \
-    --max-iter 10 \
-    --amica-device gpu --competitor-device gpu \
-    --amica-chunk-size "${AMICA_MEM_CHUNK:-auto}" \
-    --nvml-crosscheck \
-    --out-tag "itercurve_gpu/warmup_iter${IT}" \
-    --skip amica_python_numpy amica_python_jax > /dev/null 2>&1 || true
-
-echo "--- timed run: max_iter=$IT ---"
+echo "--- timed run: max_iter=$IT (OLS slope separates fixed JIT/init intercept from steady-state ms/iter) ---"
 python ../comparator/implementation_perf.py \
     --dataset "${AMICA_MEM_DATASET:-ds004505}" \
     --subject "${AMICA_MEM_SUBJECT:-1}" \
     --input-level "${AMICA_INPUT_LEVEL:-bids}" \
     --n-components "${AMICA_MEM_NCOMP:-64}" \
     --max-iter "$IT" \
+    --seeds "$SEEDS" \
+    --execution-order interleaved \
     --amica-device gpu --competitor-device gpu \
     --amica-chunk-size "${AMICA_MEM_CHUNK:-auto}" \
     --nvml-crosscheck \

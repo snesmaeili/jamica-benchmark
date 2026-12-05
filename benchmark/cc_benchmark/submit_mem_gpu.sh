@@ -1,16 +1,15 @@
 #!/bin/bash
-# Cross-implementation MEMORY comparison — GPU peak VRAM (portable capsule version).
+# Cross-implementation MEMORY comparison — GPU peak VRAM (standalone capsule).
 #
-# AMICA-JAX (chunk_size=auto) vs pyamica vs scott-huberty on ONE GPU. Reports each framework's
-# ALLOCATED peak (XLA peak_bytes_in_use / torch.cuda.max_memory_allocated) with preallocation
-# and caching disabled, so the numbers are true demand, not the reserved pool. 1 subject, low
-# iter (memory is iteration-independent). Aggregate + figure run locally afterwards (see README).
+# DEPRECATION NOTE (R1-17): For the Core Paper Campaign on fir, this standalone
+# job is REDUNDANT with `submit_iter_curve_gpu.sh` (its `iter100` task already
+# captures both allocator peak and NVML whole-GPU peak on one H100, saving
+# 0.06 GPU-h). Kept functional for ad-hoc standalone GPU memory checks only.
 #
-# PREREQUISITE: a CUDA-enabled torch in .venv_competitors. On Alliance the module wheel
-# (pip install --no-index torch, what setup_competitors.sh uses) is already CUDA-capable.
-# The job prints torch.cuda.is_available(); if False, only AMICA-JAX's VRAM is recorded.
+# Measures framework-neutral whole-GPU peak via NVML (Decision 9, on by default)
+# alongside framework allocator peaks (XLA peak_bytes_in_use with preallocation
+# off; PyTorch max_memory_allocated + max_memory_reserved with caching allocator ON).
 #
-# The #SBATCH lines are fir defaults; override per-site via submit_all.sh (--account/--partition/--gres).
 #SBATCH --job-name=amica_mem_gpu
 #SBATCH --account=def-kjerbi_gpu
 #SBATCH --partition=gpubase_bygpu_b1
@@ -25,36 +24,41 @@
 set -o pipefail
 
 cd "$SLURM_SUBMIT_DIR"          # benchmark/cc_benchmark/
-source fir_env.sh || exit 1              # modules (cuda/12.9) + venv + env.local
+source fir_env.sh || exit 1
 REPO_ROOT="$(cd "$SLURM_SUBMIT_DIR/../.." && pwd)"
-export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}/bin/python}"
+export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV:-$REPO_ROOT/.venv_fir_cuda129}/bin/python}"
 source "$SLURM_SUBMIT_DIR/assert_jamica.sh" || exit 1
 
-# installed == intended: assert the pinned competitor + pamica commits before the
-# orchestrator's first fit (these venvs are what implementation_perf.py launches).
-# Skip a venv that is absent; fail fast only when it exists but drifts from pins.toml.
-for _pair in "competitors:${COMPETITORS_VENV:-$REPO_ROOT/.venv_competitors/bin/python}" \
-             "pamica:${PAMICA_VENV:-$REPO_ROOT/.venv_pamica/bin/python}"; do
+export AMICA_DISABLE_EARLYSTOP="${AMICA_DISABLE_EARLYSTOP:-1}"
+
+COMP_PY="${COMPETITORS_VENV:-$REPO_ROOT/.venv_competitors/bin/python}"
+PAM_PY="${PAMICA_VENV:-$REPO_ROOT/.venv_pamica/bin/python}"
+export COMPETITORS_VENV="$COMP_PY"
+export PAMICA_VENV="$PAM_PY"
+
+STRICT_FLAG="--strict"
+[ "${AMICA_ALLOW_STACK_DRIFT:-0}" = "1" ] && STRICT_FLAG=""
+for _pair in "competitors:$COMP_PY" "pamica:$PAM_PY"; do
     _venv="${_pair%%:*}"; _py="${_pair#*:}"
     if [ -x "$_py" ]; then
-        "$_py" "$SLURM_SUBMIT_DIR/check_env.py" verify --venv "$_venv" \
+        "$_py" "$SLURM_SUBMIT_DIR/check_env.py" verify --venv "$_venv" $STRICT_FLAG \
             || { echo "FATAL: $_venv venv drifted from pins.toml" >&2; exit 1; }
     fi
 done
 
 echo "=== env ==="; echo "amica python: $(which python)"; python --version
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>&1 | head -1
-"$REPO_ROOT/.venv_competitors/bin/python" -c "import torch; print('competitors torch', torch.__version__, 'cuda', torch.cuda.is_available())" 2>&1 | tail -1
+if [ -x "$COMP_PY" ]; then
+    "$COMP_PY" -c "import torch; print('competitors torch', torch.__version__, 'cuda', torch.cuda.is_available())" 2>&1 | tail -1
+fi
 
-# GPU results in their own subdir (CPU job uses .../comparator/cpu).
 export AMICA_COMPARATOR_RESULTS="${AMICA_COMPARATOR_RESULTS:-${AMICA_MEM_RESULTS:-${AMICA_RESULTS_DIR:-/scratch/$USER/amica_mem}}/comparator/gpu}"
 mkdir -p "$AMICA_COMPARATOR_RESULTS"
 
-# Optional NVML whole-GPU cross-check (needs pynvml in BOTH venvs); off by default.
+# Decision 9: NVML whole-GPU cross-check enabled by default (set AMICA_MEM_NVML=0 to disable).
 NVML_OPT=""
-[ "${AMICA_MEM_NVML:-0}" = "1" ] && NVML_OPT="--nvml-crosscheck"
+[ "${AMICA_MEM_NVML:-1}" = "1" ] && NVML_OPT="--nvml-crosscheck"
 
-# Optional custom run tag; default is the orchestrator's '<dataset>_sub-NN'.
 TAG_OPT=""; [ -n "${AMICA_MEM_GPU_TAG:-}" ] && TAG_OPT="--out-tag ${AMICA_MEM_GPU_TAG}"
 
 echo "=== GPU memory comparison: dataset=${AMICA_MEM_DATASET:-ds004505} subject=${AMICA_MEM_SUBJECT:-1} ==="
@@ -69,5 +73,4 @@ python ../comparator/implementation_perf.py \
     $TAG_OPT \
     --skip amica_python_jax amica_python_numpy neuromechanist_numpy fortran_amica17
 
-echo "=== DONE. Results under $AMICA_COMPARATOR_RESULTS/ . Aggregate locally: ==="
-echo "  python ../comparator/aggregate_pilot.py --root '$AMICA_COMPARATOR_RESULTS' --impls all"
+echo "=== DONE. Results under $AMICA_COMPARATOR_RESULTS/ ==="

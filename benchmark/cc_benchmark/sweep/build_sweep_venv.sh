@@ -18,7 +18,7 @@ set -eo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"      # benchmark/cc_benchmark/sweep
 CC="$(cd "$HERE/.." && pwd)"                              # benchmark/cc_benchmark
 REPO_ROOT="$(cd "$CC/../.." && pwd)"
-VENV="${AMICA_BENCH_VENV:-/scratch/hamza97/jamica_opt_bench/.venv_fir_cuda129}"
+VENV="${AMICA_BENCH_VENV:-$REPO_ROOT/.venv_fir_cuda129}"
 
 [ -f "$CC/env.local" ] && source "$CC/env.local"
 export XDG_CACHE_HOME="/scratch/$USER/.cache"
@@ -69,6 +69,8 @@ else
 fi
 
 source "$VENV/bin/activate"
-python "$CC/check_env.py" verify --venv fir
+STRICT_FLAG="--strict"
+[ "${AMICA_ALLOW_STACK_DRIFT:-0}" = "1" ] && STRICT_FLAG=""
+python "$CC/check_env.py" verify --venv fir $STRICT_FLAG
 pip show jamica jax jaxlib numpy scipy mne 2>/dev/null | grep -E '^(Name|Version)' | paste - - | sed 's/Name: //; s/Version: /==/'
 echo "build OK: $VENV (GPU=${SWEEP_GPU:-0}). Import checks run inside the jobs, not here."
