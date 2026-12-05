@@ -1,16 +1,15 @@
 #!/usr/bin/env python
 """End-to-end tiny smoke suite covering every ported JAMICA benchmark pipeline.
 
-Exercises all eight pipelines on tiny synthetic data (3-5 iterations) without
+Exercises all seven pipelines on tiny synthetic data (3-5 iterations) without
 requiring external datasets or network access:
   1. Main single-model runner (jax-cpu AND numpy-cpu via JAMICA_NO_JAX=1)
   2. Comparator runner (run_amica_python.py jax-cpu & numpy-cpu + MNE comparators)
   3. Parity adapter (AmicaPythonAdapter + verifying no amica_python.solver fallback)
   4. Synthetic recovery (run_one_synthetic.py CLI with pre-populated tiny cache)
-  5. Topography / Fig 2 C-D (run_figure2_topography + run_topography_trajectory)
-  6. Heldout CV (scripts/heldout/run_heldout_cv.py)
-  7. Multimodel paper protocol (run_synthetic_multimodel.py CLI, M=1..2, 5 iters)
-  8. make_main_figures.py syntax/import, provenance, and S4 rendering check
+  5. Topography / Fig 2 C-D (run_figure2_topography)
+  6. Multimodel paper protocol (run_synthetic_multimodel.py CLI, M=1..2, 5 iters)
+  7. make_main_figures.py syntax/import, provenance, and valid-timing guard check
 
 Usage:
     python scripts/smoke_all_pipelines.py [--work-dir /tmp/jamica_smoke]
@@ -360,10 +359,9 @@ def smoke_4_synthetic_recovery(work_dir: Path) -> dict:
 
 
 def smoke_5_topography(work_dir: Path) -> dict:
-    """Pipeline 5: Topography / Fig 2 C-D (run_figure2_topography + run_topography_trajectory)."""
+    """Pipeline 5: Topography / Fig 2 C-D (run_figure2_topography)."""
     out_dir = work_dir / "p5_topography"
-    snap_dir = out_dir / "snapshots"
-    snap_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     synth_dir = REPO_ROOT / "benchmark" / "mne_synthetic"
     cc_dir = REPO_ROOT / "benchmark" / "cc_benchmark"
@@ -372,9 +370,6 @@ def smoke_5_topography(work_dir: Path) -> dict:
             sys.path.insert(0, p)
 
     import run_figure2_topography as f2
-    import run_topography_trajectory as f2t
-    from amica_python.benchmark.provenance import collect_jamica_provenance
-    from jamica import Amica, AmicaConfig
 
     rng = np.random.default_rng(5)
     n_ch, n_comp, n_samp = 36, f2.N_COMPONENTS, 400
@@ -399,81 +394,15 @@ def smoke_5_topography(work_dir: Path) -> dict:
     )
     assert np.array_equal(w0, w0_ref), "_run_infomax mutated w0 in place"
 
-    # Trajectory checkpoint path
-    written = f2t.install_numbered_checkpoints(snap_dir)
-    cfg = AmicaConfig(
-        max_iter=4,
-        num_models=1,
-        num_mix_comps=2,
-        dtype="float64",
-        do_mean=False,
-        do_sphere=False,
-        pcakeep=None,
-        do_reject=False,
-        writestep=2,
-        outdir=snap_dir,
-    )
-    solver = Amica(cfg, random_state=42)
-    res = solver.fit(x_white, init_weights=w0.copy())
-    prov_t = collect_jamica_provenance(solver=solver)
-    _assert_provenance(prov_t, expected_backend="cpu", context="p5_topo_traj")
-    snaps = sorted({d for d in written if d.exists()}, key=lambda d: d.name)
-    assert len(snaps) >= 1
-    snap = f2t.read_snapshot(snaps[-1], n_comp, n_ch)
-    a_snap, _, _ = f2._sensor_matrices(snap["W_white"], whitener, dewhitener, x_white)
-    score = f2t.score_maps(A_true, a_snap)
-    assert np.isfinite(score["median_abs_r"])
     return {
         "fig2_n_iter": outcome["actual_n_iter"],
-        "traj_n_iter": int(res.n_iter),
-        "n_snapshots": len(snaps),
-        "median_abs_r": round(score["median_abs_r"], 4),
-        "provenance": {k: prov_t[k] for k in REQUIRED_PROV_KEYS},
+        "provenance": {k: outcome["provenance"][k] for k in REQUIRED_PROV_KEYS},
     }
 
 
-def smoke_6_heldout_cv(work_dir: Path) -> dict:
-    """Pipeline 6: Heldout CV (scripts/heldout/run_heldout_cv.py core + _amica_fit)."""
-    from types import SimpleNamespace
-    from scripts.heldout import core as hcore
-    from scripts.heldout import run_heldout_cv as hrun
-
-    raw = _make_tiny_raw(n_channels=6, n_samples=1000, sfreq=100.0, seed=6)
-    data = raw.get_data()
-    folds = hcore.contiguous_folds(data.shape[1], n_folds=2, guard_samples=20)
-    args = SimpleNamespace(
-        n_components=4,
-        amica_max_iter=4,
-        comparator_max_iter=15,
-        chunk_size=128,
-        random_state=0,
-    )
-    fold = folds[0]
-    train_raw = mne.io.RawArray(data[:, fold.train_indices], raw.info.copy(), verbose="ERROR")
-    ica, elapsed, pkg, fit_params, prov = hrun._amica_fit(train_raw, args)
-    assert pkg == "jamica"
-    _assert_provenance(prov, expected_backend="cpu", context="p6_heldout_cv")
-    assert prov["requested_chunk_size"] == 128
-    assert prov["effective_chunk_size"] == 128
-
-    test_idx = fold.test_indices[hcore.evaluation_indices(len(fold.test_indices), 400, 0)]
-    ho = hcore.complete_mir_from_fitted_ica(raw, ica, indices=test_idx, n_bins=50)
-    assert np.isfinite(ho["kbits_per_sec"])
-
-    ica_fast, _, _, _ = hrun._comparator_fit(train_raw, "fastica", args)
-    ho_fast = hcore.complete_mir_from_fitted_ica(raw, ica_fast, indices=test_idx, n_bins=50)
-    assert np.isfinite(ho_fast["kbits_per_sec"])
-    return {
-        "jamica_heldout_kbits_s": round(float(ho["kbits_per_sec"]), 4),
-        "fastica_heldout_kbits_s": round(float(ho_fast["kbits_per_sec"]), 4),
-        "fit_seconds": round(float(elapsed), 4),
-        "provenance": {k: prov[k] for k in REQUIRED_PROV_KEYS},
-    }
-
-
-def smoke_7_multimodel_protocol(work_dir: Path) -> dict:
-    """Pipeline 7: Multimodel paper protocol (run_synthetic_multimodel.py CLI, M=1..2, 5 iters)."""
-    out_dir = work_dir / "p7_multimodel"
+def smoke_6_multimodel_protocol(work_dir: Path) -> dict:
+    """Pipeline 6: Multimodel paper protocol (run_synthetic_multimodel.py CLI, M=1..2, 5 iters)."""
+    out_dir = work_dir / "p6_multimodel"
     script = REPO_ROOT / "scripts" / "multimodel" / "paper_protocol" / "run_synthetic_multimodel.py"
     _run_py(
         [
@@ -488,12 +417,12 @@ def smoke_7_multimodel_protocol(work_dir: Path) -> dict:
             "--out-dir", str(out_dir),
         ],
         env_extra={"JAMICA_NO_JAX": "0", "JAX_PLATFORMS": "cpu"},
-        label="p7_multimodel",
+        label="p6_multimodel",
     )
     summary_path = out_dir / "synthetic_summary.json"
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     prov = summary["provenance"]
-    _assert_provenance(prov, expected_backend="cpu", context="p7_multimodel")
+    _assert_provenance(prov, expected_backend="cpu", context="p6_multimodel")
     assert len(summary["stationary"]) == 2
     assert len(summary["non_stationary"]) == 2
     assert summary["non_stationary"][-1]["H"] == 2
@@ -504,9 +433,9 @@ def smoke_7_multimodel_protocol(work_dir: Path) -> dict:
     }
 
 
-def smoke_8_make_main_figures(work_dir: Path) -> dict:
-    """Pipeline 8: make_main_figures.py syntax/import, provenance, and S4 rendering check."""
-    out_dir = work_dir / "p8_figures"
+def smoke_7_make_main_figures(work_dir: Path) -> dict:
+    """Pipeline 7: make_main_figures.py syntax/import, provenance, and valid-timing check."""
+    out_dir = work_dir / "p7_figures"
     out_dir.mkdir(parents=True, exist_ok=True)
     fig_dir = REPO_ROOT / "scripts" / "paper" / "figures"
     script_path = fig_dir / "make_main_figures.py"
@@ -520,34 +449,12 @@ def smoke_8_make_main_figures(work_dir: Path) -> dict:
 
     defaults = mod._amica_config_defaults()
     assert defaults["min_dll"] == 1e-9
+    assert hasattr(mod, "load_valid_timing_rows")
     main_src = inspect.getsource(mod.main)
-    assert "make_supplementary_figure4()" in main_src
-
-    # Render S4 cleanly on a tiny synthetic DEMO_NPZ into work_dir
-    demo_npz = out_dir / "mm_demo_smoke.npz"
-    T = 1000
-    t = np.linspace(0.0, 1.0, T)
-    post = np.vstack([0.6 * (1 - t) + 0.1, 0.3 * np.ones(T), 0.6 * t + 0.1])
-    post /= post.sum(axis=0, keepdims=True)
-    np.savez(
-        demo_npz,
-        model_posteriors=post.astype(np.float32),
-        sfreq=np.float64(10.0),
-        event_onsets=np.asarray([40.0, 50.0, 60.0]),
-        event_types=np.asarray(["cooperative", "cooperative", "cooperative"], dtype=object),
-        n_components=np.int64(4),
-        num_models=np.int64(3),
-    )
-    mod.DEMO_NPZ = demo_npz
-    mod.FIG_DIR = out_dir
-    s4_info = mod.make_supplementary_figure4()
-    assert (out_dir / "figS4_posterior_dynamics.pdf").exists()
-    assert (out_dir / "figS4_posterior_dynamics.png").exists()
+    assert "--results-root" in main_src and "--out" in main_src
     return {
         "jamica_release": mod.JAMICA_RELEASE,
-        "s4_wired_in_main": True,
-        "s4_rendered_pdf": str(out_dir / "figS4_posterior_dynamics.pdf"),
-        "s4_info": s4_info,
+        "valid_timing_helper": True,
     }
 
 
@@ -562,9 +469,8 @@ def main() -> int:
         ("3_parity_adapter", smoke_3_parity_adapter),
         ("4_synthetic_recovery", smoke_4_synthetic_recovery),
         ("5_topography", smoke_5_topography),
-        ("6_heldout_cv", smoke_6_heldout_cv),
-        ("7_multimodel_protocol", smoke_7_multimodel_protocol),
-        ("8_make_main_figures", smoke_8_make_main_figures),
+        ("6_multimodel_protocol", smoke_6_multimodel_protocol),
+        ("7_make_main_figures", smoke_7_make_main_figures),
     ]
 
     tmp_ctx = None

@@ -31,7 +31,7 @@ def test_r5_06_synthetic_runner_no_toplevel_jamica_and_explicit_config():
 
     assert "configure_and_verify_backend" in synth_src
 
-    for fname in ("run_synthetic_multimodel.py", "run_multimodel_benchmark.py", "run_multimodel_demo.py"):
+    for fname in ("run_synthetic_multimodel.py", "run_multimodel_benchmark.py"):
         src = (PAPER_PROTO / fname).read_text(encoding="utf-8")
         assert 'dtype="float64"' in src or "dtype='float64'" in src, f"{fname} missing explicit dtype='float64'"
         assert "do_reject=False" in src, f"{fname} missing explicit do_reject=False"
@@ -139,7 +139,7 @@ def test_r5_07_score_fit_uses_injective_hungarian_and_reports_regime_metrics():
 
 def test_r5_08_r5_14_runners_embed_collapse_metadata_and_provenance():
     """R5-08 & R5-14: paper_protocol runners record ll_definition, collapse flags, collect_provenance, data sha256."""
-    for fname in ("run_synthetic_multimodel.py", "run_multimodel_benchmark.py", "run_multimodel_demo.py"):
+    for fname in ("run_synthetic_multimodel.py", "run_multimodel_benchmark.py"):
         src = (PAPER_PROTO / fname).read_text(encoding="utf-8")
         assert "collect_provenance" in src, f"{fname} missing collect_provenance"
         assert "input_data_sha256" in src, f"{fname} missing input_data_sha256"
@@ -182,8 +182,8 @@ def test_r5_11_synthetic_decoupled_seeds_and_archive_aggregator(tmp_path):
     assert ns_h3["n_weight_collapse"] == 1
 
 
-def test_r5_16_r5_20_broken_harmonized_and_dead_code_removed_while_stage1_heldout_kept():
-    """R5-16 & R5-20: Harmonized pipeline & dead scripts deleted; stage1/heldout.py kept."""
+def test_r5_16_r5_20_broken_harmonized_and_dead_code_removed():
+    """R5-16 & R5-20: Harmonized pipeline, dead scripts, demo, and held-out CV removed."""
     mm_dir = REPO / "scripts" / "multimodel"
     for removed in (
         mm_dir / "run_harmonized_multimodel.py",
@@ -195,15 +195,15 @@ def test_r5_16_r5_20_broken_harmonized_and_dead_code_removed_while_stage1_heldou
         mm_dir / "manifests" / "main.csv",
         mm_dir / "make_stage1_synthetic_manifest.py",
         mm_dir / "paper_protocol" / "compute_multimodel_metrics.py",
+        mm_dir / "paper_protocol" / "run_multimodel_demo.py",
+        mm_dir / "paper_protocol" / "submit_multimodel_demo.sh",
         mm_dir / "stage1" / "diagnostics.py",
+        mm_dir / "stage1" / "heldout.py",
         mm_dir / "stage1" / "protocol.py",
         mm_dir / "stage1" / "synthetic_data.py",
         mm_dir / "stage1" / "synthetic_metrics.py",
     ):
-        assert not removed.exists(), f"Dead/broken file must be removed: {removed}"
-
-    # stage1/heldout.py MUST be kept for post-B7 redesign
-    assert (mm_dir / "stage1" / "heldout.py").exists()
+        assert not removed.exists(), f"Dead/removed file must not exist: {removed}"
 
 
 def test_d4_r5_19_cohort_tamia_packed_and_load_events_warning(monkeypatch, tmp_path):

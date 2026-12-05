@@ -3492,8 +3492,7 @@ def make_figure5_multimodel_published(
 
     # The posterior-dynamics panel now lives in the supplement (it is an
     # illustrative single-subject view from a prespecified-exploratory
-    # analysis). Drawing it is shared with make_supplementary_figure4 so the
-    # two can never diverge.
+    # analysis). Drawn via the shared _draw_posterior_dynamics helper.
     if axes.shape[1] > 2 and axes[1, 2] is not None:
         _draw_posterior_dynamics(axes[1, 2], letter="F", label_fontsize=6.4)
 

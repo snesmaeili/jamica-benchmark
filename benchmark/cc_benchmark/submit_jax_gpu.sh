@@ -19,7 +19,7 @@
 #SBATCH --time=02:00:00
 #SBATCH --output=%x-%j.out
 #SBATCH --error=%x-%j.err
-set -o pipefail
+set -euo pipefail
 
 cd "$SLURM_SUBMIT_DIR"
 source tamia_env.sh || exit 1
@@ -99,13 +99,7 @@ PYGEN
 
 python packed_node_runner.py \
     --mode gpu --n-gpus 4 --total-cores 48 --schedule pool \
-    --manifest "$WARMUP_JSON" \
-    --out-manifest "${WARMUP_OUT}/warmup_manifest_${SLURM_JOB_ID:-local}.json" \
-    --log-dir "${WARMUP_OUT}/slot_logs" \
-    --tmp-root "${TMP_WORK}/warmup"
-
-python packed_node_runner.py \
-    --mode gpu --n-gpus 4 --total-cores 48 --schedule pool \
+    --warmup-manifest "$WARMUP_JSON" \
     --manifest "$MANIFEST_JSON" \
     --out-manifest "${OUT_DIR}/batch_manifest_${SLURM_JOB_ID:-local}.json" \
     --log-dir "${OUT_DIR}/slot_logs" \

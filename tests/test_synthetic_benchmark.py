@@ -118,18 +118,17 @@ def test_r2_01_ecg_topography_is_far_field_linear_and_avg_referenced():
     assert np.isclose(np.max(np.abs(reported_topo)), 1.0, atol=1e-12)
 
 
-def test_r2_01_d6_v1_configs_have_only_3_distinct_conditions():
+def test_r2_01_d6_v1_configs_removed_and_primary_has_5_conditions():
     for name in (
         "benchmark_v1.json",
         "benchmark_v1_mixed.json",
         "benchmark_v1_lap_amica10k.json",
         "benchmark_v1_mixed_amica10k.json",
     ):
-        cfg = json.loads((SYNTH_DIR / "configs" / name).read_text(encoding="utf-8"))
-        cond_ids = [c["id"] for c in cfg["conditions"]]
-        assert cond_ids == ["clean", "noise", "noise_eog"], (
-            f"{name} must keep only the 3 distinct v1 conditions, got {cond_ids}"
-        )
+        assert not (SYNTH_DIR / "configs" / name).exists(), f"Deprecated v1 config should be removed: {name}"
+    cfg = json.loads((SYNTH_DIR / "configs" / "benchmark.json").read_text(encoding="utf-8"))
+    cond_ids = [c["id"] for c in cfg["conditions"]]
+    assert cond_ids == ["clean", "noise", "noise_eog", "noise_ecg", "full"]
 
 
 # ---------------------------------------------------------------------------
@@ -171,7 +170,7 @@ def test_r2_02_run_infomax_does_not_mutate_w0_and_run_guards_w0():
 def test_r2_04_v2_copula_waveforms_preserve_kurtosis_skew_and_identifiability():
     import generate_synthetic_raw as gsr
 
-    v2_cfg = json.loads((SYNTH_DIR / "configs" / "benchmark_v2.json").read_text(encoding="utf-8"))
+    v2_cfg = json.loads((SYNTH_DIR / "configs" / "benchmark.json").read_text(encoding="utf-8"))
     wf_cfg = v2_cfg["sources"]["waveform"]
     assert wf_cfg.get("marginal_matching") == "gaussian_copula"
 
@@ -300,7 +299,7 @@ def test_r2_05_build_document_logs_actual_n_components_and_v2_avoids_truncation(
         method_cfg={"family": "comparator", "method": "picard"},
         fit_summary=fit_summary,
         ground_truth_block={"r_topo_median": 0.9},
-        config_path=SYNTH_DIR / "configs" / "benchmark_v2.json",
+        config_path=SYNTH_DIR / "configs" / "benchmark.json",
         fingerprint="abc123",
     )
     assert doc["picard"]["n_components"] == 14, (
@@ -308,7 +307,7 @@ def test_r2_05_build_document_logs_actual_n_components_and_v2_avoids_truncation(
     )
     assert doc["_synthetic"]["n_true_sources"] == 10
 
-    v2_cfg = json.loads((SYNTH_DIR / "configs" / "benchmark_v2.json").read_text(encoding="utf-8"))
+    v2_cfg = json.loads((SYNTH_DIR / "configs" / "benchmark.json").read_text(encoding="utf-8"))
     n_true = int(v2_cfg["sources"]["n_true"])
     for cond in v2_cfg["conditions"]:
         if cond.get("add_eog") or cond.get("add_ecg"):
@@ -467,7 +466,7 @@ def test_r2_08_standardized_cpu_threads_and_run_thread_logging(monkeypatch):
         method_cfg={"family": "comparator", "method": "fastica"},
         fit_summary=fit_summary,
         ground_truth_block={},
-        config_path=SYNTH_DIR / "configs" / "benchmark_v2.json",
+        config_path=SYNTH_DIR / "configs" / "benchmark.json",
         fingerprint="fp",
     )
     run_meta = doc["_run"]
@@ -646,7 +645,7 @@ def test_r2_13_and_r2_14_v2_label_random_state_per_seed_and_20_seeds():
     assert gsr.resolve_label_random_state(0, seed=101) == 0
     assert gsr.resolve_label_random_state(0, seed=202) == 0
 
-    for name in ("benchmark_v2.json", "benchmark_v2_amica10k.json"):
+    for name in ("benchmark.json", "benchmark_amica10k.json"):
         cfg = json.loads((SYNTH_DIR / "configs" / name).read_text(encoding="utf-8"))
         assert cfg["sources"]["label_random_state"] == "seed"
         assert len(cfg["seeds"]) == 20
@@ -805,7 +804,7 @@ def test_r2_16_uniform_provenance_and_source_kind_in_long_csv(tmp_path):
         method_cfg={"family": "comparator", "method": "picard"},
         fit_summary=fit_summary,
         ground_truth_block=gt_block,
-        config_path=SYNTH_DIR / "configs" / "benchmark_v2.json",
+        config_path=SYNTH_DIR / "configs" / "benchmark.json",
         fingerprint="fp123",
         random_state=101,
     )
@@ -827,7 +826,6 @@ def test_r2_16_uniform_provenance_and_source_kind_in_long_csv(tmp_path):
 
 def test_r2_21_figure2_scripts_do_not_hardcode_59_300000_shape():
     f2_src = (SYNTH_DIR / "run_figure2_topography.py").read_text(encoding="utf-8")
-    f2t_src = (SYNTH_DIR / "run_topography_trajectory.py").read_text(encoding="utf-8")
     assert "(59, 300000)" not in f2_src
-    assert "(59, 300000)" not in f2t_src
+    assert not (SYNTH_DIR / "run_topography_trajectory.py").exists()
 

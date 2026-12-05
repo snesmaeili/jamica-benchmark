@@ -644,7 +644,7 @@ def test_build_fig2_evidence_produces_validated_json_and_density_csv(tmp_path):
     _write_cell("single_K1_newton_no-reject", num_mix=1)
     _write_cell("single_K3_newton_no-reject", num_mix=3)
     _write_cell("single_K3_natgrad_no-reject", num_mix=3, do_newton=False)
-    _write_cell("real_ds004505_sub01_pca32_newton", fixture_type="ds004505_sub01", n_channels=128, pcakeep=32, n_samples=30000)
+    _write_cell("real_ds004505_sub01_pca64_newton", fixture_type="ds004505_sub01", n_channels=128, pcakeep=64, n_samples=30000)
     for s in range(5):
         _write_cell(f"free_init_K3_newton_seed{s}", fix_init=False, seed=s, max_iter=500)
 

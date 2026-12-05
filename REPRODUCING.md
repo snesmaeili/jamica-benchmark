@@ -1,600 +1,239 @@
-# Reproducing the paper figures
+# Reproducing the Paper Benchmarks and Figures
 
-This document covers end-to-end reproduction of every figure in the
-*amica-python* zenodo preprint, from a clean checkout through to the PDFs
-that go into `overleaf-paper/figures/`.
+This guide describes how to reproduce every campaign, table, and figure in the
+`jamica` manuscript from a clean checkout of `snesmaeili/jamica-benchmark`.
 
-**Pre-built figures** are committed to `overleaf-paper/figures/` — the paper
-compiles today without running anything. The steps below describe how to
-regenerate them from source data.
-
----
-
-## Quickstart — reproduce the cluster benchmark (any Alliance/Compute-Canada user)
-
-The benchmark CSVs from the paper run are committed under
-`benchmark/cc_benchmark/results/v3_paper_stage1_cluster/`, so you can **render the
-data figures on a laptop with no GPU/cluster** (Steps 6–7 below). To re-run the full
-6-method × 25-subject benchmark on a cluster and regenerate those CSVs:
-
-```bash
-pip install -e ".[jax-gpu,jamica]"                # JAX (CUDA 12) backend + the amica algorithm
-cd benchmark/cc_benchmark
-cp env.template env.local                        # edit: your allocation, GPU, data path
-module load git-annex && bash download_ds004505.sh   # ~10 GB public OpenNeuro data
-bash submit_all.sh                               # smoke gate -> 6 sbatch arrays
-# when all arrays finish:
-python -m amica_python.benchmark.aggregate \
-    --results-dir "$AMICA_RESULTS_DIR" --output-dir "$AMICA_RESULTS_DIR"
-# then render figures from the CSVs (Step 7). fig 8 (convergence) needs the trace:
-gunzip -k results/v3_paper_stage1_cluster/iteration_trace.csv.gz
-```
-
-Edit only `env.local` (allocation / GPU type / data path). `submit_all.sh` passes
-those to `sbatch`, overriding the fir (H100) defaults baked into each script.
-
-### MIR/dipolarity replication on two more datasets (ds004504 + ds004621)
-
-The headline MIR/dipolarity comparison is replicated on two further public resting-state
-datasets — **ds004504** (Miltiadous et al. 2023; 19-ch clinical resting, 29 healthy
-controls) and **ds004621** (Dzianok et al. 2022, Nencki-Symfonia; 128-ch resting, 42
-subjects). Each runs AMICA-JAX (GPU) + the three MNE comparators (CPU) on the **same**
-per-site-preprocessed input, so the AMICA-vs-others comparison is matched within each
-dataset. All three real datasets are standardized to a common **250 Hz** with a **1 Hz
-high-pass, 1–100 Hz band-pass and a local-mains notch** (50 Hz for the European ds004504 /
-ds004621, 60 Hz for the US ds004505); the per-site notch + resample are applied
-automatically inside `runner.load_data` / `preprocess` (no per-script flags).
-
-```bash
-cd benchmark/cc_benchmark
-cp env.template env.local            # set BIDS_ROOT_DS4504 + BIDS_ROOT_DS4621 (+ allocation/GPU)
-module load git-annex
-bash download_ds004504.sh && bash download_ds004621.sh   # public OpenNeuro data
-bash submit_replication.sh           # 4 arrays: AMICA-GPU + comparators, per dataset
-# when all arrays finish, aggregate each dataset's JSONs:
-python -m amica_python.benchmark.aggregate --results-dir "$DS4504_RESULTS_DIR" --output-dir "$DS4504_RESULTS_DIR"
-python -m amica_python.benchmark.aggregate --results-dir "$DS4621_RESULTS_DIR" --output-dir "$DS4621_RESULTS_DIR"
-```
-
-AMICA uses `--n-components` 15 (ds004504, under the 19-ch rank) and 64 (ds004621); the
-comparators use the same. Absolute MIR (kbits/s) is **not** comparable across datasets — it
-scales with sampling rate and channel count — so cross-dataset claims use the per-subject
-win-count and effect size `d_z`, not the raw value.
-
-### Held-out / cross-validated MIR (reviewer Major 4.1)
-
-To show the MIR ranking is not in-sample overfitting, each method is refit under **5-fold
-contiguous-block cross-validation** and scored on the held-out fold via the *train-fitted*
-PCA + unmixing (`run_heldout_cv.py` → `complete_mir_from_ica` on the held-out segment). One
-JSON per subject; AMICA on the H100 GPU (3000 iter), the comparators on CPU.
-
-```bash
-cd benchmark/cc_benchmark
-# export HELDOUT_RESULTS_DIR=/scratch/$USER/amica_heldout_cv   # optional; default shown
-sbatch submit_heldout_ds004505.sh    # 25-subject array, 5 folds, GPU
-sbatch submit_heldout_ds004504.sh    # 29-subject (19-ch clinical)
-sbatch submit_heldout_ds004621.sh    # 42-subject (128-ch)
-```
-
-### Scaling curves + hardware variants
-
-`submit_scaling_cpu.sh` / `submit_scaling_gpu.sh` sweep runtime + peak memory vs `n_samples`
-/ `n_components` / `chunk_size` (rendered by `scaling/plot_scaling.py`);
-`submit_jax_gpu_v3_float32.sh` and `submit_jax_gpu_kappa_v3.sh` are the float32 and
-alternate-GPU variants of the headline 25-subject run.
+> **Repository policy:** This repository holds code, configurations, manifests,
+> and Slurm campaign scripts only. **No benchmark results, figures, tables, or
+> figure data are committed.** Pass `--results-root` and `--out` to all figure
+> and table scripts.
 
 ---
 
-## Quick reference: figure → script map
+## Results Storage Lifecycle
 
-| Fig | File | Generating script | Input data |
-|-----|------|-------------------|-----------|
-| 1 — AMICA workflow | `fig_amica_workflow.png` | Static PNG (manually created) | — |
-| 2 — Software architecture | `fig_software_architecture.pdf` | `benchmark/zenodo_figures/fig_software_architecture.dot` | — |
-| 3 — Synthetic recovery | `fig_synthetic_recovery.pdf` | `benchmark/zenodo_figures/render_fig_synthetic_recovery.py` | `synthetic_long_all_metrics.csv` |
-| 4 — MNE sample topomaps | `fig_mne_sample_topomaps.pdf` | `examples/03_mne_sample_demo.py` | mne.datasets.sample (auto-download) |
-| 5 — MIR combined | `fig_mir_combined.pdf` | `benchmark/zenodo_figures/render_fig_mir_combined.py` | `benchmark_results.csv` |
-| 6 — Cumulative dipolarity | `fig01_cumulative_dipolarity.pdf` | `benchmark/zenodo_figures/render_cluster_figures.py` | `benchmark_results.csv` + `component_metrics.csv` |
-| 7 — Quality-cost / runtime | `fig_quality_cost.pdf` | `benchmark/zenodo_figures/render_fig_runtime_combined.py` | `benchmark_results.csv` |
-| 8 — Convergence trajectory | `fig07_amica_iterations.pdf` | `benchmark/zenodo_figures/render_cluster_figures.py` | `benchmark_results.csv` + `iteration_trace.csv` |
-| S1 — Backend parity | `fig_backend_parity.pdf` | `benchmark/zenodo_figures/render_cluster_figures.py` | `benchmark_results.csv` + `component_metrics.csv` |
-| S2 — Kappa diagnostic | `fig08_kappa_sufficiency.pdf` | `benchmark/zenodo_figures/render_cluster_figures.py` | `benchmark_results.csv` |
-
-The three CSV files in the "Input data" column are produced by running the
-benchmark pipeline (Steps 4–7 below). They are **not committed to the
-repository** because of size; the committed figures were rendered from the
-`v3_paper_stage1_cluster` cluster run.
+1. **Active runs (`$SCRATCH`):** Slurm jobs write JSONs, `.fif` models, and logs
+   to `$SCRATCH` (Alliance `/scratch` purges idle files after ~60 days).
+2. **Archival (`/project` + local):** Copy completed campaign outputs off
+   `$SCRATCH` to `/project` and local archival storage immediately after
+   aggregation and verification.
+3. **Publication (Zenodo):** The complete aggregated benchmark outputs and
+   figure-data bundle will be archived on Zenodo at publication.
 
 ---
 
-## What you need
+## Pinned Software Stack & Release Guarantee
 
-| Resource | Required for |
-|----------|-------------|
-| Python ≥ 3.10, this repo (`jamica-benchmark`) + the `jamica` algorithm package | Everything |
-| graphviz (`dot` command) | Fig 2 only |
-| GPU with JAX/CUDA (paper used NVIDIA H100) | Paper-exact GPU results; CPU path is ~200× slower |
-| ds004505 OpenNeuro dataset (~10 GB, 25 subjects) | Figs 5–8, S1–S2 |
-| mne.datasets.sample (~1.5 GB, auto-downloads) | Fig 4 |
-| SLURM cluster (optional) | Parallel 25-subject runs; submit scripts in `benchmark/cc_benchmark/` |
+All environments are pinned in
+[`benchmark/cc_benchmark/pins.toml`](benchmark/cc_benchmark/pins.toml) and
+verified at job start with `check_env.py verify --strict`:
+
+- **`jamica`:** pinned to commit `08205729a8cddd27d8b2d010668cc8ca2bcbc769`
+  (`version = "0.3.0"`, `provisional = false`). `jamica v0.4.0` will be tagged
+  from this exact commit after paper analysis with zero `jamica/` code changes
+  (`git diff 0820572 v0.4.0 -- jamica/` empty; version and changelog only).
+- **Competitors:** pinned by exact commit SHA / release (`pyamica`,
+  `scott-huberty/amica`, `sccn/pAMICA`, `neuromechanist/pyAMICA`) in
+  separate venvs built on the login node via `setup_competitors.sh`,
+  `setup_pamica.sh`, and `setup_neuromechanist.sh`.
+- **Fortran AMICA 1.7:** pinned by SHA-256 of the compiled binary (`fortran/build.sh`).
+
+### Cluster Split
+
+- **`fir` (CPU):** `--account=rrg-kjerbi_cpu`, exclusive whole-node jobs
+  (`192` cores/node, `--exclude=fc30620`), environment sourced from
+  `benchmark/cc_benchmark/fir_env.sh`.
+- **`tamia` (GPU):** `--account=aip-kjerbi`, `--partition=gpubase_bynode_b1`,
+  `--gpus-per-node=h100:4` (`48` CPUs, `12`/GPU), caches in `$SLURM_TMPDIR`,
+  `XLA_PYTHON_CLIENT_PREALLOCATE=false`, no `JAX_COMPILATION_CACHE_DIR`,
+  environment sourced from `benchmark/cc_benchmark/tamia_env.sh`.
 
 ---
 
-## Step 0 — Install
+## Timing Validity Rules
 
-Two repositories are involved, and they are not the same thing:
-- **`snesmaeili/jamica-benchmark`** (this repo) — the benchmark harness: the
-  `amica_python/benchmark/` package, the figure scripts, and the cluster setup
-  scripts. Everything below is run from a checkout of this repo.
-- **`snesmaeili/jamica`** — the AMICA *algorithm* under test, which installs as the
-  `jamica` package (PyPI `jamica`). It is pulled in by this repo's `jamica` extra (or,
-  on the cluster, by `benchmark/cc_benchmark/fir_env.sh`, which pins the release in
-  `pins.toml`).
+Every benchmark JSON stamps `timing_valid` (`true` / `false`),
+`timing_invalid_reason`, and `is_warmup`:
+
+1. **Real-EEG 48/node CPU runs are quality-only (`timing_valid=false`):**
+   `submit_realeeg_cpu_unified.sh`, `submit_{jax,numpy,picard,infomax,fastica}_cpu.sh`,
+   and `submit_comparators_ds00450{4,621}.sh` pack 48 4-core fits per node
+   (`AMICA_TIMING_VALID=0`, reason `"48 fits per node; 8645355"`). Quality
+   aggregators retain MIR, dipolarity, ICLabel, and convergence; `aggregate.py`
+   nulls runtime columns on `timing_valid=false` rows in `benchmark_results.csv`.
+2. **Valid CPU timings (`timing_valid=true`):** Read CPU wall times **only**
+   from:
+   - `fixed_workload` (`submit_iter_curve_cpu.sh`, `submit_iter_curve_extra_cpu.sh`
+     at 8 fits/node, 1 per NUMA domain, Fortran sequential alone), or
+   - `realeeg_cpu_timed` (`submit_realeeg_cpu_timed.sh` at 8 fits/node, 1 per
+     NUMA domain, emitting `benchmark_timing_results.csv`), or
+   - CPU block sweeps (`sweep/submit_chunk_sweep_cpu*.sh`,
+     `sweep/submit_iter_sweep_65k_cpu*.sh`, `sweep/submit_numpy_sweep_optA_cpu.sh`).
+3. **Valid GPU timings (`timing_valid=true`):** Run on TamIA 4× H100 whole nodes
+   (1 fit per GPU, 12 CPUs/GPU).
+4. **Warm-up exclusion:** Every timed script runs an untimed warm-up
+   (`AMICA_IS_WARMUP=1`, written under `warmup/`), which all aggregators exclude.
+
+---
+
+## Step 1 — Environment Setup & Datasets
 
 ```bash
 git clone https://github.com/snesmaeili/jamica-benchmark.git
 cd jamica-benchmark
 
-# Rendering the committed CSVs into figures (Steps 6–7) needs only the base deps:
+# Local editable install for figure rendering / tests:
 pip install -e .
 
-# To re-RUN fits on CPU (figures 2 and 4), add the JAX-CPU backend + the algorithm:
-pip install -e ".[jax-cpu,jamica]"
+# On clusters (login node, one-time):
+cd benchmark/cc_benchmark
+cp env.template env.local   # set accounts, dataset paths, and results root
+bash setup_competitors.sh
+bash setup_pamica.sh
+bash setup_neuromechanist.sh
 
-# GPU (paper-exact AMICA runs; requires CUDA 12):
-pip install -e ".[jax-gpu,jamica]"
+# Download OpenNeuro datasets (~10 GB each; login node):
+module load git-annex
+bash download_ds004505.sh   # 25 subjects, 120-ch table-tennis EEG
+bash download_ds004504.sh   # 29 HC subjects, 19-ch clinical resting EEG
+bash download_ds004621.sh   # 42 subjects, 128-ch Nencki-Symfonia resting EEG
 ```
 
-The real extras are `jax-cpu`, `jax-gpu`, and `jamica` (see `pyproject.toml`);
-there is no `[all]` extra. On a cluster, prefer `fir_env.sh` and the pinned
-`setup_*.sh` scripts over `pip install -e ".[jamica]"` so the algorithm installs at
-the pinned release and the competitors by commit (see `benchmark/cc_benchmark/pins.toml`).
-
-Verify (from the repo root, so the in-tree `amica_python` package is importable):
+For MNE sample data (~1.5 GB, used by synthetic benchmarks and smoke tests):
 
 ```bash
-python -c "import jamica; print('jamica', jamica.__version__, jamica.__file__)"
-python -c "from amica_python import benchmark; print('benchmark harness OK')"
-python -c "import jax; print(jax.devices())"   # should show a gpu device on the GPU install
+export MNE_DATASETS_SAMPLE_PATH=/path/to/mne_data
+python -c "import mne; print(mne.datasets.sample.data_path())"
 ```
 
 ---
 
-## Step 1 — Fig 2: software architecture (seconds, no data needed)
+## Step 2 — Campaign Execution
 
-Requires graphviz:
-
-```bash
-dot -Tpdf benchmark/zenodo_figures/fig_software_architecture.dot \
-    -o overleaf-paper/figures/fig_software_architecture.pdf
-```
-
----
-
-## Step 2 — Fig 4: MNE sample demo (~10 min, CPU, ~1.5 GB download)
-
-Reproduces the MNE-sample topomap figure and the same-seed reproducibility
-metrics reported in §results-mne-sample. MNE sample data downloads
-automatically on first run.
+### A. Fortran Parity (`slurm/parity/`)
 
 ```bash
-python examples/03_mne_sample_demo.py \
-    --out-dir examples/results \
-    --n-components 20 \
-    --max-iter 3000
+# Regenerate 28-cell manifest (27 CPU cells including all 3 Fortran build variants + 1 GPU cell)
+python scripts/parity/parity_manifest.py --output manifests/parity_cells.csv
+
+# Submit on fir (CPU) and tamia (GPU)
+sbatch slurm/parity/parity_campaign.sbatch
+sbatch slurm/parity/parity_gpu.sbatch
+
+# Aggregate and export Fig 2 reference evidence
+python scripts/parity/aggregate_manifest.py \
+  --manifest manifests/parity_cells.csv --device cpu \
+  --input-dir "$RESULTS_ROOT/parity/cells" --output-dir "$RESULTS_ROOT/parity"
+python scripts/parity/build_fig2_evidence.py \
+  --input-dir "$RESULTS_ROOT/parity/cells" --output-dir "$RESULTS_ROOT/parity/fig2"
 ```
 
-Copy output to overleaf:
-
-```bash
-cp examples/results/fig_mne_sample_topomaps.pdf \
-   overleaf-paper/figures/fig_mne_sample_topomaps.pdf
-```
-
----
-
-## Step 3 — Fig 3: render synthetic figure from existing CSV (seconds)
-
-If you already have `synthetic_long_all_metrics.csv` from a prior run:
-
-```bash
-python benchmark/zenodo_figures/render_fig_synthetic_recovery.py \
-    --csv benchmark/mne_synthetic/results/v1_full_analysis/synthetic_long_all_metrics.csv \
-    --out overleaf-paper/figures/fig_synthetic_recovery.pdf
-```
-
-If you need to produce the CSV from scratch, proceed to Step 5 below.
-
----
-
-## Step 4 — Download ds004505 (~10 GB)
-
-Required for Figs 5–8, S1–S2.
-
-```bash
-pip install openneuro-py
-python -c "
-import openneuro
-openneuro.download('ds004505', target_dir='/your/path/ds004505')
-"
-export BIDS_ROOT_DS4505=/your/path/ds004505
-```
-
-> **Note — `--input-level`**: the value depends on what was downloaded.
->
-> | Layout on disk | Flag to use |
-> |---|---|
-> | `sub-XX/eeg/*.set` (standard BIDS) | `--input-level bids` |
-> | `sourcedata/Merged/sub-XX/*.set` (openneuro-py default) | `--input-level merged` |
-> | try BIDS first, fall back to Merged | `--input-level auto` (default) |
->
-> The paper cluster run used `--input-level bids` (pre-processed BIDS files on
-> the Alliance Canada filesystem). A fresh `openneuro.download` produces the
-> `sourcedata/Merged/` layout, so use `--input-level merged` in that case.
-
----
-
-## Step 5 — Run the real-EEG benchmark (Figs 5–8, S1–S2)
-
-### Option A — local, one subject at a time (GPU recommended)
-
-Run all 25 subjects × all backends (paper used H100 for JAX-GPU; CPU
-backends take ~7–8 hours per subject). Replace `--input-level merged` with
-`bids` or `auto` to match your download layout (see note in Step 4).
-
-**Single-subject test first (recommended before running all 25):**
-
-```bash
-# JAX-GPU, sub-01 only
-BIDS_ROOT_DS4505=/your/path/ds004505 \
-AMICA_COMPUTE_DIPOLES=0 \
-  python -m amica_python.benchmark.runner \
-    --dataset ds004505 \
-    --subject 1 \
-    --backend jax \
-    --device gpu \
-    --n-iter 3000 \
-    --input-level merged \
-    --schema-version v3 \
-    --output-dir benchmark/cc_benchmark/results/v3_paper_stage1_cluster
-```
-
-**All 25 subjects:**
-
-```bash
-# JAX-GPU backend (paper-exact; needs CUDA)
-# Single subject: replace $(seq 1 25) with a single number, e.g. --subject 1
-for i in $(seq 1 25); do
-  AMICA_COMPUTE_DIPOLES=1 \
-    python -m amica_python.benchmark.runner \
-      --dataset ds004505 \
-      --subject $i \
-      --backend jax \
-      --device gpu \
-      --n-iter 3000 \
-      --input-level merged \
-      --schema-version v3 \
-      --output-dir benchmark/cc_benchmark/results/v3_paper_stage1_cluster
-done
-
-# JAX-CPU backend
-# Single subject: --subject 1
-for i in $(seq 1 25); do
-  AMICA_COMPUTE_DIPOLES=1 \
-    python -m amica_python.benchmark.runner \
-      --dataset ds004505 \
-      --subject $i \
-      --backend jax \
-      --device cpu \
-      --n-iter 3000 \
-      --input-level merged \
-      --schema-version v3 \
-      --output-dir benchmark/cc_benchmark/results/v3_paper_stage1_cluster
-done
-
-# NumPy-CPU backend
-# Single subject: --subject 1
-for i in $(seq 1 25); do
-  AMICA_COMPUTE_DIPOLES=0 \
-    python -m amica_python.benchmark.runner \
-      --dataset ds004505 \
-      --subject $i \
-      --backend numpy \
-      --device cpu \
-      --n-iter 3000 \
-      --input-level merged \
-      --schema-version v3 \
-      --output-dir benchmark/cc_benchmark/results/v3_paper_stage1_cluster
-done
-
-# Comparators: Picard, Infomax, FastICA. These live in a SEPARATE module —
-# `amica_python.benchmark.comparators` — not runner.py (which has no --method).
-# `--method all` runs all three; it always writes v3 (no --schema-version flag).
-for method in picard infomax fastica; do
-  for i in $(seq 1 25); do
-    AMICA_COMPUTE_DIPOLES=1 \
-      python -m amica_python.benchmark.comparators \
-        --dataset ds004505 \
-        --subject $i \
-        --method $method \
-        --input-level merged \
-        --output-dir benchmark/cc_benchmark/results/v3_paper_stage1_cluster
-  done
-done
-```
-
-Smoke test (MNE sample data, no ds004505 download needed, ~2 min):
-
-```bash
-AMICA_COMPUTE_DIPOLES=0 \
-  python -m amica_python.benchmark.runner \
-    --dataset mne \
-    --backend jax \
-    --device gpu \
-    --n-iter 3000 \
-    --schema-version v3 \
-    --output-dir ./local_results
-```
-
-### Option B — SLURM cluster (paper method)
+### B. Real-EEG Quality & Timing (`benchmark/cc_benchmark/`)
 
 ```bash
 cd benchmark/cc_benchmark
 
-# Edit fir_env.sh to set your module loads, venv path, and BIDS_ROOT_DS4505.
-# Then submit one array job per backend:
-sbatch submit_jax_gpu_v3.sh        # 25-subject array, H100, JAX-GPU
-sbatch submit_jax_cpu_v3.sh        # 25-subject array, JAX-CPU
-sbatch submit_numpy_cpu_v3.sh      # 25-subject array, NumPy-CPU
-sbatch submit_picard_cpu_v3.sh     # Picard comparator
-sbatch submit_infomax_cpu_v3.sh    # Extended Infomax comparator
-sbatch submit_fastica_cpu_v3.sh    # FastICA comparator
-```
+# TamIA GPU: all 3 cohorts (float64 + mixed precision)
+sbatch submit_jax_gpu.sh                  # ds004505 (25 subjects, f64)
+sbatch submit_jax_gpu_ds004504.sh         # ds004504 (29 subjects, f64)
+sbatch submit_jax_gpu_ds004621.sh         # ds004621 (42 subjects, f64)
+sbatch submit_jax_gpu_realeeg_mixed.sh    # all 96 recordings, mixed precision
 
-Results land in `$AMICA_RESULTS_DIR` (default: `$SCRATCH/amica_python_validation_v3`).
-Copy the results directory to
-`benchmark/cc_benchmark/results/v3_paper_stage1_cluster/` before aggregating.
+# fir CPU: quality-only unified 48/node batch (timing_valid=false)
+sbatch submit_realeeg_cpu_unified.sh
 
----
+# fir CPU: valid-timing 8/node NUMA-isolated subset (timing_valid=true)
+sbatch submit_realeeg_cpu_timed.sh
 
-## Step 6 — Aggregate benchmark JSONs → CSVs
-
-```bash
+# Aggregate real-EEG JSONs -> benchmark_results.csv + benchmark_timing_results.csv
 python -m amica_python.benchmark.aggregate \
-    --results-dir benchmark/cc_benchmark/results/v3_paper_stage1_cluster \
-    --output-dir  benchmark/cc_benchmark/results/v3_paper_stage1_cluster
+  --results-dir "$AMICA_RESULTS_DIR" --output-dir "$AMICA_RESULTS_DIR"
 ```
 
-Produces three files in that directory:
-- `benchmark_results.csv` — one row per (subject, method); MIR, PMI, runtime, κ, …
-- `component_metrics.csv` — one row per (subject, method, component); dipolarity, ICLabel, …
-- `iteration_trace.csv` — one row per (subject, method, iteration); log-likelihood trajectory
-
----
-
-## Step 7 — Render Figs 5, 6, 7, 8, S1, S2 from CSVs
-
-### Figs 5, 7 via make_all.sh (Fig 3 synthetic also included if CSV exists)
+### C. Cross-Implementation Runtime, Memory & Block-Size Sweeps
 
 ```bash
-OUT_DIR=$(pwd)/overleaf-paper/figures \
-  bash benchmark/zenodo_figures/make_all.sh
+cd benchmark/cc_benchmark
+
+# Fixed-workload iteration curves (ds004505 sub-01; ds004504 sub-37 & ds004621 sub-01)
+sbatch submit_iter_curve_cpu.sh           # fir (8/node + Fortran alone)
+sbatch submit_iter_curve_extra_cpu.sh     # fir
+sbatch submit_iter_curve_gpu.sh           # tamia
+sbatch submit_iter_curve_extra_gpu.sh     # tamia
+
+# Memory checks (CPU RSS + GPU VRAM)
+sbatch submit_mem_recheck.sh              # fir
+sbatch submit_mem_gpu.sh                  # tamia
+
+# Block-size & 65k iteration sweeps (25 subjects, T=64 3/node CPU; 4x H100 GPU)
+cd sweep
+sbatch submit_chunk_sweep_cpu.sh
+sbatch submit_chunk_sweep_cpu_fortran.sh
+sbatch submit_iter_sweep_65k_cpu.sh
+sbatch submit_iter_sweep_65k_cpu_fortran.sh
+sbatch submit_numpy_sweep_optA_cpu.sh
+sbatch submit_chunk_sweep_gpu.sh
+sbatch submit_iter_sweep_65k_gpu.sh
 ```
 
-This writes `fig_synthetic_recovery.pdf`, `fig_mir_combined.pdf`, and
-`fig_quality_cost.pdf` directly to the overleaf figures directory.
-
-### Figs 6, 8, S1, S2 via render_cluster_figures.py
-
-```bash
-AMICA_NO_RUN_MODE_BANNER=1 \
-  python benchmark/zenodo_figures/render_cluster_figures.py \
-    --results-dir benchmark/cc_benchmark/results/v3_paper_stage1_cluster \
-    --out overleaf-paper/figures
-```
-
-Writes:
-- `fig01_cumulative_dipolarity.pdf` (Fig 6)
-- `fig07_amica_iterations.pdf` (Fig 8)
-- `fig08_kappa_sufficiency.pdf` (S2)
-- `fig_backend_parity.pdf` (S1)
-
----
-
-## Step 8 — Run the synthetic benchmark (Fig 3)
-
-Required only if `synthetic_long_all_metrics.csv` does not yet exist.
-
-### 8a — Generate one (condition, seed, method) fit
-
-```bash
-python benchmark/mne_synthetic/run_one_synthetic.py \
-    --config benchmark/mne_synthetic/configs/benchmark_v1.json \
-    --condition clean \
-    --seed 101 \
-    --method numpy_cpu \
-    --results-dir benchmark/mne_synthetic/results/v1_full_analysis
-```
-
-### 8b — Run all 300 fits (6 methods × 5 conditions × 10 seeds)
-
-Local (sequential, slow — GPU methods take minutes each, CPU methods longer):
-
-```bash
-for method in jax_gpu jax_cpu numpy_cpu picard infomax fastica; do
-  for condition in clean noise noise_eog noise_ecg full; do
-    for seed in 101 202 303 404 505 606 707 808 909 1010; do
-      python benchmark/mne_synthetic/run_one_synthetic.py \
-        --config benchmark/mne_synthetic/configs/benchmark_v1.json \
-        --condition $condition \
-        --seed $seed \
-        --method $method \
-        --results-dir benchmark/mne_synthetic/results/v1_full_analysis
-    done
-  done
-done
-```
-
-SLURM (50-task array per method):
+### D. MNE-Native Synthetic Ground-Truth Benchmark (`benchmark/mne_synthetic/`)
 
 ```bash
 cd benchmark/mne_synthetic
-# Edit fir_env_synthetic.sh for your cluster environment, then:
-sbatch submit_jax_gpu_synthetic.sh
-sbatch submit_jax_cpu_synthetic.sh
-sbatch submit_numpy_cpu_synthetic.sh
-sbatch submit_picard_synthetic.sh
-sbatch submit_infomax_synthetic.sh
-sbatch submit_fastica_synthetic.sh
+mkdir -p logs
+sbatch submit_jax_gpu_synthetic.sh        # tamia (5 conditions x 20 seeds)
+sbatch submit_picard_synthetic.sh         # fir
+sbatch submit_infomax_synthetic.sh        # fir
+sbatch submit_fastica_synthetic.sh        # fir
+sbatch submit_figure2_topography_20seeds.sh  # tamia (Fig 2C-D shared-init audit)
+
+python aggregate_synthetic.py \
+  --results-dir "$SYNTH_RESULTS_DIR" --output-dir "$SYNTH_RESULTS_DIR"
 ```
 
-### 8c — Aggregate synthetic JSONs → CSV
+### E. Multi-Model Non-Stationarity Protocol (`scripts/multimodel/paper_protocol/`)
 
 ```bash
-python benchmark/mne_synthetic/aggregate_synthetic.py \
-    --results-dir benchmark/mne_synthetic/results/v1_full_analysis \
-    --output-dir  benchmark/mne_synthetic/results/v1_full_analysis
-```
-
-Produces `synthetic_long_all_metrics.csv` in that directory.
-
-### 8d — Render Fig 3
-
-```bash
-python benchmark/zenodo_figures/render_fig_synthetic_recovery.py \
-    --csv benchmark/mne_synthetic/results/v1_full_analysis/synthetic_long_all_metrics.csv \
-    --out overleaf-paper/figures/fig_synthetic_recovery.pdf
+cd scripts/multimodel/paper_protocol
+sbatch submit_multimodel_synthetic.sh     # tamia (10-seed synthetic H=1..5)
+sbatch submit_multimodel_cohort.sh        # tamia (ds004505 [25], ds004505_ch19 [25], ds004504 [29], ds004621 [42])
 ```
 
 ---
 
-## Running on a local consumer GPU (not just H100)
+## Step 3 — Generate Paper Figures and Tables
 
-AMICA-Python runs on a normal NVIDIA laptop/desktop GPU. Two knobs make the
-difference between an OOM and a clean run:
-
-### 1. `--dtype float32` (roughly halves memory, often much faster on consumer GPUs)
+Every rendering script reads from `--results-root` (or `$AMICA_RESULTS_ROOT`) and
+writes exclusively to `--out`:
 
 ```bash
-python -m amica_python.benchmark.runner --dataset ds004505 --subject 1 \
-    --backend jax --device gpu --dtype float32 --chunk-size auto \
-    --n-iter 2000 --schema-version v3
+export AMICA_RESULTS_ROOT=/path/to/downloaded/results
+export PAPER_OUT=/path/to/output/figures
+
+python scripts/paper/figures/make_main_figures.py \
+  --results-root "$AMICA_RESULTS_ROOT" --out "$PAPER_OUT"
+
+python scripts/paper/figures/make_tab_correctness.py \
+  --results-root "$AMICA_RESULTS_ROOT" --out "$PAPER_OUT"
+python scripts/paper/figures/make_tab_cross_implementation.py \
+  --results-root "$AMICA_RESULTS_ROOT" --out "$PAPER_OUT"
+python scripts/paper/figures/make_tab_datasets_configs.py \
+  --results-root "$AMICA_RESULTS_ROOT" --out "$PAPER_OUT"
+python scripts/paper/figures/make_tab_synthetic_recovery.py \
+  --results-root "$AMICA_RESULTS_ROOT" --out "$PAPER_OUT"
+python scripts/paper/figures/make_tab_secondary_outcomes.py \
+  --results-root "$AMICA_RESULTS_ROOT" --out "$PAPER_OUT"
+python scripts/paper/figures/make_tab_stopping_status.py \
+  --results-root "$AMICA_RESULTS_ROOT" --out "$PAPER_OUT"
+python scripts/paper/figures/make_tab_multimodel_seeds.py \
+  --results-root "$AMICA_RESULTS_ROOT" --out "$PAPER_OUT"
+python scripts/paper/figures/make_tab_multimodel_summary.py \
+  --results-root "$AMICA_RESULTS_ROOT" --out "$PAPER_OUT"
+python scripts/paper/figures/emit_table_mir.py \
+  --results-root "$AMICA_RESULTS_ROOT" --out "$PAPER_OUT"
+python scripts/paper/figures/compute_estimates.py \
+  --results-root "$AMICA_RESULTS_ROOT" --out "$PAPER_OUT"
 ```
 
-`float64` is the **reference / parity** mode and stays the default. `float32` is a
-*fast* mode: it halves buffer memory and is markedly quicker on consumer GPUs that
-have weak FP64 throughput. Validate float32 results against a float64 run before
-trusting them for science (the package's tests assert float32 W matches float64 W
-to matched mean |r| > 0.999 on a fixed seed).
-
-### 2. `--chunk-size auto` is now VRAM-aware
-
-`chunk_size="auto"` sizes the E-step chunk against the **active device's free
-VRAM** when running on GPU (via `jax.devices()[0].memory_stats()`), and against
-system RAM via psutil on CPU. It no longer OOMs on a small GPU. You can still pass
-an explicit int to cap memory yourself:
-
-| GPU VRAM | auto budget (¼ of free) | resulting chunk (64 comp, 3 mix, f64) |
-|----------|-------------------------|----------------------------------------|
-| 8 GB | ~2 GB | ~200,000 |
-| 24 GB | ~4 GB (capped) | ~400,000 |
-| 80 GB (H100) | ~4 GB (capped) | ~400,000, or full-batch if it fits |
-
-`float32` doubles each chunk for the same budget.
-
-### 3. XLA memory env vars (for tight-VRAM machines / OOM debugging)
-
-JAX preallocates ~75% of VRAM by default. On a shared or small GPU:
-
-```bash
-# Cap JAX's preallocation to leave headroom for the OS / display:
-export XLA_PYTHON_CLIENT_MEM_FRACTION=0.85
-
-# Or disable preallocation entirely while debugging an OOM (slower, less
-# fragmentation-prone):
-export XLA_PYTHON_CLIENT_PREALLOCATE=false
-```
-
-### Reading the timing fields
-
-v3 JSON now splits one-time compile from steady-state cost:
-
-- `jit_compile_s` — first-iteration XLA trace+compile. With the persistent
-  compilation cache warm (same shape/dtype re-run), this drops to ≈ 0.
-- `steady_iter_s` — median wall-time of a steady-state iteration (iters 1..N).
-
-So a run that looks "slow" end-to-end is often compile-dominated on the first
-shape; `steady_iter_s × n_iter` is the number that scales.
-
-### Reproducibility note (float64 trajectory)
-
-The solver skips a redundant per-iteration matrix inverse in the column-scaling
-step by using the exact identity `inv(A·diag(1/c)) = diag(c)·inv(A)` instead of
-recomputing `pinv`. This is exact in real arithmetic and passes the full parity
-suite (reconstruction `frob_rel < 1e-12`, chunked vs full-batch `rel_err < 1e-4`),
-but it is **not bit-reproducible** against older builds: the per-step difference
-sits at the float64 SVD floor (~1e-10) and the EM loop amplifies it to ~1e-4 in
-the final unmixing matrix over a few hundred iterations. This is the same class
-of non-determinism as a BLAS/LAPACK version change — both runs are valid AMICA
-fixed points at the same log-likelihood. Use a fixed seed and a pinned jaxlib if
-you need run-to-run bitwise identity.
-
----
-
-## Notes on `AMICA_COMPUTE_DIPOLES`
-
-Setting `AMICA_COMPUTE_DIPOLES=0` skips the BEM dipole fitting step. This
-is much faster but omits dipolarity metrics (Fig 6, S1). Set to `1` (default)
-for paper-exact runs — requires `mne-icalabel` and takes extra time per subject.
-
-```bash
-# Fast smoke test (no dipolarity):
-AMICA_COMPUTE_DIPOLES=0 python -m amica_python.benchmark.runner ...
-
-# Paper-exact (with dipolarity):
-AMICA_COMPUTE_DIPOLES=1 python -m amica_python.benchmark.runner ...
-```
-
----
-
-## Runtime expectations
-
-| Backend | Dataset | Time per subject | Notes |
-|---------|---------|-----------------|-------|
-| JAX-GPU (H100) | ds004505, 64 comp, 3000 iter | ~134 s | Paper hardware |
-| JAX-GPU (RTX 4070) | MNE sample, 20 comp | ~25 s | Local smoke test |
-| JAX-CPU | ds004505, 64 comp, 3000 iter | ~7 h | Paper result |
-| NumPy-CPU | ds004505, 64 comp, 3000 iter | ~8 h | Paper result |
-| Picard (CPU) | ds004505, 64 comp | ~150 s | Converges ~69 iter |
-| Infomax (CPU) | ds004505, 64 comp | ~84 s median | Heavy right tail |
-| FastICA (CPU) | ds004505, 64 comp | ~99 s | Converges <5000 iter |
-
-Reduce components with a code edit in `amica_python/benchmark/runner.py` if
-you run out of GPU memory (`n_components` line in `run_benchmark`).
-
----
-
-## Verifying a completed run
-
-After aggregation, spot-check the CSVs:
-
-```bash
-python -c "
-import pandas as pd
-df = pd.read_csv('benchmark/cc_benchmark/results/v3_paper_stage1_cluster/benchmark_results.csv')
-print(df.groupby('method')[['mir_kbits_s','runtime_s']].median().round(3))
-"
-```
-
-Expected output (matches Table 2 in the paper):
-
-```
-                             mir_kbits_s  runtime_s
-method
-amica_jax_gpu                      ~4.7      ~134
-amica_jax_cpu                      ~4.7    ~25000
-amica_numpy_cpu                    ~4.7    ~28000
-fastica                            ~4.2       ~99
-infomax                            ~4.2       ~84
-picard                             ~4.3      ~150
-```
+See [`scripts/paper/figures/README.md`](scripts/paper/figures/README.md) for the
+expected directory layout under `--results-root`.

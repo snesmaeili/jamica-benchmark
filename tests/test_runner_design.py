@@ -201,11 +201,9 @@ def test_r1_21_fortran_macos_getrusage_divisor(monkeypatch, tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_r1_03_cross_recording_cpu_does_not_skip_amica_python_jax():
-    text = (CC_BENCH / "submit_cross_recording_cpu.sh").read_text(encoding="utf-8")
-    assert '"amica_python_jax"' in text, "R1-03: submit_cross_recording_cpu.sh must include amica_python_jax in impls"
-    assert '"amica_python_jax_chunked"' in text
-    assert "--skip amica_python_jax" not in text
+def test_r1_03_cross_recording_scripts_deleted():
+    assert not (CC_BENCH / "submit_cross_recording_cpu.sh").exists()
+    assert not (CC_BENCH / "submit_cross_recording_gpu.sh").exists()
 
 
 def test_r1_08_iter_curve_gpu_has_no_dead_subprocess_warmup():
@@ -217,14 +215,14 @@ def test_r1_08_iter_curve_gpu_has_no_dead_subprocess_warmup():
 def test_r1_10_fixed_iter_submit_scripts_disable_earlystop_and_bind_cores():
     cpu_scripts = [
         CC_BENCH / "submit_iter_curve_cpu.sh",
-        CC_BENCH / "submit_cross_recording_cpu.sh",
+        CC_BENCH / "submit_iter_curve_extra_cpu.sh",
         CC_BENCH / "submit_mem_recheck.sh",
         CC_BENCH / "submit_interference_check_cpu.sh",
         SWEEP / "submit_chunk_sweep_cpu.sh",
     ]
     gpu_scripts = [
         CC_BENCH / "submit_iter_curve_gpu.sh",
-        CC_BENCH / "submit_cross_recording_gpu.sh",
+        CC_BENCH / "submit_iter_curve_extra_gpu.sh",
         CC_BENCH / "submit_interference_check_gpu.sh",
         SWEEP / "submit_chunk_sweep_gpu.sh",
     ]
@@ -288,9 +286,8 @@ def test_r1_20_strict_verify_and_no_personal_hamza97_paths():
     scripts = [
         CC_BENCH / "submit_iter_curve_cpu.sh",
         CC_BENCH / "submit_iter_curve_gpu.sh",
-        CC_BENCH / "submit_cross_recording_cpu.sh",
-        CC_BENCH / "submit_cross_recording_gpu.sh",
-        CC_BENCH / "submit_mem_compare.sh",
+        CC_BENCH / "submit_iter_curve_extra_cpu.sh",
+        CC_BENCH / "submit_iter_curve_extra_gpu.sh",
         CC_BENCH / "submit_mem_gpu.sh",
         CC_BENCH / "submit_mem_recheck.sh",
         SWEEP / "submit_chunk_sweep_cpu.sh",
@@ -304,8 +301,8 @@ def test_r1_20_strict_verify_and_no_personal_hamza97_paths():
     for path in (
         CC_BENCH / "submit_iter_curve_cpu.sh",
         CC_BENCH / "submit_iter_curve_gpu.sh",
-        CC_BENCH / "submit_cross_recording_cpu.sh",
-        CC_BENCH / "submit_cross_recording_gpu.sh",
+        CC_BENCH / "submit_iter_curve_extra_cpu.sh",
+        CC_BENCH / "submit_iter_curve_extra_gpu.sh",
         SWEEP / "submit_chunk_sweep_cpu.sh",
         SWEEP / "submit_chunk_sweep_gpu.sh",
     ):
@@ -313,14 +310,13 @@ def test_r1_20_strict_verify_and_no_personal_hamza97_paths():
         assert "--strict" in text, f"R1-20: {path.name} must pass --strict to check_env.py verify"
 
 
-def test_r1_22_submit_mem_recheck_and_mem_compare_gpu_fixes():
+def test_r1_22_submit_mem_recheck_and_mem_gpu_fixes():
     recheck = (CC_BENCH / "submit_mem_recheck.sh").read_text(encoding="utf-8")
     assert "COMPETITORS_VENV" not in recheck, "R1-22: submit_mem_recheck.sh must not fail on absent COMPETITORS_VENV"
     assert "PAMICA_VENV" not in recheck, "R1-22: submit_mem_recheck.sh must not fail on absent PAMICA_VENV"
 
-    mem_cmp = (CC_BENCH / "submit_mem_compare.sh").read_text(encoding="utf-8")
+    assert not (CC_BENCH / "submit_mem_compare.sh").exists()
     mem_gpu = (CC_BENCH / "submit_mem_gpu.sh").read_text(encoding="utf-8")
-    assert 'COMPETITORS_VENV:-$REPO_ROOT/.venv_competitors/bin/python' in mem_cmp
     assert 'COMPETITORS_VENV:-' in mem_gpu
     assert '"$REPO_ROOT/.venv_competitors/bin/python" -c' not in mem_gpu
 
@@ -892,8 +888,7 @@ def test_r1_26_dead_code_removed_in_comparator():
     sc_txt = (RUNNERS / "run_scott_huberty.py").read_text(encoding="utf-8")
     assert sc_txt.count("_use_nvml =") == 1, "R1-26: duplicate _use_nvml assignment in run_scott_huberty.py"
 
-    mpf = (COMPARATOR / "results" / "xperf_chunksize" / "make_paper_figures.py").read_text(encoding="utf-8")
-    assert "fb_ds=" not in mpf, "R1-26: unused fb_ds parameter in make_paper_figures.py"
+    assert not (COMPARATOR / "results").exists(), "Stored comparator results must not exist in repo"
 
 
 def test_r1_21_smoke_pamica_uses_temporary_directory():
@@ -1158,14 +1153,12 @@ def test_run_subprocess_propagates_consistent_blas_omp_threads_when_t_lt_slurm_c
 def test_task2_amica_python_numpy_included_in_cpu_scripts_with_auto_block():
     for rel in (
         "submit_iter_curve_cpu.sh",
-        "submit_cross_recording_cpu.sh",
+        "submit_iter_curve_extra_cpu.sh",
         "submit_mem_recheck.sh",
     ):
         txt = (CC_BENCH / rel).read_text(encoding="utf-8")
         assert '"amica_python_numpy"' in txt, f"{rel} must include amica_python_numpy"
         assert 'skip = ["amica_python_numpy"]' not in txt, f"{rel} must not hardcode-skip amica_python_numpy"
-    mem_cmp = (CC_BENCH / "submit_mem_compare.sh").read_text(encoding="utf-8")
-    assert "--skip amica_python_numpy" not in mem_cmp
 
     # implementation_perf.py sets AMICA_CHUNK_SIZE=auto for amica_python_numpy
     ip_txt = (COMPARATOR / "implementation_perf.py").read_text(encoding="utf-8")
@@ -1455,9 +1448,8 @@ def test_reviewA_item3_14_15_iter_curve_extra_and_daarem_removed():
     for rel in (
         "submit_iter_curve_cpu.sh",
         "submit_iter_curve_gpu.sh",
-        "submit_cross_recording_cpu.sh",
-        "submit_cross_recording_gpu.sh",
-        "submit_mem_compare.sh",
+        "submit_iter_curve_extra_cpu.sh",
+        "submit_iter_curve_extra_gpu.sh",
         "submit_mem_gpu.sh",
     ):
         txt = (CC_BENCH / rel).read_text(encoding="utf-8")
@@ -1513,14 +1505,16 @@ def test_reviewA_item4_separate_cpu_layouts_interference_script(tmp_path):
     assert p1["plan"][0]["peer_counts"] == {"alone": 0, "full_packed": 23}
 
 
-def test_reviewA_items5_6_removed_scripts_marked():
+def test_reviewA_items5_6_removed_scripts_deleted():
     for path in (
         CC_BENCH / "submit_seed_robustness.sh",
         CC_BENCH / "submit_scaling_gpu.sh",
+        CC_BENCH / "submit_scaling_cpu.sh",
+        CC_BENCH / "submit_cross_recording_cpu.sh",
+        CC_BENCH / "submit_cross_recording_gpu.sh",
         REPO / "scripts" / "multimodel" / "paper_protocol" / "submit_multimodel_demo.sh",
     ):
-        txt = path.read_text(encoding="utf-8")
-        assert "REMOVED FROM CAMPAIGN" in txt.upper(), f"{path.name} missing REMOVED FROM CAMPAIGN notice"
+        assert not path.exists(), f"{path.name} was cut from the campaign and must be deleted"
 
 
 def test_reviewA_item7_audit_mem_pairs_metrics_and_submit_hook(tmp_path):
@@ -1825,14 +1819,12 @@ def test_mixed_precision_scripts_and_stop_reason_classifier():
         txt = (SWEEP / rel).read_text(encoding="utf-8")
         assert "jamica_mixed" in txt, f"{rel} must include jamica_mixed"
 
-    # All 6 fixed-workload scripts include amica_python_jax_mixed + audit_mixed_vs_f64.py
+    # All 4 fixed-workload scripts include amica_python_jax_mixed + audit_mixed_vs_f64.py
     for rel in (
         "submit_iter_curve_cpu.sh",
         "submit_iter_curve_gpu.sh",
         "submit_iter_curve_extra_cpu.sh",
         "submit_iter_curve_extra_gpu.sh",
-        "submit_cross_recording_cpu.sh",
-        "submit_cross_recording_gpu.sh",
     ):
         txt = (CC_BENCH / rel).read_text(encoding="utf-8")
         assert '"amica_python_jax_mixed"' in txt and "--include-mixed" in txt, f"{rel} missing amica_python_jax_mixed"
@@ -1915,10 +1907,8 @@ def test_numpy_cpu_sweep_option_a_only_and_scaling_cpu_removed(tmp_path):
     assert "jamica_numpy_mixed" in sh
     assert "1048576" not in sh and "524288" not in sh
 
-    # Item 6: submit_scaling_cpu.sh marked REMOVED FROM CAMPAIGN with make_main_figures.py:3092 note
-    sc_cpu = (CC_BENCH / "submit_scaling_cpu.sh").read_text(encoding="utf-8")
-    assert "REMOVED FROM CAMPAIGN" in sc_cpu.upper()
-    assert "make_main_figures.py:3092" in sc_cpu
+    # Item 6: submit_scaling_cpu.sh deleted from the cleaned repo
+    assert not (CC_BENCH / "submit_scaling_cpu.sh").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -1980,12 +1970,11 @@ def test_item3_jamica_numpy_mixed_sweep_aggregator_and_audit(tmp_path):
 def test_items4_5_6_caps_table_s5_deleted_mne_ica_and_unified_realeeg_cpu(tmp_path, monkeypatch):
     # Item 4: raised time caps for 70% rule
     assert "#SBATCH --time=10:00:00" in (SWEEP / "submit_chunk_sweep_cpu.sh").read_text(encoding="utf-8")
-    assert "#SBATCH --time=14:00:00" in (CC_BENCH / "submit_numpy_cpu_v3.sh").read_text(encoding="utf-8")
+    assert "#SBATCH --time=14:00:00" in (CC_BENCH / "submit_numpy_cpu.sh").read_text(encoding="utf-8")
 
-    # Item 5: Table S5 scripts marked REMOVED FROM CAMPAIGN
+    # Item 5: Table S5 scripts deleted
     for rel in ("submit_cross_recording_cpu.sh", "submit_cross_recording_gpu.sh"):
-        txt = (CC_BENCH / rel).read_text(encoding="utf-8")
-        assert "REMOVED FROM CAMPAIGN" in txt.upper() and "Table S5" in txt
+        assert not (CC_BENCH / rel).exists()
 
     # Item 6(a): Picard, Infomax, FastICA + jamica_numpy_mixed in fixed-workload CPU scripts (layout T=8 frozen per Item 7)
     for rel in ("submit_iter_curve_cpu.sh", "submit_iter_curve_extra_cpu.sh"):
@@ -2060,9 +2049,12 @@ def test_numa8_iter_curve_fortran_alone_warmup_and_4c48_interference(tmp_path):
         CC_BENCH / "submit_iter_curve_gpu.sh",
         CC_BENCH / "submit_iter_curve_extra_gpu.sh",
         CC_BENCH / "submit_realeeg_cpu_unified.sh",
+        CC_BENCH / "submit_jax_gpu.sh",
+        CC_BENCH / "submit_jax_gpu_ds004504.sh",
+        CC_BENCH / "submit_jax_gpu_ds004621.sh",
         CC_BENCH / "submit_jax_gpu_realeeg_mixed.sh",
-        CC_BENCH / "submit_jax_cpu_v3.sh",
-        CC_BENCH / "submit_numpy_cpu_v3.sh",
+        CC_BENCH / "submit_jax_cpu.sh",
+        CC_BENCH / "submit_numpy_cpu.sh",
         SWEEP / "submit_chunk_sweep_cpu.sh",
         SWEEP / "submit_chunk_sweep_cpu_fortran.sh",
         SWEEP / "submit_chunk_sweep_gpu.sh",
@@ -2073,14 +2065,6 @@ def test_numa8_iter_curve_fortran_alone_warmup_and_4c48_interference(tmp_path):
     ):
         txt = p.read_text(encoding="utf-8")
         assert "--warmup-manifest" in txt and "AMICA_IS_WARMUP" in txt, f"{p.name} missing untimed warm-up"
-
-    for p in (
-        CC_BENCH / "submit_jax_gpu_v3.sh",
-        CC_BENCH / "submit_jax_gpu_ds004504.sh",
-        CC_BENCH / "submit_jax_gpu_ds004621.sh",
-    ):
-        txt = p.read_text(encoding="utf-8")
-        assert "AMICA_IS_WARMUP=1" in txt and "/warmup" in txt, f"{p.name} missing untimed warm-up"
 
     # 4) Aggregators MUST strictly exclude warm-up files (both warmup/ dirs AND is_warmup=True JSONs!)
     W = np.eye(4)
@@ -2172,11 +2156,11 @@ def test_timing_valid_flags_in_runners_and_submit_scripts(tmp_path, monkeypatch)
     # 1) 48/node real-EEG CPU scripts set AMICA_TIMING_VALID=0 + reason
     for rel in (
         "submit_realeeg_cpu_unified.sh",
-        "submit_jax_cpu_v3.sh",
-        "submit_numpy_cpu_v3.sh",
-        "submit_picard_cpu_v3.sh",
-        "submit_infomax_cpu_v3.sh",
-        "submit_fastica_cpu_v3.sh",
+        "submit_jax_cpu.sh",
+        "submit_numpy_cpu.sh",
+        "submit_picard_cpu.sh",
+        "submit_infomax_cpu.sh",
+        "submit_fastica_cpu.sh",
         "submit_comparators_ds004504.sh",
         "submit_comparators_ds004621.sh",
     ):
@@ -2193,7 +2177,7 @@ def test_timing_valid_flags_in_runners_and_submit_scripts(tmp_path, monkeypatch)
         CC_BENCH / "submit_iter_curve_gpu.sh",
         CC_BENCH / "submit_iter_curve_extra_gpu.sh",
         CC_BENCH / "submit_jax_gpu_realeeg_mixed.sh",
-        CC_BENCH / "submit_jax_gpu_v3.sh",
+        CC_BENCH / "submit_jax_gpu.sh",
         CC_BENCH / "submit_jax_gpu_ds004504.sh",
         CC_BENCH / "submit_jax_gpu_ds004621.sh",
         CC_BENCH / "submit_mem_gpu.sh",
@@ -2465,16 +2449,18 @@ def test_submit_realeeg_cpu_timed_script_and_numa8_layout():
     ):
         assert tok in txt, f"submit_realeeg_cpu_timed.sh missing {tok!r}"
 
-    notes = (CC_BENCH / "PHASE2_HANDOFF_NOTES.md").read_text(encoding="utf-8")
-    for tok in (
-        "scripts/paper/figures/make_main_figures.py",
-        "benchmark/zenodo_figures/render_fig_runtime_combined.py",
-        "benchmark/zenodo_figures/render_fig4_performance.py",
-        "amica_python/benchmark/viz/paper_figures.py",
-        "realeeg_cpu_timed",
-        "make_tab_cross_recording.py",
-    ):
-        assert tok in notes, f"PHASE2_HANDOFF_NOTES.md missing {tok!r}"
+    # Phase 2 timing rules enforced: handoff note & cut scripts deleted; kept figure scripts filter timing_valid
+    assert not (CC_BENCH / "PHASE2_HANDOFF_NOTES.md").exists()
+    assert not (REPO / "benchmark" / "zenodo_figures" / "render_fig_runtime_combined.py").exists()
+    assert not (REPO / "benchmark" / "zenodo_figures" / "render_fig4_performance.py").exists()
+    assert not (REPO / "scripts" / "paper" / "figures" / "make_tab_cross_recording.py").exists()
+
+    mmf_txt = (REPO / "scripts" / "paper" / "figures" / "make_main_figures.py").read_text(encoding="utf-8")
+    assert "load_valid_timing_rows" in mmf_txt and "realeeg_cpu_timed" in mmf_txt
+    assert "load_scaling_rows" not in mmf_txt
+
+    pf_txt = (REPO / "amica_python" / "benchmark" / "viz" / "paper_figures.py").read_text(encoding="utf-8")
+    assert "_valid_timing_rows" in pf_txt and "timing_valid" in pf_txt
 
 
 

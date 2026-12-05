@@ -284,12 +284,14 @@ def test_capture_effective_chunk_size_with_fit_ica():
     assert prov["effective_chunk_size"] == 128
 
 
-def test_make_main_figures_imports_and_wires_s4():
+def test_make_main_figures_imports_and_valid_timing():
     fig_dir = REPO / "scripts" / "paper" / "figures"
     script_path = fig_dir / "make_main_figures.py"
     source = script_path.read_text(encoding="utf-8")
     ast.parse(source)
     assert "figdata/synth/amica-capsule" not in source
+    assert "load_scaling_rows" not in source
+    assert "make_supplementary_figure4" not in source
 
     if str(fig_dir) not in sys.path:
         sys.path.insert(0, str(fig_dir))
@@ -302,9 +304,10 @@ def test_make_main_figures_imports_and_wires_s4():
     assert mod.JAMICA_RELEASE["tree_digest"]["n_py_files"] > 0
     defaults = mod._amica_config_defaults()
     assert defaults["min_dll"] == 1e-9
+    assert hasattr(mod, "load_valid_timing_rows")
     main_src = inspect.getsource(mod.main)
-    assert "make_supplementary_figure4()" in main_src
-    assert "DEMO_NPZ" in main_src
+    assert "--results-root" in main_src
+    assert "--out" in main_src
 
 
 def test_no_cuda_12_6_or_forbidden_accounts_in_runnable_code():
@@ -403,7 +406,7 @@ def test_gpu_scripts_use_explicit_h100_or_mig_gres_comment_and_xla_flags():
             bad.append(f"{rel}: missing {want_gres}")
         if "# GPU allocation:" not in text:
             bad.append(f"{rel}: missing '# GPU allocation:' comment")
-        sources_env = any(s in text for s in ("fir_env.sh", "tamia_env.sh", "fir_env_synthetic.sh", "reval_env.sh", "narval.env"))
+        sources_env = any(s in text for s in ("fir_env.sh", "tamia_env.sh", "fir_env_synthetic.sh"))
         if not sources_env:
             if "StdEnv/2023 python/3.11" not in text or "cuda/12.9" not in text:
                 bad.append(f"{rel}: missing StdEnv/2023 python/3.11 cuda/12.9")

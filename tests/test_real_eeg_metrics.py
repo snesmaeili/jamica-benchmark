@@ -175,36 +175,10 @@ def test_r4_22_complete_mir_analytical_gaussian_and_scale_invariance():
     assert np.isclose(res.kbits_per_sec, res.bits_per_sample * 250.0 / 1000.0)
 
 
-def test_d11_heldout_and_benchmark_complete_mir_exact_match():
-    """D11: scripts/heldout/core.py::complete_mir_from_fitted_ica and
-    amica_python/benchmark/metrics.py::complete_mir_from_ica produce the exact same MIR."""
-    from amica_python.benchmark.metrics import complete_mir_from_ica
-    from scripts.heldout.core import complete_mir_from_fitted_ica
-
-    rng = np.random.default_rng(42)
-    n_ch, n_comp, n_t = 8, 5, 6_000
-    A = rng.standard_normal((n_ch, n_comp))
-    S = rng.laplace(size=(n_comp, n_t))
-    X = (A @ S + 0.05 * rng.standard_normal((n_ch, n_t))) * 1e-5
-    info = mne.create_info([f"EEG{i:02d}" for i in range(n_ch)], 250.0, "eeg")
-    raw = mne.io.RawArray(X, info, verbose="ERROR")
-
-    ica = mne.preprocessing.ICA(n_components=n_comp, method="fastica", random_state=0, max_iter=300, verbose="ERROR")
-    ica.fit(raw, verbose="ERROR")
-
-    # Compare on the exact same all-sample indices (no subsampling divergence)
-    bench_mir = complete_mir_from_ica(raw, ica, n_bins=100, max_samples=None)
-    heldout_mir = complete_mir_from_fitted_ica(
-        raw, ica, indices=np.arange(n_t, dtype=np.int64), n_bins=100
-    )
-
-    assert np.isclose(bench_mir.bits_per_sample, heldout_mir["bits_per_sample"], rtol=0, atol=1e-12), (
-        f"MIR mismatch: benchmark={bench_mir.bits_per_sample} vs heldout={heldout_mir['bits_per_sample']}"
-    )
-    assert np.isclose(bench_mir.kbits_per_sec, heldout_mir["kbits_per_sec"], rtol=0, atol=1e-12)
-    assert np.isclose(bench_mir.h_input_bits, heldout_mir["h_input_bits"], rtol=0, atol=1e-12)
-    assert np.isclose(bench_mir.h_sources_bits, heldout_mir["h_sources_bits"], rtol=0, atol=1e-12)
-    assert np.isclose(bench_mir.log2_abs_det_W, heldout_mir["log2_abs_det_w"], rtol=0, atol=1e-12)
+def test_d11_heldout_study_removed():
+    """Held-out CV study was removed from the first-release repository."""
+    assert not (REPO / "scripts" / "heldout").exists()
+    assert not (REPO / "slurm" / "heldout").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -431,36 +405,12 @@ def test_r4_09_run_benchmark_no_duplicate_iclabel_or_tracemalloc(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# R4-10: compute_pairwise_mi.py no double subsampling
+# R4-10: obsolete standalone compute_pairwise_mi.py removed (metrics.py owns PMI)
 # ---------------------------------------------------------------------------
 
-def test_r4_10_compute_pairwise_mi_no_double_subsampling(monkeypatch, tmp_path):
-    """R4-10: compute_pairwise_mi passes max_samples=None and records exact n_samples & n_bins."""
-    mod = _load_module("compute_pairwise_mi", REPO / "benchmark" / "cc_benchmark" / "compute_pairwise_mi.py")
-
-    seen_calls = []
-
-    def spy_pmi(X, **kwargs):
-        seen_calls.append((X.shape, kwargs))
-        return np.zeros((X.shape[0], X.shape[0]))
-
-    monkeypatch.setattr(mod, "pairwise_mi_matrix", spy_pmi)
-
-    rng = np.random.default_rng(0)
-    X = rng.standard_normal((4, 25_000))
-    Y = rng.standard_normal((3, 25_000))
-    out_npz = tmp_path / "pmi.npz"
-    mod.compute_and_save_pairwise_mi(X, Y, out_npz, dataset="ds004505", subject=1, max_samples=25_000, n_bins=32)
-
-    assert len(seen_calls) == 2
-    for shape, kwargs in seen_calls:
-        assert shape[1] == 25_000
-        assert kwargs.get("max_samples") is None, f"Double subsampling! kwargs={kwargs}"
-        assert kwargs.get("n_bins") == 32
-
-    saved = np.load(out_npz)
-    assert int(saved["n_samples"]) == 25_000
-    assert int(saved["n_bins"]) == 32
+def test_r4_10_obsolete_compute_pairwise_mi_removed():
+    """Standalone compute_pairwise_mi.py was removed; metrics.pairwise_mi_matrix is canonical."""
+    assert not (REPO / "benchmark" / "cc_benchmark" / "compute_pairwise_mi.py").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -708,11 +658,11 @@ def test_r4_06_r4_19_r4_20_r4_21_r3_12_cluster_scripts():
     # --exclude=fc30620, AMICA_THREADS=4 (4 cores/fit, 48 fits/node) via packed_node_runner.py.
     unified_real_eeg_cpu_scripts = [
         "submit_realeeg_cpu_unified.sh",
-        "submit_jax_cpu_v3.sh",
-        "submit_numpy_cpu_v3.sh",
-        "submit_picard_cpu_v3.sh",
-        "submit_infomax_cpu_v3.sh",
-        "submit_fastica_cpu_v3.sh",
+        "submit_jax_cpu.sh",
+        "submit_numpy_cpu.sh",
+        "submit_picard_cpu.sh",
+        "submit_infomax_cpu.sh",
+        "submit_fastica_cpu.sh",
         "submit_comparators_ds004504.sh",
         "submit_comparators_ds004621.sh",
     ]
@@ -724,39 +674,32 @@ def test_r4_06_r4_19_r4_20_r4_21_r3_12_cluster_scripts():
         assert 'AMICA_THREADS="${AMICA_THREADS:-4}"' in txt, f"{name}: must use 4 cores/fit"
         assert "packed_node_runner.py" in txt, f"{name}: must use packed_node_runner.py"
 
-    # Preprint alignment: submit_{jax,numpy}_cpu_v3.sh run all 25 ds004505 subjects,
+    # Preprint alignment: submit_{jax,numpy}_cpu.sh run all 25 ds004505 subjects,
     # 3000 iters, 64 PCs, seed 42, T=4 CPUs/run, packed on exclusive fir node.
-    for name in ("submit_jax_cpu_v3.sh", "submit_numpy_cpu_v3.sh"):
+    for name in ("submit_jax_cpu.sh", "submit_numpy_cpu.sh"):
         txt = (cc / name).read_text(encoding="utf-8")
         assert "range(1, 26)" in txt
         assert 'AMICA_N_ITER="${AMICA_N_ITER:-3000}"' in txt
         assert 'AMICA_N_COMPONENTS="${AMICA_N_COMPONENTS:-64}"' in txt
         assert 'AMICA_SEED="${AMICA_SEED:-42}"' in txt
 
-    # R4-19: no hardcoded /scratch/hamza97 in fir_env.sh or submit_v030_tests.sh; strict mode in shell scripts
-    for name in ("fir_env.sh", "submit_v030_tests.sh"):
+    # R4-19: no hardcoded /scratch/hamza97 in fir_env.sh or tamia_env.sh; strict mode in shell scripts
+    for name in ("fir_env.sh", "tamia_env.sh"):
         txt = (cc / name).read_text(encoding="utf-8")
         assert "/scratch/hamza97" not in txt, f"Personal path still in {name}"
-    for name in ("submit_v030_tests.sh", "submit_jax_gpu_v3_float32.sh", "submit_reval_chunking.sh"):
+    for name in ("submit_jax_gpu.sh", "submit_jax_gpu_realeeg_mixed.sh", "submit_smoke_mne.sh"):
         txt = (cc / name).read_text(encoding="utf-8")
         assert "set -euo pipefail" in txt, f"Missing set -euo pipefail in {name}"
 
-    # R4-20: seed robustness disables dipoles by default
-    seed_txt = (cc / "submit_seed_robustness.sh").read_text(encoding="utf-8")
-    assert 'AMICA_COMPUTE_DIPOLES="${AMICA_COMPUTE_DIPOLES:-0}"' in seed_txt
+    # Seed robustness study was dropped from the paper and removed
+    assert not (cc / "submit_seed_robustness.sh").exists()
 
-    # R3-12: parity sbatch scripts source fir_env.sh before module purge, default AMICA17_BIN, verify SHA
-    parity_dir = REPO / "amica_python" / "benchmark" / "parity"
-    for name in ("submit_ds004505_parity.sbatch", "submit_mklfix_parity.sbatch"):
+    # R3-12: parity sbatch scripts source fir_env.sh, verify SHA
+    parity_dir = REPO / "slurm" / "parity"
+    for name in ("parity_campaign.sbatch", "parity_diagnostic.sbatch"):
         txt = (parity_dir / name).read_text(encoding="utf-8")
-        assert "check_env.py" in txt and "fortran-sha" in txt, f"{name} missing fortran SHA check"
-        idx_source = txt.find('source "$ENVSH"')
-        idx_purge = txt.find("module purge")
-        assert idx_source != -1 and (idx_purge == -1 or idx_source < idx_purge), (
-            f"{name} calls module purge before sourcing fir_env.sh!"
-        )
-    ds_txt = (parity_dir / "submit_ds004505_parity.sbatch").read_text(encoding="utf-8")
-    assert "$REPO/fortran/amica17" in ds_txt
+        assert "AMICA17_SHA_EXPECTED" in txt, f"{name} missing fortran SHA check"
+        assert "fir_env.sh" in txt, f"{name} missing fir_env.sh"
 
 
 # ---------------------------------------------------------------------------

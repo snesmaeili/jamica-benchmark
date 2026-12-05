@@ -1,26 +1,23 @@
-# Benchmark & validation scripts (archive)
+# Benchmark & Validation Suites
 
-This directory holds the **research/validation tooling** used to produce the
-benchmark results and paper figures for `amica-python`. It is **not needed to use
-the package** — for that, see [`../examples/`](../examples/) and the top-level
-[`README`](../README.md). These scripts are cluster- and dataset-specific
-(Compute Canada / Alliance paths, OpenNeuro datasets) and are kept here for
-reproducibility and reference.
+This directory contains the benchmark runners, Slurm submission scripts, and
+synthetic/cross-implementation validation harnesses for the `jamica` manuscript.
+No benchmark results or figures are stored in this repository.
 
-| Subdir | Purpose |
-|--------|---------|
-| `cc_benchmark/` | Compute Canada Slurm jobs + runners for the real-EEG benchmarks (single-model parity, kappa/runtime sweeps, and the multi-model stationarity H-sweep on ds004505/ds004504), plus the metric drivers and plotting. |
-| `mne_synthetic/` | Synthetic ground-truth benchmark: generate known cortical sources (v2 Gaussian-copula + supplementary v1), fit, and score recovery (`|r_topo|`, `|r_source|`, normalized RMSE, SIR dB, source-PDF symmetric KL, Amari index, complete subspace MIR). |
-| `comparator/` | Cross-implementation comparison runners (amica-python vs other AMICA/ICA implementations). |
-| `zenodo_figures/` | Rendering scripts for the archived paper/preprint figures. |
+| Subdirectory | Purpose |
+|---|---|
+| `cc_benchmark/` | Slurm jobs, environment guards, `pins.toml`, lockfiles, and runners for real-EEG (`ds004505`, `ds004504`, `ds004621`), cross-implementation curves, memory checks, interference checks, and block-size sweeps (`fir` CPU & `tamia` GPU). |
+| `mne_synthetic/` | MNE-native synthetic ground-truth benchmark (Gaussian-copula non-Gaussian cortical sources, 5 conditions × 20 seeds) and Figure 2C-D shared-init audit. |
+| `comparator/` | Cross-implementation AMICA runners (`jamica`, `pyamica`, `scott-huberty/amica`, `pAMICA`, `neuromechanist/pyAMICA`, Fortran AMICA 1.7, MNE ICA), aggregators, and audits. |
+| `local_bench/` | Laptop/workstation back-to-back seed and iteration-curve scripts. |
+| `zenodo_figures/` | Standalone figure-rendering helpers (consuming external `--results-root` / CSV paths). |
 
 ## Notes
 
-- Paths and accounts inside these scripts are specific to the authors' cluster and
-  must be adapted before reuse.
-- Large result artifacts are **not** committed here (they live in the separate
-  `jamica-benchmark` repository / release artifacts).
-- The reusable metrics live in the package itself under
-  [`amica_python/benchmark/`](../amica_python/benchmark/) (e.g. `metrics.py`,
-  `stationarity.py`, `dipolarity.py`); the scripts here orchestrate runs and
-  figures around that API.
+- Reusable metric and aggregation libraries live in
+  [`amica_python/benchmark/`](../amica_python/benchmark/).
+- All results are written outside the repository (`$SCRATCH` during cluster runs,
+  archived to `/project` + local storage on completion, and published on Zenodo
+  with the manuscript).
+- See [`../REPRODUCING.md`](../REPRODUCING.md) and
+  [`../BENCHMARKING.md`](../BENCHMARKING.md) for end-to-end instructions.
