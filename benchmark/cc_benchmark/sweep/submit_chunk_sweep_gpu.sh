@@ -15,7 +15,7 @@
 #
 #SBATCH --job-name=jamica_sweep_gpu
 #SBATCH --account=def-kjerbi_gpu
-#SBATCH --partition=gpubase_bygpu_b1
+# Partition auto-selected by fir scheduler (06:00:00 exceeds gpubase_bygpu_b1 3h cap).
 # GPU allocation: full H100 for uncontended paper timing (smoke jobs use 3g.40gb MIG slice).
 #SBATCH --gres=gpu:h100:1
 #SBATCH --ntasks=1
