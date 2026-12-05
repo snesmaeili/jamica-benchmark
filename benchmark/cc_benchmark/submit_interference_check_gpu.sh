@@ -35,6 +35,12 @@ mkdir -p "$OUT_DIR"
 
 echo "=== TamIA GPU alone-vs-packed interference check (n=3, 4x H100) ==="
 echo "node: $(hostname)  impl: ${INTERF_IMPL:-amica_python_jax_chunked}  SLURM_TMPDIR: ${SLURM_TMPDIR:-unset}  out: $OUT_DIR"
+nvidia-smi --query-gpu=index,name,memory.used,memory.total,compute_mode --format=csv,noheader || true
+
+CACHED_ARGS=()
+if [ -n "${INTERF_CACHED_INPUT:-}" ]; then
+    CACHED_ARGS+=(--cached-input "$INTERF_CACHED_INPUT")
+fi
 
 python "$SLURM_SUBMIT_DIR/interference_check.py" \
     --mode gpu \
@@ -47,6 +53,7 @@ python "$SLURM_SUBMIT_DIR/interference_check.py" \
     --n-repeats "${INTERF_REPEATS:-3}" \
     --n-gpus 4 \
     --total-cores 48 \
-    --out-dir "$OUT_DIR"
+    --out-dir "$OUT_DIR" \
+    "${CACHED_ARGS[@]}"
 
 echo "=== DONE. Summary: $OUT_DIR/interference_summary.json ==="

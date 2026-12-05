@@ -483,6 +483,8 @@ def main() -> int:
     ap.add_argument("--input-level", default="bids")
     ap.add_argument("--n-components", type=int, default=64)
     ap.add_argument("--duration-sec", type=float, default=None)
+    ap.add_argument("--cached-input", type=Path, default=None,
+                    help="Optional cached .npz (key 'X') or .npy (n_ch, n_samples) to PCA-project to --n-components.")
     ap.add_argument("--max-iter", type=int, default=100)
     ap.add_argument("--n-mix", type=int, default=3)
     ap.add_argument("--n-repeats", type=int, default=3)
@@ -559,7 +561,34 @@ def main() -> int:
 
     # Preprocess once into node-local tmp_root so all slots read the exact same float64 array.
     input_path = tmp_root / f"interf_{args.dataset}_sub{args.subject:02d}_c{args.n_components}.npz"
-    if args.dataset == "mne_sample":
+    if args.cached_input is not None:
+        cp = Path(args.cached_input)
+        if cp.suffix.lower() == ".npz":
+            with np.load(cp) as z:
+                X = np.asarray(z["X"], dtype=np.float64)
+        else:
+            raw_arr = np.asarray(np.load(cp), dtype=np.float64)
+            if raw_arr.ndim != 2:
+                raise ValueError(f"Expected 2D array in {cp}, got shape {raw_arr.shape}")
+            if raw_arr.shape[0] > args.n_components:
+                # Match comparator PCA + unit-variance scaling (implementation_perf.py:135-145).
+                Xc = raw_arr - raw_arr.mean(axis=1, keepdims=True)
+                cov = (Xc @ Xc.T) / max(1, Xc.shape[1] - 1)
+                eigvals, eigvecs = np.linalg.eigh(cov)
+                order = np.argsort(eigvals)[::-1][: args.n_components]
+                X = eigvecs[:, order].T @ Xc
+                stds = np.std(X, axis=1, keepdims=True)
+                X = X / np.where(stds > 0.0, stds, 1.0)
+            else:
+                X = raw_arr
+        meta = {
+            "dataset": args.dataset,
+            "subject": f"sub-{args.subject:02d}",
+            "n_components": int(X.shape[0]),
+            "n_samples": int(X.shape[1]),
+            "cached_input": str(cp),
+        }
+    elif args.dataset == "mne_sample":
         X, meta = ip.preprocess_mne_sample(n_components=args.n_components, seed=0)
     else:
         X, meta = ip.preprocess_bids_subject(
