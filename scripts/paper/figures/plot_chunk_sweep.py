@@ -276,7 +276,16 @@ def fig_duration():
     save(fig, "fig_signal_duration")
 
 
+def _parse_cli_paths(argv=None):
+    import argparse
+    from _paths import add_path_args, configure_paths
+    ap = argparse.ArgumentParser()
+    add_path_args(ap)
+    args, _ = ap.parse_known_args(argv)
+    return configure_paths(args.results_root, args.out)
+
 if __name__ == "__main__":
+    _parse_cli_paths()
     fig_chunk()
     fig_iters()
     fig_decomp()

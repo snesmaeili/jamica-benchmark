@@ -38,8 +38,8 @@ DEST = out("tab_cross_implementation.tex")
 
 # One directory per device, each holding iter<N>/ subdirectories.
 # jamica 0.3.0 campaign iteration-curve runs (fir; sub-01, 64 PCs, seed 0).
-CPU_ROOT = _WS / "results/v030/fir/comparator/itercurve/itercurve_cpu/itercurve_cpu"
-GPU_ROOT = _WS / "results/v030/fir/comparator/itercurve/itercurve_gpu/itercurve_gpu"
+CPU_ROOT = _WS / "fir/comparator/itercurve/itercurve_cpu/itercurve_cpu"
+GPU_ROOT = _WS / "fir/comparator/itercurve/itercurve_gpu/itercurve_gpu"
 
 HEADLINE_ITER = 1000
 
@@ -188,7 +188,13 @@ def build_rows(campaign, agree, vram: bool, skipped: list[str]) -> list[str]:
     return [line for _, line in built]
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    import argparse
+    from _paths import add_path_args, configure_paths
+    ap = argparse.ArgumentParser()
+    add_path_args(ap)
+    args, _ = ap.parse_known_args(argv)
+    configure_paths(args.results_root, args.out)
     cpu = load_campaign(CPU_ROOT)
     gpu = load_campaign(GPU_ROOT)
     if not cpu:

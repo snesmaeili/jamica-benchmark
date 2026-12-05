@@ -25,9 +25,9 @@ RESULTS = {
     # the producers lived in the Overleaf clone. All three are carried here and
     # are byte-identical, so read this repository's copies rather than a
     # sibling checkout a collaborator will not have.
-    "ds004505": REPO_ROOT / "benchmark/cc_benchmark/results/v3_paper_stage1_cluster/benchmark_results.csv",
-    "ds004504": REPO_ROOT / "benchmark/cc_benchmark/results/ds004504_v3/benchmark_results.csv",
-    "ds004621": REPO_ROOT / "benchmark/cc_benchmark/results/ds004621_v3/benchmark_results.csv",
+    "ds004505": _WS / "agg/ds004505/benchmark_results.csv",
+    "ds004504": _WS / "agg/ds004504/benchmark_results.csv",
+    "ds004621": _WS / "agg/ds004621/benchmark_results.csv",
 }
 DATASET_DISPLAY = {
     "ds004505": "Table tennis",
@@ -76,7 +76,13 @@ def summarise(path: Path) -> dict[str, dict]:
     return out
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    import argparse
+    from _paths import add_path_args, configure_paths
+    ap = argparse.ArgumentParser()
+    add_path_args(ap)
+    args, _ = ap.parse_known_args(argv)
+    configure_paths(args.results_root, args.out)
     data = {ds: summarise(p) for ds, p in RESULTS.items()}
 
     out: list[str] = []

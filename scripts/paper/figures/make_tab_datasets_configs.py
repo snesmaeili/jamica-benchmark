@@ -45,21 +45,21 @@ COHORTS = [
         "role": "Active high-density stress test",
         "chans": "120 selected $\\rightarrow 64$ PCs\n(270--340 stored)",
         "sampling": "250~Hz native",
-        "results_dir": "results/v030/agg/ds004505",
+        "results_dir": "agg/ds004505",
     },
     {
         "label": "Eyes-closed rest", "accession": "ds004504",
         "role": "Low-density resting replication",
         "chans": "19 $\\rightarrow 15$ PCs",
         "sampling": "500 $\\rightarrow$ 250~Hz",
-        "results_dir": "results/v030/agg/ds004504",
+        "results_dir": "agg/ds004504",
     },
     {
         "label": "Eyes-open rest", "accession": "ds004621",
         "role": "High-density resting replication",
         "chans": "127 stored $\\rightarrow 64$ PCs\n(128-channel system)",
         "sampling": "1000 $\\rightarrow$ 250~Hz",
-        "results_dir": "results/v030/agg/ds004621",
+        "results_dir": "agg/ds004621",
     },
 ]
 
@@ -94,10 +94,13 @@ def fmt(v: float, dp: int) -> str:
 
 
 def main() -> int:
+    from _paths import add_path_args, configure_paths
     ap = argparse.ArgumentParser()
     ap.add_argument("--write", action="store_true")
     ap.add_argument("--workspace", default=str(WORKSPACE))
+    add_path_args(ap)
     args = ap.parse_args()
+    configure_paths(args.results_root, args.out)
     ws = Path(args.workspace)
 
     rows, notes = [], []

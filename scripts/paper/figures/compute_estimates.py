@@ -1,52 +1,98 @@
-"""Stage-2 contrast-level estimates for the real-EEG benchmark (preprint revision).
+"""Paired contrast estimates for the real-EEG single-model benchmark (Fig. 3 & Table 1).
 
-From the committed subject-level CSVs, compute the prespecified paired contrasts that feed
-Main Figure 3 (MIR + remnant-PMI + dipolarity) and Main Table 3 (exact paired MIR effects):
-for each of the 9 dataset x comparator cells, the paired mean difference (amica-python −
-comparator), 95% bootstrap CI, Cohen's d_z (+CI), paired-t and Wilcoxon p, Holm-adjusted p
-(MIR family across all 9), and the same-sign count. AMICA = JAX-GPU (the only AMICA backend
-present in all three datasets; backends are numerically equivalent — backend-parity layer).
+From completed subject-level CSVs under ``--results-root`` (default:
+``$JAMICA_BENCH_RESULTS``), computes paired within-subject differences
+(``jamica`` JAX-GPU minus Picard / extended Infomax / FastICA), 10,000-resample
+bootstrap 95% CIs, Cohen's d_z, paired-t and Wilcoxon p-values, and
+Holm-adjusted p-values across the 9 dataset x comparator cells.
 
-Writes `estimates_realeeg.csv` (long form: dataset, comparator, metric, ...). No new fits.
+Writes ``estimates_realeeg.csv`` to ``--out``. Performs no model fitting.
 """
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 from scipy import stats as sstats
 
-import style
+from _paths import add_path_args, configure_paths
 
-HERE = Path(__file__).resolve().parent
-RESULTS = HERE.parent / "cc_benchmark" / "results"
-DATASETS = {
-    "ds004505": RESULTS / "v3_paper_stage1_cluster" / "benchmark_results.csv",
-    "ds004504": RESULTS / "ds004504_v3" / "benchmark_results.csv",
-    "ds004621": RESULTS / "ds004621_v3" / "benchmark_results.csv",
-}
 AMICA = "AMICA-Python (JAX-GPU)"
 COMPARATORS = ["Picard", "Infomax", "FastICA"]
-# higher-is-better sign per metric (so the reported diff is amica − comparator in raw units;
-# `favours_amica` flips it where lower is better, for interpretation only).
 METRICS = {
-    "mir_kbits_s":        +1,   # higher better
-    "remnant_pmi_percent": -1,  # lower better (positive diff = amica worse)
-    "nd_5_percent":       +1,   # higher better
-    "nd_10_percent":      +1,
+    "mir_kbits_s": +1,
+    "remnant_pmi_percent": -1,
+    "nd_5_percent": +1,
+    "nd_10_percent": +1,
 }
 
 
-def _paired(amica, comp):
-    """Align two subject-indexed Series; return paired diff (amica − comp) over common subjects."""
+def _bootstrap_ci(
+    vals: np.ndarray,
+    *,
+    statistic=np.mean,
+    n_boot: int = 10_000,
+    seed: int = 42,
+) -> tuple[float, float, float]:
+    arr = np.asarray(vals, dtype=float)
+    arr = arr[np.isfinite(arr)]
+    est = float(statistic(arr))
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, arr.size, size=(n_boot, arr.size))
+    boots = statistic(arr[idx], axis=1)
+    lo, hi = np.percentile(boots, [2.5, 97.5])
+    return est, float(lo), float(hi)
+
+
+def _cohens_dz(diff: np.ndarray, *, n_boot: int = 10_000, seed: int = 42) -> tuple[float, float, float]:
+    arr = np.asarray(diff, dtype=float)
+    arr = arr[np.isfinite(arr)]
+    sd = float(np.std(arr, ddof=1))
+    dz = float(np.mean(arr) / sd) if sd > 0 else float("nan")
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, arr.size, size=(n_boot, arr.size))
+    samples = arr[idx]
+    s_sd = np.std(samples, axis=1, ddof=1)
+    s_dz = np.where(s_sd > 0, np.mean(samples, axis=1) / s_sd, np.nan)
+    lo, hi = np.nanpercentile(s_dz, [2.5, 97.5])
+    return dz, float(lo), float(hi)
+
+
+def _holm(pvals: np.ndarray) -> np.ndarray:
+    p = np.asarray(pvals, dtype=float)
+    m = p.size
+    order = np.argsort(p)
+    adj = np.empty(m, dtype=float)
+    running_max = 0.0
+    for rank, idx in enumerate(order):
+        val = min(1.0, float(p[idx]) * (m - rank))
+        running_max = max(running_max, val)
+        adj[idx] = running_max
+    return adj
+
+
+def _paired(amica: pd.Series, comp: pd.Series) -> tuple[np.ndarray, int]:
     j = pd.concat([amica.rename("a"), comp.rename("c")], axis=1).dropna()
     return (j["a"] - j["c"]).to_numpy(), len(j)
 
 
-def main():
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    add_path_args(ap)
+    args = ap.parse_args(argv)
+    data_root, out_root = configure_paths(args.results_root, args.out)
+    out_root.mkdir(parents=True, exist_ok=True)
+
+    datasets = {
+        "ds004505": data_root / "agg/ds004505/benchmark_results.csv",
+        "ds004504": data_root / "agg/ds004504/benchmark_results.csv",
+        "ds004621": data_root / "agg/ds004621/benchmark_results.csv",
+    }
+
     rows = []
-    for ds, path in DATASETS.items():
+    for ds, path in datasets.items():
         df = pd.read_csv(path)
         df = df[["subject", "method", *METRICS]].copy()
         for metric, hib in METRICS.items():
@@ -56,41 +102,40 @@ def main():
                 diff, n = _paired(a, c)
                 if n < 3 or not np.isfinite(diff).any():
                     continue
-                mean, lo, hi = style.bootstrap_ci(diff, statistic=np.mean)
-                dz, dzlo, dzhi = style.cohens_dz(diff)
+                mean, lo, hi = _bootstrap_ci(diff, statistic=np.mean)
+                dz, dzlo, dzhi = _cohens_dz(diff)
                 t_p = float(sstats.ttest_rel(diff, np.zeros_like(diff)).pvalue)
                 try:
                     w_p = float(sstats.wilcoxon(diff).pvalue)
                 except ValueError:
                     w_p = np.nan
-                favours = int(np.sum(np.sign(diff) == np.sign(hib)))  # subjects in the better direction
-                rows.append(dict(dataset=ds, comparator=comp, metric=metric, n=n,
-                                 mean_diff=mean, ci_lo=lo, ci_hi=hi, dz=dz, dz_lo=dzlo, dz_hi=dzhi,
-                                 t_p=t_p, wilcoxon_p=w_p, favours_amica=favours, higher_is_better=hib))
+                favours = int(np.sum(np.sign(diff) == np.sign(hib)))
+                rows.append(
+                    dict(
+                        dataset=ds,
+                        comparator=comp,
+                        metric=metric,
+                        n=n,
+                        mean_diff=mean,
+                        ci_lo=lo,
+                        ci_hi=hi,
+                        dz=dz,
+                        dz_lo=dzlo,
+                        dz_hi=dzhi,
+                        t_p=t_p,
+                        wilcoxon_p=w_p,
+                        favours_amica=favours,
+                        higher_is_better=hib,
+                    )
+                )
     out = pd.DataFrame(rows)
-    # Holm across the 9 MIR contrasts (one family); secondary metrics reported without
-    # cross-metric correction (per-metric exploratory), Holm within each metric family of 9.
     out["holm_p"] = np.nan
     for metric in METRICS:
         m = out.metric == metric
-        out.loc[m, "holm_p"] = style.holm(out.loc[m, "t_p"].to_numpy())
-    out_path = HERE / "estimates_realeeg.csv"
+        out.loc[m, "holm_p"] = _holm(out.loc[m, "t_p"].to_numpy())
+    out_path = out_root / "estimates_realeeg.csv"
     out.to_csv(out_path, index=False)
-
-    # console summary of the headline MIR family
-    mir = out[out.metric == "mir_kbits_s"].copy()
-    print(f"wrote {out_path}  ({len(out)} contrast rows; {len(mir)} MIR)")
-    print("\n=== MIR contrasts (amica − comparator, kbit/s) ===")
-    for _, r in mir.iterrows():
-        print(f"  {r.dataset} vs {r.comparator:8}: Δ={r.mean_diff:+.3f} "
-              f"[{r.ci_lo:+.3f},{r.ci_hi:+.3f}]  d_z={r.dz:.2f}  Holm p={r.holm_p:.1e}  "
-              f"favours {int(r.favours_amica)}/{int(r.n)}")
-    sec = out[out.metric != "mir_kbits_s"]
-    print("\n=== secondary (mean paired diff) ===")
-    for metric in ("remnant_pmi_percent", "nd_5_percent", "nd_10_percent"):
-        s = sec[sec.metric == metric]
-        print(f"  {metric:20}: " + "  ".join(f"{r.dataset}/{r.comparator[:4]} {r.mean_diff:+.2f}"
-                                              for _, r in s.iterrows()))
+    print(f"wrote {out_path} ({len(out)} contrast rows)")
 
 
 if __name__ == "__main__":
