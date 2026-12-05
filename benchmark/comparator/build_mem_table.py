@@ -31,7 +31,10 @@ COLUMNS = [
     "peak_vram_reserved_gb",
     "nvml_peak_vram_gb",
     "nvml_post_init_gb",
+    "steady_iter_s",
     "fit_time_s",
+    "fit_time_s_includes_compile",
+    "gpu_speed_metric",
     "n_iter",
 ]
 
@@ -40,6 +43,9 @@ COLUMNS = [
 ORDER = [
     "amica_python_jax",
     "amica_python_jax_chunked",
+    "amica_python_jax_mixed",
+    "amica_python_numpy",
+    "amica_python_numpy_mixed",
     "scott_huberty_torch",
     "scott_huberty_torch_daarem",
     "pamica_torch",
@@ -95,7 +101,10 @@ def build_rows(cpu: dict[str, dict], gpu: dict[str, dict]) -> list[dict[str, str
                 "peak_vram_reserved_gb": "",
                 "nvml_peak_vram_gb": "",
                 "nvml_post_init_gb": "",
+                "steady_iter_s": fmt(r.get("steady_iter_s"), 4),
                 "fit_time_s": fmt(r.get("fit_time_s"), 1),
+                "fit_time_s_includes_compile": "true" if "jax" in key else "false",
+                "gpu_speed_metric": "",
                 "n_iter": str(r.get("n_iter", "")),
             })
     for key in ORDER:
@@ -112,7 +121,10 @@ def build_rows(cpu: dict[str, dict], gpu: dict[str, dict]) -> list[dict[str, str
                 "peak_vram_reserved_gb": fmt(r.get("peak_vram_reserved_gb"), 3),
                 "nvml_peak_vram_gb": fmt(r.get("nvml_peak_vram_gb"), 3),
                 "nvml_post_init_gb": fmt(r.get("nvml_post_init_gb"), 3),
+                "steady_iter_s": fmt(r.get("steady_iter_s"), 4),
                 "fit_time_s": fmt(r.get("fit_time_s"), 1),
+                "fit_time_s_includes_compile": "true" if "jax" in key else "false",
+                "gpu_speed_metric": "steady_iter_s_and_iter_budget_slope",
                 "n_iter": str(r.get("n_iter", "")),
             })
     return rows

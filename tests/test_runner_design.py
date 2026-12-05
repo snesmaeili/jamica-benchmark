@@ -2570,6 +2570,42 @@ def test_per_fit_thread_and_peer_diagnostics():
     assert res["alone_fit_s"]["cv"] == pytest.approx(float(np.std([10.0, 12.0, 8.0], ddof=1) / 10.0))
 
 
+def test_gpu_speed_metric_rule_and_compile_label():
+    """GPU speed outputs use steady_iter_s + iter-budget slope and label fit_time_s as including compilation."""
+    comp_dir = REPO / "benchmark" / "comparator"
+    bmt = _load_mod("_prb_bmt_gpu_rule", comp_dir / "build_mem_table.py")
+    assert "steady_iter_s" in bmt.COLUMNS
+    assert "fit_time_s_includes_compile" in bmt.COLUMNS
+    assert "gpu_speed_metric" in bmt.COLUMNS
+    rows = bmt.build_rows(
+        cpu={},
+        gpu={
+            "amica_python_jax_chunked": {
+                "implementation": "amica_python_jax_chunked",
+                "block_size": 65536,
+                "peak_rss_gb": 1.2,
+                "peak_vram_gb": 0.4,
+                "peak_vram_reserved_gb": 0.5,
+                "nvml_peak_vram_gb": 1.1,
+                "nvml_post_init_gb": 0.6,
+                "steady_iter_s": 0.0123,
+                "fit_time_s": 7.01,
+                "n_iter": 100,
+            }
+        },
+    )
+    assert len(rows) == 1
+    assert rows[0]["steady_iter_s"] == "0.0123"
+    assert rows[0]["fit_time_s_includes_compile"] == "true"
+    assert rows[0]["gpu_speed_metric"] == "steady_iter_s_and_iter_budget_slope"
+
+    for path in (comp_dir / "implementation_perf.py", CC_BENCH / "sweep" / "chunk_sweep_cell.py"):
+        txt = path.read_text(encoding="utf-8")
+        assert "steady_iter_s_and_iter_budget_slope" in txt
+        assert "total_fit_time_includes_jax_compilation" in txt
+
+
+
 
 
 

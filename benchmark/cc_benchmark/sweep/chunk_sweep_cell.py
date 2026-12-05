@@ -392,6 +392,10 @@ def main() -> int:
             "lrate": args.lrate,
             "earlystop_disabled": True,
             "jit_included_in_fit_time": True,
+            "gpu_speed_metric": ("steady_iter_s_and_iter_budget_slope" if args.device == "gpu" else None),
+            "fit_time_s_label": (
+                "total_fit_time_includes_jax_compilation" if args.device == "gpu" else "total_fit_time"
+            ),
         },
         "runner_identity": identity,
         "input_meta": meta,
