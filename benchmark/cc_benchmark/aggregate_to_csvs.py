@@ -3,9 +3,11 @@
 Wraps ``amica_python.benchmark.aggregate`` (without modifying it) so that:
   * Quality outputs (``benchmark_results.csv``, ``component_metrics.csv``,
     ``iteration_trace.csv``) **KEEP** runs marked ``timing_valid=false``
-    (preserving MIR, remnant pairwise dependence, near-dipolarity, convergence,
-    and stop reason) while stamping ``timing_valid`` and
-    ``timing_invalid_reason`` columns onto ``benchmark_results.csv``.
+    (preserving iteration counts, stop reason, MIR, remnant pairwise dependence,
+    near-dipolarity, convergence, and ICLabel metrics), stamp ``timing_valid``
+    and ``timing_invalid_reason``, and **NULL OUT** every fit-time, wall-time,
+    and per-iteration-time column (``fit_runtime_s``, ``total_runtime_s``,
+    ``jit_compile_s``, ``steady_iter_s``, ``elapsed_s``, etc.) on those rows.
   * Timing output (``benchmark_timing_results.csv`` via
     :func:`filter_timing_valid_rows`) **DROPS** every record with
     ``timing_valid=false`` (e.g., 48-fits/node real-EEG CPU runs per 8645355).
@@ -19,10 +21,27 @@ import argparse
 import json
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from amica_python.benchmark import aggregate as _base_agg
 from amica_python.benchmark.aggregate import *  # noqa: F401,F403
+
+TIMING_COLUMNS = (
+    "fit_runtime_s",
+    "fit_time_s",
+    "total_runtime_s",
+    "wall_time_s",
+    "jit_compile_s",
+    "steady_iter_s",
+    "steady_iter_mean_s",
+    "first_iter_s",
+    "pre_first_iter_s",
+    "startup_overhead_s",
+    "ms_per_iter",
+    "s_per_iter",
+    "elapsed_s",
+)
 
 
 def _run_is_warmup(run) -> bool:
@@ -67,18 +86,46 @@ def _extract_run_timing_validity(run) -> tuple[bool, str | None]:
     return True, None
 
 
+def _null_timing_columns_where(df: pd.DataFrame, invalid_mask: pd.Series) -> None:
+    """In-place set all fit/wall/per-iteration timing columns to NaN where ``invalid_mask`` is True."""
+    if df.empty or not bool(invalid_mask.any()):
+        return
+    for col in TIMING_COLUMNS:
+        if col in df.columns:
+            df.loc[invalid_mask, col] = np.nan
+
+
 def aggregate_runs(runs, agg_meta: dict | None = None):
-    """Aggregate quality & timing metadata; keeps ``timing_valid=false`` for quality tables."""
+    """Aggregate quality & timing tables; keeps ``timing_valid=false`` for quality
+    with every timing column nulled to NaN (preserving iteration counts, stop reasons,
+    and quality metrics)."""
     run_list = [r for r in runs if not _run_is_warmup(r)]
     bench_df, comp_df, iter_df = _base_agg.aggregate_runs(run_list, agg_meta=agg_meta)
     tv_vals: list[bool] = []
     tv_reasons: list[str | None] = []
+    stop_reasons: list[str | None] = []
     for run in run_list:
         tv, reason = _extract_run_timing_validity(run)
         tv_vals.append(tv)
         tv_reasons.append(reason)
+        payload = getattr(run, "payload", None)
+        sr = payload.get("stop_reason") if isinstance(payload, dict) else None
+        stop_reasons.append(str(sr) if sr is not None else None)
     bench_df["timing_valid"] = tv_vals
     bench_df["timing_invalid_reason"] = tv_reasons
+    if "stop_reason" not in bench_df.columns:
+        bench_df["stop_reason"] = stop_reasons
+
+    # Null out every timing column on timing_valid=false rows across ALL quality tables.
+    if not bench_df.empty:
+        invalid_bench = ~bench_df["timing_valid"].fillna(True).astype(bool)
+        _null_timing_columns_where(bench_df, invalid_bench)
+        invalid_run_ids = set(bench_df.loc[invalid_bench, "run_id"].tolist())
+        if invalid_run_ids:
+            if not iter_df.empty and "run_id" in iter_df.columns:
+                _null_timing_columns_where(iter_df, iter_df["run_id"].isin(invalid_run_ids))
+            if not comp_df.empty and "run_id" in comp_df.columns:
+                _null_timing_columns_where(comp_df, comp_df["run_id"].isin(invalid_run_ids))
     return bench_df, comp_df, iter_df
 
 
@@ -109,7 +156,7 @@ def main() -> None:
     timing_df.to_csv(timing_path, index=False)
     comp_df.to_csv(comp_path, index=False)
     iter_df.to_csv(iter_path, index=False)
-    print(f"wrote {bench_path}  ({len(bench_df)} quality rows)")
+    print(f"wrote {bench_path}  ({len(bench_df)} quality rows; invalid fit times nulled)")
     print(f"wrote {timing_path} ({len(timing_df)} timing-valid rows; dropped {len(bench_df) - len(timing_df)})")
     print(f"wrote {comp_path}   ({len(comp_df)} rows)")
     print(f"wrote {iter_path}   ({len(iter_df)} rows)")

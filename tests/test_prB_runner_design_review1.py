@@ -2329,19 +2329,28 @@ def test_timing_aggregators_drop_invalid_while_quality_aggregators_keep_them(tmp
     assert pair0["abs_norm_ll_diff"] == pytest.approx(2e-4, abs=1e-10)
 
     # 5) Real-EEG v3 aggregator (aggregate_to_csvs.py): quality CSV keeps timing_valid=false
-    #    (MIR, PMI, dipolarity, convergence, stop reason); timing CSV drops timing_valid=false
+    #    (MIR, PMI, dipolarity, convergence, iteration counts, stop reason) with EVERY timing
+    #    column nulled to NaN across benchmark_results.csv and iteration_trace.csv;
+    #    timing CSV drops timing_valid=false completely.
     real_dir = tmp_path / "realeeg_v3"
     out_dir = tmp_path / "realeeg_out"
     real_dir.mkdir()
 
     def _v3_doc(method_key: str, backend: str, device: str, tv: bool, reason: str | None, runtime_s: float) -> dict:
         payload = {
-            "backend": backend, "device": device, "runtime_s": runtime_s, "n_iter": 3000,
-            "max_iter": 3000, "n_components": 4, "converged": False, "stop_reason": "iteration cap",
+            "backend": backend, "device": device, "runtime_s": runtime_s, "total_runtime_s": runtime_s + 5.0,
+            "jit_compile_s": 4.2, "steady_iter_s": 0.45,
+            "n_iter": 3000, "actual_n_iter": 3000, "max_iter": 3000, "n_components": 4,
+            "converged": False, "stop_reason": "iteration cap",
             "random_state": 42, "timing_valid": tv, "timing_invalid_reason": reason,
-            "mir": {"mir_kbits_s": 12.5, "remnant_pmi_percent": 3.2},
+            "complete_mir": {"kbits_per_sec": 12.5, "bits_per_sample": 0.05},
+            "pmi": {"remnant_PMI_percent": 3.2, "scalp_PMI_mean": 1.0, "source_PMI_mean": 0.032},
             "dipolarity": {"nd_5_percent": 40.0, "nd_10_percent": 65.0},
-            "convergence": {"log_likelihood": [-2.0, -1.5]},
+            "convergence": {"log_likelihood": [-2.0, -1.5], "elapsed_s": [0.5, 1.0]},
+            "iteration_trace": [
+                {"iteration": 1, "log_likelihood": -2.0, "elapsed_s": 0.5},
+                {"iteration": 2, "log_likelihood": -1.5, "elapsed_s": 1.0},
+            ],
         }
         return {
             "_schema_version": "3.0",
@@ -2363,12 +2372,109 @@ def test_timing_aggregators_drop_invalid_while_quality_aggregators_keep_them(tmp
     import pandas as pd
     q_df = pd.read_csv(out_dir / "benchmark_results.csv")
     t_df = pd.read_csv(out_dir / "benchmark_timing_results.csv")
+    it_df = pd.read_csv(out_dir / "iteration_trace.csv")
+
     assert len(q_df) == 2, f"Quality CSV must KEEP timing_valid=false rows; got {len(q_df)}"
     assert set(q_df["timing_valid"].tolist()) == {True, False}
-    assert q_df.loc[~q_df["timing_valid"], "timing_invalid_reason"].iloc[0] == "48 fits per node; 8645355"
+    inv_rows = q_df.loc[~q_df["timing_valid"]]
+    val_rows = q_df.loc[q_df["timing_valid"]]
+    assert inv_rows["timing_invalid_reason"].iloc[0] == "48 fits per node; 8645355"
+    # Every timing column on timing_valid=false rows in quality CSV MUST be NaN/empty
+    for tcol in agg_v3.TIMING_COLUMNS:
+        if tcol in q_df.columns:
+            assert inv_rows[tcol].isna().all(), f"timing_valid=false row leaked non-NaN {tcol}={inv_rows[tcol].tolist()}"
+    # Iteration counts, stop reason, and quality metrics MUST remain intact on timing_valid=false rows
+    assert int(inv_rows["n_iter_actual"].iloc[0]) == 3000
+    assert int(inv_rows["max_iter"].iloc[0]) == 3000
+    assert inv_rows["stop_reason"].iloc[0] == "iteration cap"
+    assert float(inv_rows["mir_kbits_s"].iloc[0]) == pytest.approx(12.5)
+    assert float(inv_rows["remnant_pmi_percent"].iloc[0]) == pytest.approx(3.2)
+    assert float(inv_rows["nd_5_percent"].iloc[0]) == pytest.approx(40.0)
+    # Valid GPU row retains its fit_runtime_s
+    assert float(val_rows["fit_runtime_s"].iloc[0]) == pytest.approx(130.0)
+
+    # iteration_trace.csv MUST null elapsed_s on timing_valid=false run_ids while keeping log_likelihood
+    inv_run_id = inv_rows["run_id"].iloc[0]
+    val_run_id = val_rows["run_id"].iloc[0]
+    inv_it = it_df[it_df["run_id"] == inv_run_id]
+    val_it = it_df[it_df["run_id"] == val_run_id]
+    assert len(inv_it) >= 2 and inv_it["elapsed_s"].isna().all(), "iteration_trace.csv leaked elapsed_s on timing_valid=false"
+    assert inv_it["log_likelihood"].notna().all()
+    if len(val_it) > 0 and val_it["elapsed_s"].notna().any():
+        assert float(val_it["elapsed_s"].dropna().iloc[0]) > 0.0
+
+    # Timing CSV drops timing_valid=false completely
     assert len(t_df) == 1, f"Timing CSV must DROP timing_valid=false rows; got {len(t_df)}"
     assert bool(t_df["timing_valid"].iloc[0]) is True
     assert t_df["device"].iloc[0] == "gpu"
+
+    # 6) Synthetic quality aggregator (aggregate_synthetic.py) nulls fit_runtime_s when timing_valid=false
+    #    while preserving iteration counts, stop_reason, and ground-truth recovery quality metrics.
+    agg_syn = _load_mod("_prb_agg_syn_tv", REPO / "benchmark" / "mne_synthetic" / "aggregate_synthetic.py")
+    syn_inv = tmp_path / "syn_inv.json"
+    syn_inv.write_text(json.dumps({
+        "_synthetic": {"condition_id": "condA", "seed": 0, "duration_s": 60.0},
+        "_data": {"n_channels": 19, "n_samples": 15000, "sfreq": 250.0},
+        "timing_valid": False, "timing_invalid_reason": "48 fits per node; 8645355",
+        "amica": {
+            "backend": "jax", "device": "cpu", "n_components": 15, "n_iter": 1000, "max_iter": 1000,
+            "converged_before_cap": False, "stop_reason": "iteration cap", "runtime_s": 250.0,
+            "timing_valid": False, "timing_invalid_reason": "48 fits per node; 8645355",
+            "ground_truth": {"n_true_sources": 5, "r_topo_median": 0.99},
+        },
+    }), encoding="utf-8")
+    syn_row, _ = agg_syn._flatten_one(syn_inv)
+    assert syn_row["timing_valid"] is False
+    assert syn_row["fit_runtime_s"] is None
+    assert syn_row["n_iter_actual"] == 1000 and syn_row["stop_reason"] == "iteration cap"
+    assert syn_row["gt_r_topo_median"] == pytest.approx(0.99)
+
+
+def test_submit_realeeg_cpu_timed_script_and_numa8_layout():
+    """Item 2 & Item 3: realeeg_cpu_timed subset script (5 recs x 6 methods, T=4, 8/node NUMA-isolated) + Phase 2 notes."""
+    pnr = _load_mod("_prb_pnr_realeeg_timed", CC_BENCH / "packed_node_runner.py")
+    slots = pnr.build_cpu_pinning_map(threads_per_run=4, ccd_stride=3)
+    assert len(slots) == 8
+    assert [s.cpu_range for s in slots] == [
+        "0-3", "24-27", "48-51", "72-75", "96-99", "120-123", "144-147", "168-171"
+    ]
+    assert [s.numa_node for s in slots] == list(range(8))
+    assert all(s.threads == 4 for s in slots)
+
+    txt = (CC_BENCH / "submit_realeeg_cpu_timed.sh").read_text(encoding="utf-8")
+    for tok in (
+        "#SBATCH --account=rrg-kjerbi_cpu",
+        "#SBATCH --exclude=fc30620",
+        "#SBATCH --exclusive",
+        "#SBATCH --time=08:00:00",
+        "realeeg_cpu_timed",
+        "export AMICA_COMPUTE_DIPOLES=0",
+        "export AMICA_TIMING_VALID=1",
+        'AMICA_THREADS="${AMICA_THREADS:-4}"',
+        "--ccd-stride 3",
+        "--warmup-manifest",
+        "subjects = [2, 9, 19, 4, 1]",
+        "jamica_numpy_cpu",
+        "jamica_numpy_mixed",
+        "jamica_jax_cpu",
+        "picard",
+        "infomax",
+        "fastica",
+        "--runner-path",
+    ):
+        assert tok in txt, f"submit_realeeg_cpu_timed.sh missing {tok!r}"
+
+    notes = (CC_BENCH / "PHASE2_HANDOFF_NOTES.md").read_text(encoding="utf-8")
+    for tok in (
+        "scripts/paper/figures/make_main_figures.py",
+        "benchmark/zenodo_figures/render_fig_runtime_combined.py",
+        "benchmark/zenodo_figures/render_fig4_performance.py",
+        "amica_python/benchmark/viz/paper_figures.py",
+        "realeeg_cpu_timed",
+        "make_tab_cross_recording.py",
+    ):
+        assert tok in notes, f"PHASE2_HANDOFF_NOTES.md missing {tok!r}"
+
 
 
 
