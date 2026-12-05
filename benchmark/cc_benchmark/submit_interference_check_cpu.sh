@@ -7,7 +7,9 @@
 # 24/24 CCDs; override via INTERF_LOADS) on an exclusive 192-core fir node.
 #
 # Interleaved paired replicates (alone, half_packed, full_packed per round, n=3)
-# rotate target CCD across rounds (CCDs 0, 5, 10 -> cores 0-7, 40-47, 80-87).
+# rotate target CCD across both sockets (CCDs 0, 10, 20 -> cores 0-7 Socket 0,
+# 80-87 Socket 0, 160-167 Socket 1). Every background peer runs the exact same
+# implementation as the target.
 # Process-group termination (start_new_session + killpg + wait-until-ESRCH) and
 # pre-alone stray-runner process verification guarantee zero orphan peer carryover.
 #
@@ -55,6 +57,16 @@ source "$SLURM_SUBMIT_DIR/assert_jamica.sh" || exit 1
 export AMICA_THREADS="${AMICA_THREADS:-8}"
 export AMICA_DISABLE_EARLYSTOP="${AMICA_DISABLE_EARLYSTOP:-1}"
 export GNU_TIME_BIN="${GNU_TIME_BIN:-/usr/bin/time}"
+# Keep preprocessing thread count bounded rather than inheriting SLURM_CPUS_PER_TASK=192.
+export OMP_NUM_THREADS="${AMICA_THREADS}"
+export MKL_NUM_THREADS="${AMICA_THREADS}"
+export OPENBLAS_NUM_THREADS="${AMICA_THREADS}"
+export BLIS_NUM_THREADS="${AMICA_THREADS}"
+export FLEXIBLAS_NUM_THREADS="${AMICA_THREADS}"
+
+IMPLS="${INTERF_IMPLS:-amica_python_jax_chunked,amica_python_numpy,pyamica_torch,fortran_amica17}"
+LOADS="${INTERF_LOADS:-alone,half_packed,full_packed}"
+TARGET_SLOTS="${INTERF_TARGET_SLOTS:-0,10,20}"
 
 # Fortran AMICA 1.7 reference binary (verified against pins.toml SHA-256).
 export AMICA17_BIN="${AMICA17_BIN:-$REPO_ROOT/fortran/amica17}"
@@ -68,20 +80,26 @@ if [ -x "${AMICA17_BIN}" ]; then
     fi
     echo "Fortran reference binary verified: $AMICA17_BIN (sha ${_sha:0:12}...)"
     module load openmpi/4.1.5 flexiblas 2>/dev/null || true
+elif [[ "$IMPLS" == *"fortran"* ]]; then
+    echo "FATAL: fortran requested in INTERF_IMPLS=$IMPLS but no binary at $AMICA17_BIN" >&2
+    exit 1
 fi
 
-IMPLS="${INTERF_IMPLS:-amica_python_jax_chunked,amica_python_numpy,pyamica_torch,fortran_amica17}"
-LOADS="${INTERF_LOADS:-alone,half_packed,full_packed}"
 OUT_DIR="${AMICA_INTERF_DIR:-${AMICA_MEM_RESULTS:-/scratch/$USER/amica_mem}/interference/cpu_T${AMICA_THREADS}}"
 mkdir -p "$OUT_DIR"
 
-echo "=== fir CPU interference check (n=${INTERF_REPEATS:-3}, T=${AMICA_THREADS}, loads=${LOADS}) ==="
+echo "=== fir CPU interference check (n=${INTERF_REPEATS:-3}, T=${AMICA_THREADS}, loads=${LOADS}, target_slots=${TARGET_SLOTS}) ==="
 echo "node: $(hostname)  cores_visible: $(nproc)  cores_node: $(nproc --all)  slurm_cpus: ${SLURM_CPUS_ON_NODE:-?}  impls: ${IMPLS}  out: $OUT_DIR"
+echo "=== lscpu ==="
+lscpu || true
+echo "=== numactl -H ==="
+numactl -H || true
 
 python "$SLURM_SUBMIT_DIR/interference_check.py" \
     --mode cpu \
     --impls "$IMPLS" \
     --loads "$LOADS" \
+    --target-slots "$TARGET_SLOTS" \
     --dataset "${AMICA_MEM_DATASET:-ds004505}" \
     --subject "${AMICA_MEM_SUBJECT:-1}" \
     --input-level "${AMICA_INPUT_LEVEL:-bids}" \

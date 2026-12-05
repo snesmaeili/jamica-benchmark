@@ -189,6 +189,31 @@ def summarize_interference_pairs(pairs: Sequence[dict[str, Any]]) -> dict[str, A
     }
 
 
+def select_target_slot(
+    round_idx: int,
+    slots: Sequence[SlotSpec],
+    explicit_slots: Sequence[int] | None = None,
+) -> SlotSpec:
+    """Choose the target hardware slot for replicate ``round_idx``.
+
+    - If ``explicit_slots`` is provided (e.g. ``[0, 10, 20]``), cycle through them.
+    - Otherwise, on 24-CCD fir nodes (T=8), use stride 10 -> CCDs ``0, 10, 20``
+      (cores ``0-7`` Socket 0/NUMA 0, ``80-87`` Socket 0/NUMA 3, ``160-167`` Socket 1/NUMA 6)
+      so replicates span both sockets and 3 distinct NUMA domains.
+    - On 48-half-CCD fir nodes (T=4), use stride 20 -> slots ``0, 20, 40`` (both sockets).
+    - Otherwise fall back to ``rotated_slot_index(0, round_idx, len(slots))``.
+    """
+    n = len(slots)
+    if explicit_slots:
+        idx = int(explicit_slots[int(round_idx) % len(explicit_slots)]) % n
+        return slots[idx]
+    if n == 24:
+        return slots[(int(round_idx) * 10) % 24]
+    if n == 48:
+        return slots[(int(round_idx) * 20) % 48]
+    return slots[rotated_slot_index(0, int(round_idx), n)]
+
+
 def select_peer_slots(
     condition: str,
     target_slot: SlotSpec,
@@ -396,15 +421,18 @@ def _run_one_condition(
         "cpu_range": target_slot.cpu_range,
         "ccd": target_slot.ccd,
         "numa_node": target_slot.numa_node,
+        "socket": target_slot.socket,
         "gpu_id": target_slot.gpu_id,
         "total_slots_busy": 1 + len(bg_slots),
         "bg_peers_launched": len(bg_slots),
         "bg_peers_active_at_end": still_running,
+        "peer_impl": impl_tag,
         "pre_run_process_check": pre_check,
         "post_cleanup_process_check": post_check,
         "fit_time_s": float(doc["fit_time_s"]),
         "steady_iter_s": doc.get("steady_iter_s"),
         "pre_first_iter_s": doc.get("pre_first_iter_s"),
+        "iter_timing_source": doc.get("iter_timing_source"),
         "wall_s": round(wall_s, 4),
         "n_iter": doc.get("n_iter"),
         "threads_requested": doc.get("threads_requested"),
@@ -448,6 +476,8 @@ def main() -> int:
     ap.add_argument("--n-mix", type=int, default=3)
     ap.add_argument("--n-repeats", type=int, default=3)
     ap.add_argument("--threads", type=int, default=8, help="CPU threads per slot (8=24 CCDs, 4=48 half-CCDs)")
+    ap.add_argument("--target-slots", default=None,
+                    help="Optional comma-separated target slot IDs per round (default on 24-CCD CPU: 0,10,20)")
     ap.add_argument("--n-gpus", type=int, default=4)
     ap.add_argument("--total-cores", type=int, default=None)
     ap.add_argument("--out-dir", type=Path, required=True)
@@ -461,6 +491,11 @@ def main() -> int:
         else [args.impl]
     )
     loads = _parse_loads(args.loads)
+    explicit_target_slots = (
+        [int(x.strip()) for x in args.target_slots.split(",") if x.strip()]
+        if args.target_slots
+        else None
+    )
 
     if args.mode == "cpu":
         slots = build_cpu_pinning_map(
@@ -473,22 +508,27 @@ def main() -> int:
             total_cores=args.total_cores or 48,
         )
 
-    plan = [
-        {
-            "impl": imp,
-            "round_idx": r,
-            "target_slot": slots[rotated_slot_index(0, r, len(slots))].slot_id,
-            "cpu_range": slots[rotated_slot_index(0, r, len(slots))].cpu_range,
-            "gpu_id": slots[rotated_slot_index(0, r, len(slots))].gpu_id,
-            "order": [f"{ld}_r{r}" for ld in loads],
-            "peer_counts": {
-                ld: len(select_peer_slots(ld, slots[rotated_slot_index(0, r, len(slots))], slots))
-                for ld in loads
-            },
-        }
-        for imp in impl_list
-        for r in range(args.n_repeats)
-    ]
+    plan = []
+    for imp in impl_list:
+        for r in range(args.n_repeats):
+            tslot = select_target_slot(r, slots, explicit_target_slots)
+            plan.append(
+                {
+                    "impl": imp,
+                    "round_idx": r,
+                    "target_slot": tslot.slot_id,
+                    "cpu_range": tslot.cpu_range,
+                    "ccd": tslot.ccd,
+                    "numa_node": tslot.numa_node,
+                    "socket": tslot.socket,
+                    "gpu_id": tslot.gpu_id,
+                    "order": [f"{ld}_r{r}" for ld in loads],
+                    "peer_counts": {
+                        ld: len(select_peer_slots(ld, tslot, slots))
+                        for ld in loads
+                    },
+                }
+            )
 
     if args.dry_run:
         print(
@@ -525,7 +565,7 @@ def main() -> int:
         pairs_by_load: dict[str, list[dict[str, Any]]] = {ld: [] for ld in loads if ld != "alone"}
 
         for r in range(args.n_repeats):
-            slot = slots[rotated_slot_index(0, r, len(slots))]
+            slot = select_target_slot(r, slots, explicit_target_slots)
             cond_recs: dict[str, dict[str, Any]] = {}
             for ld in loads:
                 cond_recs[ld] = _run_one_condition(
@@ -552,8 +592,10 @@ def main() -> int:
                 "cpu_range": slot.cpu_range,
                 "ccd": slot.ccd,
                 "numa_node": slot.numa_node,
+                "socket": slot.socket,
                 "gpu_id": slot.gpu_id,
                 "alone_fit_s": alone_rec["fit_time_s"],
+                "alone_steady_iter_s": alone_rec.get("steady_iter_s"),
                 "alone": alone_rec,
                 "loads": {},
             }

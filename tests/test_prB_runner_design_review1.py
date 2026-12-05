@@ -1392,11 +1392,18 @@ def test_interference_check_stray_runner_detection_and_multiload_plan(tmp_path):
     assert len(plan_doc["impls"]) == 4
     assert plan_doc["loads"] == ["alone", "half_packed", "full_packed"]
     assert len(plan_doc["plan"]) == 12
-    assert plan_doc["plan"][0]["peer_counts"] == {"alone": 0, "half_packed": 11, "full_packed": 23}
+    # Default 24-CCD CPU rotation visits CCDs 0, 10, 20 (cores 0-7, 80-87, 160-167; spans Socket 0 & Socket 1).
+    first_impl_plan = plan_doc["plan"][:3]
+    assert [p["target_slot"] for p in first_impl_plan] == [0, 10, 20]
+    assert [p["cpu_range"] for p in first_impl_plan] == ["0-7", "80-87", "160-167"]
+    assert [p["socket"] for p in first_impl_plan] == [0, 0, 1]
+    assert first_impl_plan[0]["peer_counts"] == {"alone": 0, "half_packed": 11, "full_packed": 23}
 
-    # Verify submit_interference_check_cpu.sh fixes 'cores: 1' via --cpus-per-task=192
+    # Verify submit_interference_check_cpu.sh fixes 'cores: 1', prints lscpu + numactl -H, and uses 0,10,20
     sh_txt = (CC_BENCH / "submit_interference_check_cpu.sh").read_text(encoding="utf-8")
     assert "#SBATCH --cpus-per-task=192" in sh_txt and "#SBATCH --ntasks=1" in sh_txt
+    assert "lscpu" in sh_txt and "numactl -H" in sh_txt
+    assert 'TARGET_SLOTS="${INTERF_TARGET_SLOTS:-0,10,20}"' in sh_txt
 
 
 
