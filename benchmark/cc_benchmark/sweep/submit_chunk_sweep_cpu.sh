@@ -22,7 +22,7 @@
 #SBATCH --nodes=1
 #SBATCH --exclusive
 #SBATCH --mem=0
-#SBATCH --time=08:00:00
+#SBATCH --time=10:00:00
 #SBATCH --array=1-25
 #SBATCH --output=%x-%A_%a.out
 #SBATCH --error=%x-%A_%a.err

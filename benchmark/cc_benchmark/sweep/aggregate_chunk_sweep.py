@@ -20,7 +20,7 @@ import numpy as np
 
 CELL_RE = re.compile(r"^c(?P<chunk>\d+|full|auto)_i(?P<iter>\d+)_r(?P<rep>\d+)$")
 RES_RE = re.compile(
-    r"^(?P<key>amica_python_jax(?:_mixed)?(?:_chunked)?|amica_python_numpy|pamica_torch|pyamica_torch|"
+    r"^(?P<key>amica_python_jax(?:_mixed)?(?:_chunked)?|amica_python_numpy(?:_mixed)?|pamica_torch|pyamica_torch|"
     r"scott_huberty_torch(?:_daarem)?|fortran_amica17|neuromechanist_numpy)"
     r"_(?P<subject>sub-\d+|mne_sample)_seed(?P<seed>\d+)_result\.json$"
 )
@@ -30,6 +30,7 @@ KEY_TO_IMPL = {
     "amica_python_jax_mixed": "jamica_mixed_fullbatch",
     "amica_python_jax_mixed_chunked": "jamica_mixed",
     "amica_python_numpy": "jamica_numpy",
+    "amica_python_numpy_mixed": "jamica_numpy_mixed",
     "pamica_torch": "pamica",
     "pyamica_torch": "pyamica",
     "scott_huberty_torch": "amica_python",

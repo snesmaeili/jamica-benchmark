@@ -995,7 +995,9 @@ def write_result(output_path: str, result: dict) -> None:
         return
     vram = result.get("peak_vram_gb")
     vram_s = f"  vram={vram:.2f}GB" if vram is not None else ""
+    ll = result.get("ll_final")
+    ll_s = f"ll={ll:.4f}" if isinstance(ll, (int, float)) else "ll=N/A"
     print(f"[{result['implementation']}] {result['fit_time_s']:.2f}s  "
           f"peak={result['peak_rss_gb']:.2f}GB  "
           f"delta={result.get('delta_rss_gb', float('nan')):.2f}GB{vram_s}  "
-          f"ll={result['ll_final']:.4f}  -> {output_path}")
+          f"{ll_s}  -> {output_path}")

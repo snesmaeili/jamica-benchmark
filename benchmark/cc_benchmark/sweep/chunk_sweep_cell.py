@@ -46,7 +46,7 @@ from _common import input_sha256, resolve_amica_threads  # noqa: E402
 FULL = "full"
 AUTO = "auto"
 
-DEFAULT_CPU_IMPLS = ("jamica", "jamica_mixed", "jamica_numpy", "pamica", "pyamica", "scott_huberty", "scott_huberty_daarem", "fortran")
+DEFAULT_CPU_IMPLS = ("jamica", "jamica_mixed", "jamica_numpy", "jamica_numpy_mixed", "pamica", "pyamica", "scott_huberty", "scott_huberty_daarem", "fortran")
 DEFAULT_GPU_IMPLS = ("jamica", "jamica_mixed", "pamica", "pyamica", "scott_huberty", "scott_huberty_daarem")
 
 
@@ -78,7 +78,7 @@ def _parse_impls(spec: str | None, device: str) -> list[str]:
     if unknown:
         raise ValueError(f"Unknown --impls entries {unknown}; valid: {sorted(valid)}")
     if device == "gpu":
-        out = [t for t in out if t not in ("fortran", "jamica_numpy")]
+        out = [t for t in out if t not in ("fortran", "jamica_numpy", "jamica_numpy_mixed")]
     return out
 
 
@@ -210,21 +210,25 @@ def _resolve_impl_spec(
             "(preprint: numeric blocks run only on recordings strictly longer than the block)"
         )
 
-    if impl == "jamica_numpy":
+    if impl in ("jamica_numpy", "jamica_numpy_mixed"):
+        is_mixed = (impl == "jamica_numpy_mixed")
+        key = "amica_python_numpy_mixed" if is_mixed else "amica_python_numpy"
         if device == "gpu":
-            return "amica_python_numpy", ip.VENV_AMICA, ip.RUNNERS_DIR / "run_amica_python.py", dict(base), "jamica_numpy is CPU-only"
+            return key, ip.VENV_AMICA, ip.RUNNERS_DIR / "run_amica_python.py", dict(base), f"{impl} is CPU-only"
         env = dict(base)
         env["JAMICA_NO_JAX"] = "1"
         env["JAX_PLATFORMS"] = "cpu"
-        env["AMICA_IMPL_NAME"] = "amica_python_numpy"
+        env["AMICA_IMPL_NAME"] = key
+        if is_mixed:
+            env["AMICA_DTYPE"] = "mixed"
         if chunk == AUTO:
             env["AMICA_CHUNK_SIZE"] = "auto"
-            return "amica_python_numpy", ip.VENV_AMICA, ip.RUNNERS_DIR / "run_amica_python.py", env, None
+            return key, ip.VENV_AMICA, ip.RUNNERS_DIR / "run_amica_python.py", env, None
         if chunk == FULL:
             env["AMICA_CHUNK_SIZE"] = "none"
-            return "amica_python_numpy", ip.VENV_AMICA, ip.RUNNERS_DIR / "run_amica_python.py", env, None
+            return key, ip.VENV_AMICA, ip.RUNNERS_DIR / "run_amica_python.py", env, None
         env["AMICA_CHUNK_SIZE"] = str(int(chunk))
-        return "amica_python_numpy", ip.VENV_AMICA, ip.RUNNERS_DIR / "run_amica_python.py", env, _oversized_reason
+        return key, ip.VENV_AMICA, ip.RUNNERS_DIR / "run_amica_python.py", env, _oversized_reason
 
     if impl in ("jamica", "jamica_mixed"):
         env = dict(base)
@@ -453,7 +457,7 @@ def main() -> int:
                     lrate=args.lrate,
                     do_newton=True,
                     seed=args.seed,
-                    dtype=("mixed" if impl == "jamica_mixed" else "float64"),
+                    dtype=("mixed" if impl in ("jamica_mixed", "jamica_numpy_mixed") else "float64"),
                 )
                 print(f"[sweep] cell impl={impl} chunk={chunk} iter={it} rep={rep} -> {out_json.name}")
                 if args.dry_run:

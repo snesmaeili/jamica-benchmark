@@ -1,4 +1,11 @@
 #!/bin/bash
+# ==============================================================================
+# STATUS: REMOVED FROM CAMPAIGN (Review A 1.15 — Table S5 deleted)
+# ==============================================================================
+# Replaced by the 1,000-iteration cross-recording runs in
+# submit_iter_curve_extra_gpu.sh. Queued for Phase 2 deletion alongside
+# scripts/paper/figures/make_tab_cross_recording.py. Do NOT submit.
+# ==============================================================================
 # Whole-node packed cross-recording agreement on TamIA (Supplementary Table S5, GPU).
 #
 # Runs both replication recordings (ds004504 sub-37 15 PCs; ds004621 sub-01 64 PCs)

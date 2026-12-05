@@ -119,11 +119,13 @@ all_impls = [
     "amica_python_jax_chunked",
     "amica_python_jax_mixed",
     "amica_python_numpy",
+    "amica_python_numpy_mixed",
     "pamica_torch",
     "scott_huberty_torch",
     "pyamica_torch",
     "fortran_amica17",
 ]
+mne_ica_impls = ["mne_picard", "mne_infomax", "mne_fastica"]
 seeds = [int(s) for s in seeds_s.split(",") if s.strip()]
 iters = [int(x) for x in iters_s.split() if x.strip()]
 py_exe = sys.executable
@@ -135,7 +137,7 @@ for r_idx, seed in enumerate(seeds):
     for it in sorted(iters, reverse=True):
         for impl_idx, keep in enumerate(all_impls):
             skip = ["scott_huberty_torch_daarem"] + [
-                x for x in all_impls if x != keep and x not in ("fortran_amica17", "amica_python_jax_mixed")
+                x for x in all_impls if x != keep and x not in ("fortran_amica17", "amica_python_jax_mixed", "amica_python_numpy_mixed")
             ]
             cmd = [
                 py_exe, script,
@@ -157,6 +159,8 @@ for r_idx, seed in enumerate(seeds):
                 cmd.append("--include-fortran")
             if keep == "amica_python_jax_mixed":
                 cmd.append("--include-mixed")
+            if keep == "amica_python_numpy_mixed":
+                cmd.append("--include-numpy-mixed")
             tasks.append({
                 "task_id": f"{keep}_iter{it}_seed{seed}",
                 "impl": keep,
@@ -166,6 +170,35 @@ for r_idx, seed in enumerate(seeds):
                 "seed": seed,
                 "cmd": cmd,
             })
+    # Item 6(a): Picard, extended Infomax, and FastICA at exact real-EEG settings (max_iter=5000,
+    # run to convergence) on the exact same cached recording, cores/fit, and node layout.
+    for m_idx, keep in enumerate(mne_ica_impls):
+        skip_mne = ["scott_huberty_torch_daarem", "amica_python_jax", "amica_python_jax_chunked", "amica_python_numpy", "pamica_torch", "scott_huberty_torch", "pyamica_torch"] + [x for x in mne_ica_impls if x != keep]
+        cmd = [
+            py_exe, script,
+            "--dataset", ds,
+            "--subject", str(subj),
+            "--input-level", level,
+            "--n-components", str(ncomp),
+            "--max-iter", "5000",
+            "--seeds", str(seed),
+            "--cached-input", cached_npz,
+            "--no-summary",
+            "--amica-device", "cpu",
+            "--competitor-device", "cpu",
+            "--include-mne-ica",
+            "--out-tag", f"{iter_tag}/mne_ica",
+            "--skip", *skip_mne,
+        ]
+        tasks.append({
+            "task_id": f"{keep}_conv_seed{seed}",
+            "impl": keep,
+            "impl_idx": len(all_impls) + m_idx,
+            "round_idx": r_idx,
+            "max_iter": 5000,
+            "seed": seed,
+            "cmd": cmd,
+        })
 
 Path(manifest_out).write_text(json.dumps(tasks, indent=2), encoding="utf-8")
 print(f"[submit_iter_curve_cpu] generated {len(tasks)} packed CPU tasks -> {manifest_out}")

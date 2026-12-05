@@ -1906,16 +1906,121 @@ def test_numpy_cpu_sweep_option_a_only_and_scaling_cpu_removed(tmp_path):
     rows = agg.load_cells(tmp_path)
     assert len(rows) == 1 and rows[0]["impl"] == "jamica_numpy" and rows[0]["chunk"] == "auto"
 
-    # Option (a) script ONLY (auto + 65536 iter sweep; NOT full 8-block Option b)
+    # Option (a) script ONLY (auto + 65536 iter sweep; NOT full 8-block Option b; includes jamica_numpy_mixed)
     sh = (SWEEP / "submit_numpy_sweep_optA_cpu.sh").read_text(encoding="utf-8")
     assert "#SBATCH --account=rrg-kjerbi_cpu" in sh and "--exclude=fc30620" in sh
+    assert "#SBATCH --array=0-2" in sh and "#SBATCH --time=04:00:00" in sh
     assert 'CHUNKS="auto"' in sh and 'CHUNKS="65536"' in sh and 'ITERS="500,250,100,50"' in sh
+    assert "jamica_numpy_mixed" in sh
     assert "1048576" not in sh and "524288" not in sh
 
     # Item 6: submit_scaling_cpu.sh marked REMOVED FROM CAMPAIGN with make_main_figures.py:3092 note
     sc_cpu = (CC_BENCH / "submit_scaling_cpu.sh").read_text(encoding="utf-8")
     assert "REMOVED FROM CAMPAIGN" in sc_cpu.upper()
     assert "make_main_figures.py:3092" in sc_cpu
+
+
+# ---------------------------------------------------------------------------
+# Items 3, 4, 5, 6: jamica_numpy_mixed, 70% time-limit raises, Table S5 deletion,
+# Picard/Infomax/FastICA in fixed-workload CPU runs, unified T=4 real-EEG CPU
+# ---------------------------------------------------------------------------
+
+
+def test_item3_jamica_numpy_mixed_sweep_aggregator_and_audit(tmp_path):
+    csc = _load_mod("_prb_csc_npm", SWEEP / "chunk_sweep_cell.py", extra_sys_paths=(REPO, COMPARATOR))
+    agg = _load_mod("_prb_agg_npm", SWEEP / "aggregate_chunk_sweep.py")
+    amf = _load_mod("_prb_amf_npm", COMPARATOR / "audit_mixed_vs_f64.py", extra_sys_paths=(REPO, COMPARATOR))
+
+    k_np, _, _, env_np, skip_np = csc._resolve_impl_spec("jamica_numpy", device="cpu", chunk="auto", n_samples=785328, threads=64)
+    k_nm, _, _, env_nm, skip_nm = csc._resolve_impl_spec("jamica_numpy_mixed", device="cpu", chunk="auto", n_samples=785328, threads=64)
+    assert k_np == "amica_python_numpy" and k_nm == "amica_python_numpy_mixed" and k_np != k_nm
+    assert env_nm["JAMICA_NO_JAX"] == "1" and env_nm["AMICA_DTYPE"] == "mixed" and skip_nm is None and skip_np is None
+
+    # Aggregator keeps jamica_numpy and jamica_numpy_mixed strictly separate
+    d = tmp_path / "sweep" / "cpu" / "cauto_i250_r1"
+    d.mkdir(parents=True)
+    rng = np.random.default_rng(19)
+    W_ref, _ = np.linalg.qr(rng.standard_normal((6, 6)))
+    W_mix = W_ref + 1e-4 * rng.standard_normal((6, 6))
+    (d / "amica_python_numpy_sub-01_seed0_result.json").write_text(json.dumps({
+        "fit_time_s": 300.0, "ll_final": -1.2000, "n_iter": 250, "max_iter": 250, "n_samples": 785328,
+        "peak_rss_gb": 1.1, "threads_requested": 64, "dtype": "float64", "W": W_ref.tolist(),
+        "provenance": {"cpu_model": "AMD EPYC 9655"},
+    }), encoding="utf-8")
+    (d / "amica_python_numpy_mixed_sub-01_seed0_result.json").write_text(json.dumps({
+        "fit_time_s": 220.0, "ll_final": -1.2002, "n_iter": 250, "max_iter": 250, "n_samples": 785328,
+        "peak_rss_gb": 0.9, "threads_requested": 64, "dtype": "mixed", "W": W_mix.tolist(),
+        "provenance": {"cpu_model": "AMD EPYC 9655"},
+    }), encoding="utf-8")
+    rows = agg.load_cells(tmp_path / "sweep")
+    assert {r["impl"] for r in rows} == {"jamica_numpy", "jamica_numpy_mixed"}
+
+    # audit_mixed_vs_f64 pairs NumPy mixed with NumPy float64 in BOTH comparator and realeeg modes
+    csum = amf.audit_comparator_dir(d)
+    assert csum["n_pairs"] == 1 and csum["pairs"][0]["backend"] == "numpy"
+    assert csum["pairs"][0]["abs_norm_ll_diff"] == pytest.approx(2e-4, abs=1e-10)
+
+    v3dir = tmp_path / "v3"
+    v3dir.mkdir()
+    (v3dir / "benchmark_sub-01_hp1.0hz_s42_it3000_c64_chunkauto_f64_numpy_cpu.json").write_text(json.dumps({
+        "dataset": "ds004505", "subject": "sub-01",
+        "amica": {"backend": "numpy", "device": "cpu", "dtype": "float64", "runtime_s": 500.0, "n_iter": 3000,
+                  "unmixing_matrix_white": W_ref.tolist(), "convergence": {"log_likelihood": [-2.0, -1.20]}},
+    }), encoding="utf-8")
+    (v3dir / "benchmark_sub-01_hp1.0hz_s42_it3000_c64_chunkauto_mixed_numpy_cpu.json").write_text(json.dumps({
+        "dataset": "ds004505", "subject": "sub-01",
+        "amica": {"backend": "numpy", "device": "cpu", "dtype": "mixed", "runtime_s": 360.0, "n_iter": 3000,
+                  "unmixing_matrix_white": W_mix.tolist(), "convergence": {"log_likelihood": [-2.0, -1.2003]}},
+    }), encoding="utf-8")
+    rsum = amf.audit_realeeg_dirs(v3dir, v3dir)
+    assert rsum["n_pairs"] == 1 and rsum["pairs"][0]["backend"] == "numpy" and rsum["pairs"][0]["device"] == "cpu"
+
+
+def test_items4_5_6_caps_table_s5_deleted_mne_ica_and_unified_realeeg_cpu(tmp_path, monkeypatch):
+    # Item 4: raised time caps for 70% rule
+    assert "#SBATCH --time=10:00:00" in (SWEEP / "submit_chunk_sweep_cpu.sh").read_text(encoding="utf-8")
+    assert "#SBATCH --time=14:00:00" in (CC_BENCH / "submit_numpy_cpu_v3.sh").read_text(encoding="utf-8")
+
+    # Item 5: Table S5 scripts marked REMOVED FROM CAMPAIGN
+    for rel in ("submit_cross_recording_cpu.sh", "submit_cross_recording_gpu.sh"):
+        txt = (CC_BENCH / rel).read_text(encoding="utf-8")
+        assert "REMOVED FROM CAMPAIGN" in txt.upper() and "Table S5" in txt
+
+    # Item 6(a): Picard, Infomax, FastICA + jamica_numpy_mixed in fixed-workload CPU scripts (layout T=8 frozen per Item 7)
+    for rel in ("submit_iter_curve_cpu.sh", "submit_iter_curve_extra_cpu.sh"):
+        txt = (CC_BENCH / rel).read_text(encoding="utf-8")
+        assert '"amica_python_numpy_mixed"' in txt and "--include-numpy-mixed" in txt
+        assert '"mne_picard"' in txt and '"mne_infomax"' in txt and '"mne_fastica"' in txt
+        assert "--include-mne-ica" in txt
+        assert 'AMICA_THREADS="${AMICA_THREADS:-8}"' in txt  # Item 7 layout freeze
+
+    # Smoke-test run_mne_ica.py schema on tiny synthetic array
+    rmi = _load_mod("_prb_rmi", RUNNERS / "run_mne_ica.py", extra_sys_paths=(REPO, RUNNERS))
+    common = _load_mod("_prb_common_rmi", RUNNERS / "_common.py")
+    rng = np.random.default_rng(3)
+    X = rng.standard_normal((3, 300))
+    npz = tmp_path / "x.npz"
+    np.savez(npz, X=X)
+    out = tmp_path / "mne_fastica_sub-01_seed0_result.json"
+    monkeypatch.setenv("AMICA_THREADS", "2")
+    monkeypatch.setenv("AMICA_MNE_METHOD", "fastica")
+    monkeypatch.setattr(sys, "argv", [
+        "run_mne_ica.py", "--input", str(npz), "--output", str(out),
+        "--config", json.dumps({"seed": 0, "mne_method": "fastica", "mne_max_iter": 50}),
+    ])
+    rmi.main()
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert doc["implementation"] == "mne_fastica" and doc["fit_time_s"] >= 0.0
+    for key in common.RESULT_KEYS:
+        assert key in doc, f"run_mne_ica missing RESULT_KEY {key!r}"
+
+    # Item 6(b): Unified interleaved real-EEG CPU script
+    uni = (CC_BENCH / "submit_realeeg_cpu_unified.sh").read_text(encoding="utf-8")
+    assert "#SBATCH --exclusive" in uni and "#SBATCH --exclude=fc30620" in uni
+    assert "#SBATCH --array=0-1" in uni and 'AMICA_THREADS="${AMICA_THREADS:-4}"' in uni
+    for tok in ("ds004505", "ds004504", "ds004621", "jamica_numpy_mixed", "jamica_jax_cpu", "picard", "infomax", "fastica"):
+        assert tok in uni, f"submit_realeeg_cpu_unified.sh missing {tok}"
+
 
 
 

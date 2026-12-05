@@ -36,7 +36,7 @@ from metrics import matched_row_similarity  # noqa: E402
 
 _SUBJ_RE = re.compile(r"(sub-\d+|mne_sample)")
 _COMP_MIXED_RE = re.compile(
-    r"^amica_python_jax_mixed(?:_chunked)?_(?P<subject>sub-\d+|mne_sample)_seed(?P<seed>\d+)_result\.json$"
+    r"^amica_python_(?P<backend>jax|numpy)_mixed(?:_chunked)?_(?P<subject>sub-\d+|mne_sample)_seed(?P<seed>\d+)_result\.json$"
 )
 
 
@@ -144,19 +144,21 @@ def _extract_v3_unmixing(json_path: Path, block: dict[str, Any]) -> tuple[np.nda
     raise ValueError(f"Could not find unmixing matrix W (or sibling _ica.fif) for {json_path}")
 
 
-def _subject_key_from_v3(path: Path, doc: dict[str, Any]) -> tuple[str, str]:
+def _subject_key_from_v3(path: Path, doc: dict[str, Any]) -> tuple[str, str, str, str]:
     blk = _extract_v3_block(doc)
     ds = str(doc.get("dataset") or blk.get("dataset") or path.parent.name)
     subj = str(doc.get("subject") or blk.get("subject") or "")
     if not subj:
         m = _SUBJ_RE.search(path.name)
         subj = m.group(1) if m else path.stem
-    return ds, subj
+    backend = str(blk.get("backend") or doc.get("backend") or ("numpy" if "_numpy_" in path.name else "jax")).lower()
+    device = str(blk.get("device") or doc.get("device") or ("gpu" if "_gpu.json" in path.name else "cpu")).lower()
+    return ds, subj, backend, device
 
 
 def audit_realeeg_dirs(f64_root: Path, mixed_root: Path) -> dict[str, Any]:
-    """Pair all v3 ``realeeg_mixed`` JSONs against their matching ``float64`` v3 JSONs."""
-    f64_map: dict[tuple[str, str], Path] = {}
+    """Pair all v3 mixed-precision JSONs (JAX GPU or NumPy CPU) against matching ``float64`` v3 JSONs."""
+    f64_map: dict[tuple[str, str, str, str], Path] = {}
     for p in sorted(f64_root.rglob("benchmark_*.json")):
         if "_mixed_" in p.name or "_f32_" in p.name:
             continue
@@ -182,8 +184,8 @@ def audit_realeeg_dirs(f64_root: Path, mixed_root: Path) -> dict[str, Any]:
         key = _subject_key_from_v3(mp, mdoc)
         fp = f64_map.get(key)
         if fp is None:
-            # Also allow matching by subject alone when both roots point directly to one dataset folder
-            sub_matches = [v for (_, s), v in f64_map.items() if s == key[1]]
+            # Allow matching by (subject, backend, device) when roots point to one dataset folder
+            sub_matches = [v for (_, s, b, dv), v in f64_map.items() if (s, b, dv) == key[1:]]
             fp = sub_matches[0] if len(sub_matches) == 1 else None
         if fp is None:
             unmatched_mixed.append(str(mp))
@@ -202,6 +204,8 @@ def audit_realeeg_dirs(f64_root: Path, mixed_root: Path) -> dict[str, Any]:
         pairs.append({
             "dataset": key[0],
             "subject": key[1],
+            "backend": key[2],
+            "device": key[3],
             "f64_json": str(fp),
             "mixed_json": str(mp),
             "w_source_f64": src_f64,
@@ -226,19 +230,24 @@ def audit_realeeg_dirs(f64_root: Path, mixed_root: Path) -> dict[str, Any]:
 
 
 def audit_comparator_dir(root: Path) -> dict[str, Any]:
-    """Pair ``amica_python_jax_mixed*`` vs ``amica_python_jax_chunked*``/``amica_python_jax*`` in ``root``."""
+    """Pair ``amica_python_{jax,numpy}_mixed*`` vs matching ``float64`` results in ``root``."""
     pairs: list[dict[str, Any]] = []
     unmatched_mixed: list[str] = []
     for mp in sorted(root.rglob("*_result.json")):
         m = _COMP_MIXED_RE.match(mp.name)
         if not m:
             continue
+        backend = m.group("backend")
         subj = m.group("subject")
         seed = int(m.group("seed"))
-        # Prefer chunked float64 pair; fall back to full-batch float64 pair in same directory.
-        cand_chunked = mp.parent / f"amica_python_jax_chunked_{subj}_seed{seed}_result.json"
-        cand_full = mp.parent / f"amica_python_jax_{subj}_seed{seed}_result.json"
-        fp = cand_chunked if cand_chunked.exists() else (cand_full if cand_full.exists() else None)
+        if backend == "numpy":
+            cand_np = mp.parent / f"amica_python_numpy_{subj}_seed{seed}_result.json"
+            fp = cand_np if cand_np.exists() else None
+        else:
+            # Prefer chunked float64 pair; fall back to full-batch float64 pair in same directory.
+            cand_chunked = mp.parent / f"amica_python_jax_chunked_{subj}_seed{seed}_result.json"
+            cand_full = mp.parent / f"amica_python_jax_{subj}_seed{seed}_result.json"
+            fp = cand_chunked if cand_chunked.exists() else (cand_full if cand_full.exists() else None)
         if fp is None:
             unmatched_mixed.append(str(mp))
             continue
@@ -257,6 +266,7 @@ def audit_comparator_dir(root: Path) -> dict[str, Any]:
         )
         pairs.append({
             "study_subdir": str(mp.parent.relative_to(root)),
+            "backend": backend,
             "subject": subj,
             "seed": seed,
             "device": mdoc.get("device"),

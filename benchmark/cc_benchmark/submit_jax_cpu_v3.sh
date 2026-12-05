@@ -13,6 +13,8 @@
 #SBATCH --account=rrg-kjerbi_cpu
 #SBATCH --exclude=fc30620
 #SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=192
 #SBATCH --exclusive
 #SBATCH --mem=0
 #SBATCH --time=12:00:00

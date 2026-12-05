@@ -386,8 +386,14 @@ def main() -> None:
     parser.add_argument("--amica-chunk-size", default="auto",
                         help="chunk_size for amica_python_jax_chunked ('auto' or int). Default 'auto'.")
     parser.add_argument("--include-mixed", action="store_true",
-                        help="Include mixed-precision jamica variant (amica_python_jax_mixed, dtype='mixed') "
+                        help="Include mixed-precision jamica JAX variant (amica_python_jax_mixed, dtype='mixed') "
                              "alongside float64 jamica in the same study directory.")
+    parser.add_argument("--include-numpy-mixed", action="store_true",
+                        help="Include mixed-precision jamica NumPy variant (amica_python_numpy_mixed, "
+                             "JAMICA_NO_JAX=1, dtype='mixed') alongside float64 NumPy.")
+    parser.add_argument("--include-mne-ica", action="store_true",
+                        help="Include MNE Picard, Extended Infomax, and FastICA (real-EEG settings, "
+                             "run to convergence) on the same recording and CPU slot layout.")
     parser.add_argument("--dataset",
                         choices=["mne_sample", "ds004505", "ds004504", "ds004621"],
                         default="mne_sample")
@@ -508,6 +514,9 @@ def main() -> None:
     _amica_numpy_env["JAMICA_NO_JAX"] = "1"
     _amica_numpy_env["JAX_PLATFORMS"] = "cpu"
     _amica_numpy_env["AMICA_CHUNK_SIZE"] = str(args.amica_chunk_size)
+    _amica_numpy_mixed_env = dict(_amica_numpy_env)
+    _amica_numpy_mixed_env["AMICA_DTYPE"] = "mixed"
+    _amica_numpy_mixed_env["AMICA_IMPL_NAME"] = "amica_python_numpy_mixed"
     _torch_daarem_env = dict(_torch_env or {}, AMICA_SCOTT_OPTIMIZER="daarem")
     _torch_env = _torch_env or None
 
@@ -525,6 +534,15 @@ def main() -> None:
             2,
             ("amica_python_jax_mixed", VENV_AMICA, RUNNERS_DIR / "run_amica_python.py", _amica_mixed_env, args.amica_device == "cpu"),
         )
+    if args.include_numpy_mixed:
+        runs.append(
+            ("amica_python_numpy_mixed", VENV_AMICA, RUNNERS_DIR / "run_amica_python.py", _amica_numpy_mixed_env, True)
+        )
+    if args.include_mne_ica:
+        for _m in ("picard", "infomax", "fastica"):
+            runs.append(
+                (f"mne_{_m}", VENV_AMICA, RUNNERS_DIR / "run_mne_ica.py", {"AMICA_MNE_METHOD": _m}, True)
+            )
     if args.include_neuromechanist_snapshot:
         runs.append(
             ("neuromechanist_numpy", VENV_NEUROMECHANIST, RUNNERS_DIR / "run_neuromechanist.py", None, True)
@@ -567,8 +585,11 @@ def main() -> None:
     for name, seed in schedule:
         py, runner, env_extra, is_cpu = active_runs[name]
         cfg_seeded = dict(base_cfg, seed=seed)
-        if name == "amica_python_jax_mixed":
+        if name in ("amica_python_jax_mixed", "amica_python_numpy_mixed"):
             cfg_seeded["dtype"] = "mixed"
+        if name.startswith("mne_"):
+            cfg_seeded["mne_method"] = name[len("mne_"):]
+            cfg_seeded["mne_max_iter"] = 5000
         out_json = run_dir / f"{name}_{subject_tag}_seed{seed}_result.json"
         if out_json.exists():
             out_json.unlink()
