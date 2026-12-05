@@ -18,10 +18,13 @@ match the in-tree benchmark.runner convention.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import platform
 import re
+import shutil
+import subprocess
 import sys
 import time
 from importlib import metadata as importlib_metadata
@@ -51,7 +54,9 @@ RESULT_KEYS = (
     "peak_vram_gb", "nvml_peak_vram_gb", "nvml_post_init_gb",
     "ll_final", "ll_history", "W",
     "device", "dtype", "n_iter",
+    "block_size",
     "threads_requested", "threads_observed", "threads_active_est",
+    "input_sha256",
     # Written automatically by write_result(); see stack_provenance().
     "provenance",
 )
@@ -363,6 +368,111 @@ def _detect_ptxas_version() -> str | None:
         return None
 
 
+def _detect_cpu_model() -> str | None:
+    """Return human-readable CPU model string (Linux /proc/cpuinfo, lscpu, or platform)."""
+    try:
+        cpuinfo = Path("/proc/cpuinfo")
+        if cpuinfo.is_file():
+            for line in cpuinfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.lower().startswith("model name"):
+                    _, _, val = line.partition(":")
+                    val = val.strip()
+                    if val:
+                        return val
+    except Exception:
+        pass
+    try:
+        lscpu = shutil.which("lscpu")
+        if lscpu:
+            cp = subprocess.run([lscpu], capture_output=True, text=True, timeout=5, check=False)
+            if cp.returncode == 0:
+                for line in cp.stdout.splitlines():
+                    if line.lower().startswith("model name:"):
+                        val = line.split(":", 1)[1].strip()
+                        if val:
+                            return val
+    except Exception:
+        pass
+    proc = platform.processor().strip()
+    return proc or platform.machine() or None
+
+
+def detect_flexiblas_backend() -> str | None:
+    """Return active FlexiBLAS backend name from ``FLEXIBLAS`` env or ``flexiblas print``."""
+    env_val = os.environ.get("FLEXIBLAS", "").strip()
+    if env_val:
+        return env_val
+    flexi_cli = shutil.which("flexiblas")
+    if not flexi_cli:
+        return None
+    try:
+        cp = subprocess.run([flexi_cli, "print"], capture_output=True, text=True, timeout=5, check=False)
+        if cp.returncode == 0 and cp.stdout:
+            m = re.search(r"Active Default:\s*(.+)", cp.stdout)
+            if m:
+                return m.group(1).strip()
+    except Exception:
+        pass
+    return None
+
+
+def _detect_slurm_metadata() -> dict[str, str | None]:
+    """Capture SLURM job metadata when running inside an allocation."""
+    keys = (
+        "SLURM_JOB_ID",
+        "SLURM_ARRAY_JOB_ID",
+        "SLURM_ARRAY_TASK_ID",
+        "SLURM_JOB_NODELIST",
+        "SLURM_CPUS_PER_TASK",
+        "SLURM_JOB_PARTITION",
+        "SLURM_CLUSTER_NAME",
+    )
+    return {k: os.environ.get(k) for k in keys if os.environ.get(k)}
+
+
+def input_sha256(X: np.ndarray) -> str:
+    """Deterministic SHA-256 hex digest of input array shape, dtype, and float64 bytes."""
+    arr = np.ascontiguousarray(X, dtype=np.float64)
+    h = hashlib.sha256()
+    h.update(f"{arr.shape}|{arr.dtype.str}|".encode("ascii"))
+    h.update(arr.tobytes(order="C"))
+    return h.hexdigest()
+
+
+def parse_gnu_time_maxrss_gb(stderr_text: str) -> float | None:
+    """Parse GNU ``/usr/bin/time -v`` Maximum resident set size (kbytes) -> GiB."""
+    m = re.search(r"Maximum resident set size \(kbytes\):\s*(\d+)", stderr_text or "")
+    return float(m.group(1)) / (1024 ** 2) if m else None
+
+
+def detect_torch_matmul_precision(torch_mod) -> dict[str, object]:
+    """Record PyTorch float32 matmul precision & TF32 flags (fair-comparison protocol)."""
+    prec: str | None = None
+    allow_tf32_matmul: bool | None = None
+    allow_tf32_cudnn: bool | None = None
+    try:
+        if hasattr(torch_mod, "get_float32_matmul_precision"):
+            prec = str(torch_mod.get_float32_matmul_precision())
+    except Exception:
+        prec = None
+    try:
+        backends = getattr(torch_mod, "backends", None)
+        cuda_b = getattr(backends, "cuda", None)
+        matmul_b = getattr(cuda_b, "matmul", None)
+        if matmul_b is not None and hasattr(matmul_b, "allow_tf32"):
+            allow_tf32_matmul = bool(matmul_b.allow_tf32)
+        cudnn_b = getattr(backends, "cudnn", None)
+        if cudnn_b is not None and hasattr(cudnn_b, "allow_tf32"):
+            allow_tf32_cudnn = bool(cudnn_b.allow_tf32)
+    except Exception:
+        pass
+    return {
+        "float32_matmul_precision": prec,
+        "allow_tf32_matmul": allow_tf32_matmul,
+        "allow_tf32_cudnn": allow_tf32_cudnn,
+    }
+
+
 def _module_origin(norm_dist: str) -> str | None:
     """Resolve package ``__file__`` without importing the package."""
     mod_name = _DIST_TO_MODULE.get(norm_dist)
@@ -425,6 +535,10 @@ def stack_provenance(*dist_names: str) -> dict:
     block: dict = {
         "python": platform.python_version(),
         "executable": sys.executable,
+        "hostname": platform.node() or None,
+        "cpu_model": _detect_cpu_model(),
+        "slurm": _detect_slurm_metadata(),
+        "flexiblas_backend": detect_flexiblas_backend(),
         "harness_commit": _detect_harness_commit(),
         "gpu_slice": _detect_gpu_slice(),
         "ptxas_version": _detect_ptxas_version(),
@@ -486,15 +600,10 @@ def baseline_rss_gb() -> float:
     """Pre-fit RSS baseline (GiB) — same high-water source as peak_rss_gb().
 
     Call right before fit() so the value is the post-import / pre-fit floor that
-    delta_rss_gb() subtracts off. (peak_rss_gb is monotonic, so this is the
+    runners subtract from peak_rss_gb(). (peak_rss_gb is monotonic, so this is the
     high-water-so-far = interpreter + data + framework import.)
     """
     return peak_rss_gb()
-
-
-def delta_rss_gb(baseline: float) -> float:
-    """Peak RSS attributable to the fit: current peak minus the pre-fit baseline (GiB)."""
-    return peak_rss_gb() - baseline
 
 
 def cgroup_peak_gb() -> "float | None":

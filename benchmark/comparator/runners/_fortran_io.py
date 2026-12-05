@@ -38,7 +38,7 @@ _PARAM_ORDER = [
     "update_A", "update_c", "update_gm", "update_alpha", "update_mu", "update_beta",
     "invsigmax", "invsigmin", "do_rho",
     "load_rej", "load_W", "load_c", "load_gm", "load_alpha", "load_mu",
-    "load_beta", "load_rho", "load_comp_list", "byte_size", "doscaling", "scalestep",
+    "load_beta", "load_rho", "load_comp_list", "dble_data", "byte_size", "doscaling", "scalestep",
 ]
 
 _PARAM_DEFAULTS = dict(
@@ -52,26 +52,29 @@ _PARAM_DEFAULTS = dict(
     share_iter=100, minlrate=1.0e-8, mineig=1.0e-12, rho0=1.5, minrho=1.0, maxrho=2.0,
     kurt_start=3, num_kurt=5, kurt_int=1,
     do_reject=0, numrej=3, rejsig=3.0, rejstart=2, rejint=3,
-    writestep=1, write_nd=0, write_LLt=1, decwindow=1, max_decs=3, fix_init=0,
+    writestep=-1, write_nd=0, write_LLt=1, decwindow=1, max_decs=3, fix_init=0,
     update_A=1, update_c=1, update_gm=1, update_alpha=1, update_mu=1, update_beta=1,
     invsigmax=100.0, invsigmin=1.0e-8, do_rho=1,
     load_rej=0, load_W=0, load_c=0, load_gm=0, load_alpha=0, load_mu=0,
-    load_beta=0, load_rho=0, load_comp_list=0, byte_size=4, doscaling=1, scalestep=1,
+    load_beta=0, load_rho=0, load_comp_list=0,
+    # Decision D1 (R1-07): amica17 natively reads float64 .fdt when dble_data=1
+    # (recl = 2 * byte_size * data_dim -> byte_size MUST remain 4).
+    dble_data=1, byte_size=4, doscaling=1, scalestep=1,
 )
 
 
-def write_fdt(X, path):
-    """Write data ``X`` (n_channels, n_samples) as float32, Fortran (column-major).
+def write_fdt(X, path, *, dtype: str = "<f8"):
+    """Write data ``X`` (n_channels, n_samples) in Fortran (column-major) order.
 
-    On disk the bytes are ``ravel(order='F')`` of ``(n_channels, n_samples)`` — i.e.
-    each time sample's channels are contiguous — which is what the Fortran binary
-    reads as ``data_dim`` channels x ``field_dim`` samples.
+    Defaults to little-endian float64 (``"<f8"``), matching ``dble_data 1`` in
+    ``amica17`` (Decision D1 / R1-07). Pass ``dtype="<f4"`` only when pairing
+    with ``dble_data=0``.
     """
     X = np.asarray(X)
     if X.ndim != 2:
         raise ValueError(f"X must be 2-D (n_channels, n_samples); got {X.shape}")
     path = Path(path)
-    X.astype("<f4").ravel(order="F").tofile(path)
+    X.astype(dtype).ravel(order="F").tofile(path)
     return path
 
 
@@ -101,6 +104,11 @@ def write_param(path, *, files, outdir, n_channels, n_samples, block_size=None, 
     for k, v in list(p.items()):
         if isinstance(v, bool):
             p[k] = int(v)
+    # Format fixed-width Fortran fields safely for read(tmparg, '(f15.12)') / '(e15.3)'.
+    if "min_grad_norm" in p and isinstance(p["min_grad_norm"], (int, float)):
+        p["min_grad_norm"] = f"{float(p['min_grad_norm']):.10f}"
+    if "minlrate" in p and isinstance(p["minlrate"], (int, float)):
+        p["minlrate"] = f"{float(p['minlrate']):.6e}"
     lines = []
     for key in _PARAM_ORDER:
         if key in p:
