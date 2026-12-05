@@ -8,11 +8,16 @@ Timing boundary (Decision 5 / R1-09): host-to-device transfer ``Xt_cpu.to(device
 occurs INSIDE ``t0..elapsed`` alongside ``model.fit(Xt)`` and
 ``torch.cuda.synchronize()``, matching all other GPU runners.
 
-CPU threading caveat (fair-comparison protocol): upstream ``pyamica/_core.py:916``
+CPU threading cap (fair-comparison protocol): upstream ``pyamica/_core.py:916``
 unconditionally executes ``torch.set_num_threads(_physical_core_count())`` inside
-``AMICA.fit()`` on CPU, overriding ``AMICA_THREADS`` to the node's physical core
-count (e.g. 192 on fir). Without modifying upstream ``pyamica``, this runner
-records that override telemetry and caveat in every CPU result JSON.
+``AMICA.fit()`` on CPU, attempting to expand OpenMP to the node's full physical
+core count (e.g. 192 on fir). Calling ``configure_cpu_threads(for_jax=False)``
+BEFORE importing ``torch`` sets ``OMP_THREAD_LIMIT=T`` (OpenMP ``thread-limit-var``
+hard ceiling read by ``libgomp.so.1`` at load time) alongside ``OMP_NUM_THREADS=T``
+and ``FLEXIBLAS_NUM_THREADS=T``, capping ``pyamica`` to ``T`` active threads
+without modifying upstream ``pyamica`` (verified on fir via ``/proc/self/task``:
+``threads_observed`` drops 195->7 at T=4 and 201->15 at T=8; ``threads_active_est``
+matches ``T`` at 3.99 / 7.75).
 """
 from __future__ import annotations
 
@@ -170,14 +175,17 @@ def main() -> None:
     else:
         effective_block_size = getattr(model, "chunk_t", None)
 
-    # Surface upstream pyamica/_core.py:916 192-thread override telemetry/caveat cleanly
-    # without modifying upstream pyamica.
-    thread_override_detected = bool(device == "cpu" and phys_cores != int(threads_requested))
+    # Surface upstream pyamica/_core.py:916 set_num_threads(_physical_core_count())
+    # alongside the pre-import OMP_THREAD_LIMIT=T hard cap enforced by configure_cpu_threads.
+    omp_thread_limit = os.environ.get("OMP_THREAD_LIMIT")
+    omp_cap_enforced = bool(device == "cpu" and omp_thread_limit == str(int(threads_requested)))
+    thread_override_detected = bool(
+        device == "cpu" and phys_cores != int(threads_requested) and not omp_cap_enforced
+    )
     thread_override_caveat = (
-        f"Upstream pyamica/_core.py:916 unconditionally calls "
-        f"torch.set_num_threads(_physical_core_count()) inside AMICA.fit() on CPU, "
-        f"overriding AMICA_THREADS={threads_requested} to physical_core_count={phys_cores} "
-        f"(SLURM cgroup/cpu-bind still constrains execution to allocated cores)."
+        f"Upstream pyamica/_core.py:916 calls torch.set_num_threads(_physical_core_count()={phys_cores}) "
+        f"inside AMICA.fit() on CPU; pre-import OMP_THREAD_LIMIT={omp_thread_limit} caps libgomp "
+        f"to T={threads_requested} without modifying upstream pyamica."
         if device == "cpu"
         else None
     )
@@ -224,6 +232,8 @@ def main() -> None:
         "threads_active_est": _thr_stats["threads_active_est"],
         "torch_threads_before_fit": torch_threads_before,
         "torch_threads_after_fit": torch_threads_after,
+        "omp_thread_limit": int(omp_thread_limit) if (omp_thread_limit and omp_thread_limit.isdigit()) else None,
+        "omp_cap_enforced": omp_cap_enforced,
         "physical_core_count": int(phys_cores),
         "thread_override_detected": thread_override_detected,
         "thread_override_caveat": thread_override_caveat,

@@ -216,6 +216,12 @@ def run_subprocess(
     env["JAX_PLATFORMS"] = "cpu"
     if env_extra:
         env.update(env_extra)
+    # Propagate OMP_THREAD_LIMIT into the child process's initial environment so
+    # libgomp reads the hard OpenMP thread ceiling even before Python starts.
+    if measure_gnu_time:
+        _t = env.get("AMICA_THREADS") or env.get("SLURM_CPUS_PER_TASK")
+        if _t and str(_t).strip().isdigit():
+            env["OMP_THREAD_LIMIT"] = str(_t).strip()
 
     base_cmd = [
         str(python_exe), str(runner),
@@ -375,6 +381,12 @@ def main() -> None:
                         help="Optional crop of BIDS input to first N seconds")
     parser.add_argument("--resample-sfreq", type=float, default=250.0)
     parser.add_argument("--out-tag", default=None)
+    parser.add_argument("--cached-input", type=Path, default=None,
+                        help="Pre-built PCA-projected .npz (skips MNE/PCA preprocessing in packed-node workers).")
+    parser.add_argument("--prepare-only", action="store_true",
+                        help="Preprocess and write input_<subject>.npz then exit (for packed-node batches).")
+    parser.add_argument("--no-summary", action="store_true",
+                        help="Skip writing implementation_perf_<subject>.json (avoids races across packed workers).")
     args = parser.parse_args()
 
     seeds = [int(s) for s in args.seeds.split(",") if s.strip()]
@@ -390,29 +402,55 @@ def main() -> None:
     run_dir = RESULTS_DIR / run_tag
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    # 1. Build the shared input (PCA seed = first seed for determinism)
-    if args.dataset != "mne_sample":
-        print(f"[orchestrator] preprocessing {args.dataset} sub-{args.subject:02d} "
-              f"(n_comp={args.n_components}, resample={args.resample_sfreq} Hz, PCA seed={seeds[0]})...")
-        X, meta = preprocess_bids_subject(
-            dataset=args.dataset,
-            subject_id=args.subject,
-            n_components=args.n_components,
-            duration_sec=args.duration_sec,
-            resample_sfreq=args.resample_sfreq,
-            seed=seeds[0],
-            input_level=args.input_level,
-        )
-        subject_tag = f"sub-{args.subject:02d}"
+    # 1. Build or load the shared input (PCA seed = first seed for determinism)
+    subject_tag = f"sub-{args.subject:02d}" if args.dataset != "mne_sample" else "mne_sample"
+    if args.cached_input is not None:
+        input_path = Path(args.cached_input)
+        with np.load(input_path) as z:
+            X = np.asarray(z["X"], dtype=np.float64)
+            meta = {
+                "dataset": args.dataset,
+                "subject": subject_tag,
+                "n_components": int(X.shape[0]),
+                "n_samples": int(X.shape[1]),
+                "sfreq": float(z["sfreq"]) if "sfreq" in z.files else float(args.resample_sfreq),
+            }
+        meta_sidecar = input_path.with_suffix(".meta.json")
+        if meta_sidecar.exists():
+            try:
+                meta.update(json.loads(meta_sidecar.read_text(encoding="utf-8")))
+            except Exception:
+                pass
+        meta["input_sha256"] = input_sha256(X)
+        print(f"[orchestrator] loaded cached input {input_path} X={X.shape}, sha256={meta['input_sha256'][:12]}...")
     else:
-        print(f"[orchestrator] preprocessing MNE sample (n_comp={args.n_components}, PCA seed={seeds[0]})...")
-        X, meta = preprocess_mne_sample(n_components=args.n_components, seed=seeds[0])
-        subject_tag = "mne_sample"
+        if args.dataset != "mne_sample":
+            print(f"[orchestrator] preprocessing {args.dataset} sub-{args.subject:02d} "
+                  f"(n_comp={args.n_components}, resample={args.resample_sfreq} Hz, PCA seed={seeds[0]})...")
+            X, meta = preprocess_bids_subject(
+                dataset=args.dataset,
+                subject_id=args.subject,
+                n_components=args.n_components,
+                duration_sec=args.duration_sec,
+                resample_sfreq=args.resample_sfreq,
+                seed=seeds[0],
+                input_level=args.input_level,
+            )
+        else:
+            print(f"[orchestrator] preprocessing MNE sample (n_comp={args.n_components}, PCA seed={seeds[0]})...")
+            X, meta = preprocess_mne_sample(n_components=args.n_components, seed=seeds[0])
 
-    meta["input_sha256"] = input_sha256(X)
-    input_path = run_dir / f"input_{subject_tag}.npz"
-    np.savez(input_path, X=X, **{k: v for k, v in meta.items() if isinstance(v, (int, float))})
-    print(f"[orchestrator]   X={X.shape}, sfreq={meta['sfreq']} Hz, sha256={meta['input_sha256'][:12]}...")
+        meta["input_sha256"] = input_sha256(X)
+        input_path = run_dir / f"input_{subject_tag}.npz"
+        tmp_npz = run_dir / f".input_{subject_tag}.{os.getpid()}.npz"
+        np.savez(tmp_npz, X=X, **{k: v for k, v in meta.items() if isinstance(v, (int, float))})
+        os.replace(tmp_npz, input_path)
+        _write_json_atomic(input_path.with_suffix(".meta.json"), meta)
+        print(f"[orchestrator]   X={X.shape}, sfreq={meta['sfreq']} Hz, sha256={meta['input_sha256'][:12]}...")
+
+    if args.prepare_only:
+        print(f"[orchestrator] prepare-only complete -> {input_path}")
+        return
 
     runner_timeout = (args.runner_timeout if args.runner_timeout is not None
                       else 3600.0 * max(1.0, args.max_iter / 100.0))
@@ -577,9 +615,10 @@ def main() -> None:
                     print(f"  {a:<26} vs {b:<26}  mean|r|={per_seed_mean['mean']:.3f} ({sd_txt}) "
                           f"min|r|={per_seed_min['mean']:.3f}")
 
-    out = run_dir / f"implementation_perf_{subject_tag}.json"
-    _write_json_atomic(out, summary)
-    print(f"\n[orchestrator] aggregated -> {out}")
+    if not args.no_summary:
+        out = run_dir / f"implementation_perf_{subject_tag}.json"
+        _write_json_atomic(out, summary)
+        print(f"\n[orchestrator] aggregated -> {out}")
 
 
 if __name__ == "__main__":
