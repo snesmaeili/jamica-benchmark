@@ -1096,4 +1096,47 @@ def test_pyamica_omp_thread_limit_set_before_import():
     assert py_txt.index("configure_cpu_threads") < py_txt.index("import torch")
     assert "omp_thread_limit" in py_txt and "omp_cap_enforced" in py_txt
 
+    # Prevent AOCL-BLIS SIGABRT (bli_l3_decor_openmp.c:244) when AMICA_THREADS < SLURM_CPUS_PER_TASK:
+    # 1) run_amica_python.py must NOT eagerly import amica_python.benchmark.provenance before configure_cpu_threads
+    rap_txt = (RUNNERS / "run_amica_python.py").read_text(encoding="utf-8")
+    assert rap_txt.index("configure_cpu_threads(") < rap_txt.index("from amica_python.benchmark.provenance import")
+
+
+def test_run_subprocess_propagates_consistent_blas_omp_threads_when_t_lt_slurm_cpus(monkeypatch, tmp_path):
+    """Regression: setting OMP_THREAD_LIMIT=4 while inheriting OMP_NUM_THREADS=8 causes libblis SIGABRT."""
+    ip = _load_mod("_prb_ip_omp_sync", COMPARATOR / "implementation_perf.py", extra_sys_paths=(REPO,))
+    captured_env: dict[str, str] = {}
+
+    class _FakeCP:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def _fake_run(cmd, env=None, **kw):
+        captured_env.update(env or {})
+        out_path = Path(cmd[cmd.index("--output") + 1])
+        out_path.write_text(json.dumps({"fit_time_s": 1.0}), encoding="utf-8")
+        return _FakeCP()
+
+    monkeypatch.setenv("SLURM_CPUS_PER_TASK", "8")
+    monkeypatch.setenv("OMP_NUM_THREADS", "8")
+    monkeypatch.setenv("BLIS_NUM_THREADS", "8")
+    monkeypatch.setenv("AMICA_THREADS", "4")
+    monkeypatch.setattr(ip.subprocess, "run", _fake_run)
+
+    inp = tmp_path / "x.npz"
+    inp.write_bytes(b"")
+    out = tmp_path / "out.json"
+    ip.run_subprocess(
+        Path(sys.executable),
+        RUNNERS / "run_amica_python.py",
+        inp,
+        out,
+        {"max_iter": 1},
+        measure_gnu_time=True,
+    )
+    for var in ("OMP_NUM_THREADS", "OMP_THREAD_LIMIT", "BLIS_NUM_THREADS", "FLEXIBLAS_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+        assert captured_env.get(var) == "4", f"{var}={captured_env.get(var)!r}, expected '4' (must match OMP_THREAD_LIMIT)"
+
+
 

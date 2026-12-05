@@ -216,12 +216,25 @@ def run_subprocess(
     env["JAX_PLATFORMS"] = "cpu"
     if env_extra:
         env.update(env_extra)
-    # Propagate OMP_THREAD_LIMIT into the child process's initial environment so
-    # libgomp reads the hard OpenMP thread ceiling even before Python starts.
+    # Propagate the full OpenMP/BLAS thread set consistently into the child
+    # process's initial environment so libgomp and AOCL-BLIS (libblis) never
+    # see OMP_THREAD_LIMIT < OMP_NUM_THREADS / BLIS_NUM_THREADS (which causes
+    # libblis bli_l3_decor_openmp.c to SIGABRT when T < SLURM_CPUS_PER_TASK).
     if measure_gnu_time:
         _t = env.get("AMICA_THREADS") or env.get("SLURM_CPUS_PER_TASK")
         if _t and str(_t).strip().isdigit():
-            env["OMP_THREAD_LIMIT"] = str(_t).strip()
+            _t_str = str(_t).strip()
+            for _var in (
+                "OMP_NUM_THREADS",
+                "OMP_THREAD_LIMIT",
+                "MKL_NUM_THREADS",
+                "OPENBLAS_NUM_THREADS",
+                "NUMEXPR_NUM_THREADS",
+                "BLIS_NUM_THREADS",
+                "FLEXIBLAS_NUM_THREADS",
+                "VECLIB_MAXIMUM_THREADS",
+            ):
+                env[_var] = _t_str
 
     base_cmd = [
         str(python_exe), str(runner),

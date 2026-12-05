@@ -24,10 +24,12 @@ from _threads import (
     start_thread_observer,
     stop_thread_observer,
 )
-from amica_python.benchmark.provenance import (
-    collect_jamica_provenance,
-    configure_and_verify_backend,
-)
+
+# Lazily imported inside main() AFTER configure_cpu_threads() so importing
+# amica_python.benchmark.* cannot load numpy/libblis/libgomp before CPU thread
+# environment variables (including OMP_THREAD_LIMIT/BLIS_NUM_THREADS) are set.
+collect_jamica_provenance = None
+configure_and_verify_backend = None
 
 
 def _detect_jax_matmul_precision(no_jax: bool) -> dict[str, object]:
@@ -58,8 +60,19 @@ def main() -> None:
     req_device = "gpu" if (not no_jax and _plat in ("cuda", "gpu", "rocm")) else "cpu"
 
     # Configure CPU thread env vars (including XLA_FLAGS on CPU JAX) BEFORE
-    # importing numpy/jax so C++/BLAS/XLA runtimes read the requested count.
+    # importing numpy/jax/amica_python so C++/BLAS/XLA runtimes read the requested count.
     threads_requested = configure_cpu_threads(for_jax=(not no_jax and req_device == "cpu"))
+
+    global collect_jamica_provenance, configure_and_verify_backend
+    if collect_jamica_provenance is None or configure_and_verify_backend is None:
+        from amica_python.benchmark.provenance import (
+            collect_jamica_provenance as _collect_jamica_provenance,
+            configure_and_verify_backend as _configure_and_verify_backend,
+        )
+        if collect_jamica_provenance is None:
+            collect_jamica_provenance = _collect_jamica_provenance
+        if configure_and_verify_backend is None:
+            configure_and_verify_backend = _configure_and_verify_backend
 
     import numpy as np
     from _common import (
