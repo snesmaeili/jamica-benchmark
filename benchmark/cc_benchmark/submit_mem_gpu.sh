@@ -30,6 +30,7 @@ export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV}/bin/python}"
 source "$SLURM_SUBMIT_DIR/assert_jamica.sh" || exit 1
 
 export AMICA_DISABLE_EARLYSTOP="${AMICA_DISABLE_EARLYSTOP:-1}"
+export AMICA_TIMING_VALID=1
 export XLA_PYTHON_CLIENT_PREALLOCATE=false
 
 _TAMIA_USER_ROOT="${TAMIA_BENCH_ROOT:-/project/aip-kjerbi/$USER/jamica_opt_bench}"

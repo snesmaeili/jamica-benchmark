@@ -150,6 +150,9 @@ def load_cells(root: Path) -> list[dict]:
                     continue
                 if _is_warmup(f, d):
                     continue
+                if d.get("timing_valid") is False:
+                    print(f"[agg] skip timing_valid=false {f}: {d.get('timing_invalid_reason')}")
+                    continue
                 if "error" in d:
                     print(f"[agg] error cell {f}: {d.get('error')}")
                     continue

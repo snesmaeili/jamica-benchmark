@@ -2166,6 +2166,212 @@ def test_numa8_iter_curve_fortran_alone_warmup_and_4c48_interference(tmp_path):
     assert runner_i.name == "run_mne_ica.py" and env_i["AMICA_MNE_METHOD"] == "infomax"
 
 
+def test_timing_valid_flags_in_runners_and_submit_scripts(tmp_path, monkeypatch):
+    """Items 1-2: 48/node real-EEG CPU scripts record timing_valid=false; valid timing scripts record timing_valid=true."""
+    # 1) 48/node real-EEG CPU scripts set AMICA_TIMING_VALID=0 + reason
+    for rel in (
+        "submit_realeeg_cpu_unified.sh",
+        "submit_jax_cpu_v3.sh",
+        "submit_numpy_cpu_v3.sh",
+        "submit_picard_cpu_v3.sh",
+        "submit_infomax_cpu_v3.sh",
+        "submit_fastica_cpu_v3.sh",
+        "submit_comparators_ds004504.sh",
+        "submit_comparators_ds004621.sh",
+    ):
+        txt = (CC_BENCH / rel).read_text(encoding="utf-8")
+        assert "export AMICA_TIMING_VALID=0" in txt, f"{rel} must export AMICA_TIMING_VALID=0"
+        assert 'AMICA_TIMING_INVALID_REASON="48 fits per node; 8645355"' in txt, f"{rel} missing invalid reason"
+        if "amica_python.benchmark.comparators" in txt:
+            assert "--runner-path" in txt, f"{rel} must pass --runner-path run_one_subject.py to comparators"
+
+    # 2) Valid timing scripts explicitly export AMICA_TIMING_VALID=1
+    for p in (
+        CC_BENCH / "submit_iter_curve_cpu.sh",
+        CC_BENCH / "submit_iter_curve_extra_cpu.sh",
+        CC_BENCH / "submit_iter_curve_gpu.sh",
+        CC_BENCH / "submit_iter_curve_extra_gpu.sh",
+        CC_BENCH / "submit_jax_gpu_realeeg_mixed.sh",
+        CC_BENCH / "submit_jax_gpu_v3.sh",
+        CC_BENCH / "submit_jax_gpu_ds004504.sh",
+        CC_BENCH / "submit_jax_gpu_ds004621.sh",
+        CC_BENCH / "submit_mem_gpu.sh",
+        SWEEP / "submit_chunk_sweep_cpu.sh",
+        SWEEP / "submit_chunk_sweep_cpu_fortran.sh",
+        SWEEP / "submit_chunk_sweep_gpu.sh",
+        SWEEP / "submit_iter_sweep_65k_cpu.sh",
+        SWEEP / "submit_iter_sweep_65k_cpu_fortran.sh",
+        SWEEP / "submit_iter_sweep_65k_gpu.sh",
+        SWEEP / "submit_numpy_sweep_optA_cpu.sh",
+    ):
+        txt = p.read_text(encoding="utf-8")
+        assert "export AMICA_TIMING_VALID=1" in txt, f"{p.name} must export AMICA_TIMING_VALID=1"
+
+    # 3) _common.write_result stamps timing_valid and timing_invalid_reason from env
+    common = _load_mod("_prb_common_tv", RUNNERS / "_common.py")
+    monkeypatch.setenv("AMICA_TIMING_VALID", "0")
+    monkeypatch.setenv("AMICA_TIMING_INVALID_REASON", "48 fits per node; 8645355")
+    out_inv = tmp_path / "inv.json"
+    common.write_result(str(out_inv), {"implementation": "amica_python_jax_chunked", "fit_time_s": 100.0, "peak_rss_gb": 1.0})
+    d_inv = json.loads(out_inv.read_text(encoding="utf-8"))
+    assert d_inv["timing_valid"] is False
+    assert d_inv["timing_invalid_reason"] == "48 fits per node; 8645355"
+
+    monkeypatch.setenv("AMICA_TIMING_VALID", "1")
+    monkeypatch.delenv("AMICA_TIMING_INVALID_REASON", raising=False)
+    out_val = tmp_path / "val.json"
+    common.write_result(str(out_val), {"implementation": "amica_python_jax_chunked", "fit_time_s": 40.0, "peak_rss_gb": 1.0})
+    d_val = json.loads(out_val.read_text(encoding="utf-8"))
+    assert d_val["timing_valid"] is True
+    assert d_val["timing_invalid_reason"] is None
+
+    # 4) run_one_subject._resolve_timing_validity mirrors env flags
+    ros = _load_mod("_prb_ros_tv", CC_BENCH / "run_one_subject.py", extra_sys_paths=(REPO, RUNNERS))
+    monkeypatch.setenv("AMICA_TIMING_VALID", "0")
+    monkeypatch.setenv("AMICA_TIMING_INVALID_REASON", "48 fits per node; 8645355")
+    assert ros._resolve_timing_validity() == (False, "48 fits per node; 8645355")
+    monkeypatch.setenv("AMICA_TIMING_VALID", "1")
+    assert ros._resolve_timing_validity() == (True, None)
+
+
+def test_timing_aggregators_drop_invalid_while_quality_aggregators_keep_them(tmp_path, monkeypatch):
+    """Item 1: Timing aggregators drop timing_valid=false records; quality aggregators keep them."""
+    agg_sweep = _load_mod("_prb_agg_sweep_tv", SWEEP / "aggregate_chunk_sweep.py")
+    agg_pilot = _load_mod("_prb_agg_pilot_tv", COMPARATOR / "aggregate_pilot.py", extra_sys_paths=(COMPARATOR,))
+    bmt = _load_mod("_prb_bmt_tv", COMPARATOR / "build_mem_table.py")
+    amf = _load_mod("_prb_amf_tv", COMPARATOR / "audit_mixed_vs_f64.py", extra_sys_paths=(COMPARATOR,))
+    agg_v3 = _load_mod("_prb_agg_v3_tv", CC_BENCH / "aggregate_to_csvs.py", extra_sys_paths=(REPO,))
+
+    W_ref = np.eye(4)
+    W_mix = np.eye(4) + 1e-4
+
+    # 1) Sweep timing aggregator (aggregate_chunk_sweep.py) DROPS timing_valid=false
+    sw_root = tmp_path / "sweep"
+    cell = sw_root / "cpu" / "c65536_i250_r1"
+    cell.mkdir(parents=True)
+    (cell / "amica_python_jax_chunked_sub-01_seed0_result.json").write_text(json.dumps({
+        "fit_time_s": 50.0, "ll_final": -1.2, "n_iter": 250, "max_iter": 250, "n_samples": 1000,
+        "peak_rss_gb": 1.0, "threads_requested": 64, "timing_valid": True, "provenance": {"cpu_model": "EPYC"},
+    }), encoding="utf-8")
+    (cell / "amica_python_numpy_sub-01_seed0_result.json").write_text(json.dumps({
+        "fit_time_s": 999.0, "ll_final": -1.2, "n_iter": 250, "max_iter": 250, "n_samples": 1000,
+        "peak_rss_gb": 1.0, "threads_requested": 64, "timing_valid": False,
+        "timing_invalid_reason": "48 fits per node; 8645355", "provenance": {"cpu_model": "EPYC"},
+    }), encoding="utf-8")
+    sw_rows = agg_sweep.load_cells(sw_root)
+    assert len(sw_rows) == 1 and sw_rows[0]["impl"] == "jamica"
+
+    # 2) Memory/cost timing table (build_mem_table.py) DROPS timing_valid=false
+    mem_dir = tmp_path / "mem"
+    mem_dir.mkdir()
+    (mem_dir / "amica_python_jax_sub-01_seed0_result.json").write_text(json.dumps({
+        "implementation": "amica_python_jax", "fit_time_s": 40.0, "peak_rss_gb": 2.0, "n_iter": 100, "timing_valid": True,
+    }), encoding="utf-8")
+    (mem_dir / "amica_python_jax_chunked_sub-01_seed0_result.json").write_text(json.dumps({
+        "implementation": "amica_python_jax_chunked", "fit_time_s": 120.0, "peak_rss_gb": 1.5, "n_iter": 100,
+        "timing_valid": False, "timing_invalid_reason": "48 fits per node; 8645355",
+    }), encoding="utf-8")
+    mem_loaded = bmt.load(mem_dir)
+    assert set(mem_loaded.keys()) == {"amica_python_jax"}
+
+    # 3) Pilot aggregator (aggregate_pilot.py): timing CSV drops timing_valid=false; parity CSV (quality) KEEPS it
+    pil_root = tmp_path / "pilot"
+    sd = pil_root / "ds004505_sub-01"
+    sd.mkdir(parents=True)
+    (sd / "amica_python_jax_sub-01_seed0_result.json").write_text(json.dumps({
+        "implementation": "amica_python_jax", "fit_time_s": 40.0, "peak_rss_gb": 2.0,
+        "n_iter": 100, "max_iter": 100, "n_components": 4, "n_samples": 200, "device": "cpu",
+        "ll_final": -1.2, "W": W_ref.tolist(), "timing_valid": True,
+    }), encoding="utf-8")
+    (sd / "amica_python_jax_chunked_sub-01_seed0_result.json").write_text(json.dumps({
+        "implementation": "amica_python_jax_chunked", "fit_time_s": 120.0, "peak_rss_gb": 1.5,
+        "n_iter": 100, "max_iter": 100, "n_components": 4, "n_samples": 200, "device": "cpu",
+        "ll_final": -1.2, "W": W_mix.tolist(), "timing_valid": False,
+        "timing_invalid_reason": "48 fits per node; 8645355",
+    }), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["aggregate_pilot.py", "--root", str(pil_root), "--impls", "all"])
+    agg_pilot.main()
+    timing_csv = (pil_root / "comparator_pilot.csv").read_text(encoding="utf-8")
+    parity_csv = (pil_root / "comparator_pilot_parity.csv").read_text(encoding="utf-8")
+    assert "amica_python_jax," in timing_csv
+    assert "amica_python_jax_chunked" not in timing_csv
+    assert "amica_python_jax_chunked" in parity_csv
+
+    # 4) Quality agreement audit (audit_mixed_vs_f64.py) KEEPS timing_valid=false for quality/agreement
+    #    while nulling out invalid fit times
+    v3dir = tmp_path / "v3_quality"
+    v3dir.mkdir()
+    (v3dir / "benchmark_sub-01_hp1.0hz_s42_it3000_c64_chunkauto_f64_numpy_cpu.json").write_text(json.dumps({
+        "dataset": "ds004505", "subject": "sub-01",
+        "timing_valid": False, "timing_invalid_reason": "48 fits per node; 8645355",
+        "amica": {
+            "backend": "numpy", "device": "cpu", "dtype": "float64", "runtime_s": 500.0, "n_iter": 3000,
+            "timing_valid": False, "timing_invalid_reason": "48 fits per node; 8645355",
+            "unmixing_matrix_white": W_ref.tolist(), "convergence": {"log_likelihood": [-2.0, -1.20]},
+        },
+    }), encoding="utf-8")
+    (v3dir / "benchmark_sub-01_hp1.0hz_s42_it3000_c64_chunkauto_mixed_numpy_cpu.json").write_text(json.dumps({
+        "dataset": "ds004505", "subject": "sub-01",
+        "timing_valid": False, "timing_invalid_reason": "48 fits per node; 8645355",
+        "amica": {
+            "backend": "numpy", "device": "cpu", "dtype": "mixed", "runtime_s": 360.0, "n_iter": 3000,
+            "stop_iter": 3000, "stop_reason": "iteration cap",
+            "timing_valid": False, "timing_invalid_reason": "48 fits per node; 8645355",
+            "unmixing_matrix_white": W_mix.tolist(), "convergence": {"log_likelihood": [-2.0, -1.2002]},
+        },
+    }), encoding="utf-8")
+    rsum = amf.audit_realeeg_dirs(v3dir, v3dir)
+    assert rsum["n_pairs"] == 1
+    pair0 = rsum["pairs"][0]
+    assert pair0["f64_timing_valid"] is False and pair0["mixed_timing_valid"] is False
+    assert pair0["f64_fit_time_s"] is None and pair0["mixed_fit_time_s"] is None
+    assert pair0["timing_invalid_reason"] == "48 fits per node; 8645355"
+    assert pair0["abs_norm_ll_diff"] == pytest.approx(2e-4, abs=1e-10)
+
+    # 5) Real-EEG v3 aggregator (aggregate_to_csvs.py): quality CSV keeps timing_valid=false
+    #    (MIR, PMI, dipolarity, convergence, stop reason); timing CSV drops timing_valid=false
+    real_dir = tmp_path / "realeeg_v3"
+    out_dir = tmp_path / "realeeg_out"
+    real_dir.mkdir()
+
+    def _v3_doc(method_key: str, backend: str, device: str, tv: bool, reason: str | None, runtime_s: float) -> dict:
+        payload = {
+            "backend": backend, "device": device, "runtime_s": runtime_s, "n_iter": 3000,
+            "max_iter": 3000, "n_components": 4, "converged": False, "stop_reason": "iteration cap",
+            "random_state": 42, "timing_valid": tv, "timing_invalid_reason": reason,
+            "mir": {"mir_kbits_s": 12.5, "remnant_pmi_percent": 3.2},
+            "dipolarity": {"nd_5_percent": 40.0, "nd_10_percent": 65.0},
+            "convergence": {"log_likelihood": [-2.0, -1.5]},
+        }
+        return {
+            "_schema_version": "3.0",
+            "timing_valid": tv,
+            "timing_invalid_reason": reason,
+            "_run": {"host": "fc20329", "timestamp": "2026-12-05T00:00:00Z"},
+            "_data": {"dataset": "ds004505", "subject": "sub-01", "n_samples": 10000, "sfreq": 250.0, "n_channels": 8},
+            method_key: payload,
+        }
+
+    (real_dir / "benchmark_sub-01_hp1.0hz_jax_gpu.json").write_text(
+        json.dumps(_v3_doc("amica", "jax", "gpu", True, None, 130.0)), encoding="utf-8"
+    )
+    (real_dir / "benchmark_sub-01_hp1.0hz_picard_cpu.json").write_text(
+        json.dumps(_v3_doc("picard", "picard", "cpu", False, "48 fits per node; 8645355", 180.0)), encoding="utf-8"
+    )
+    monkeypatch.setattr(sys, "argv", ["aggregate_to_csvs.py", "--results-dir", str(real_dir), "--output-dir", str(out_dir)])
+    agg_v3.main()
+    import pandas as pd
+    q_df = pd.read_csv(out_dir / "benchmark_results.csv")
+    t_df = pd.read_csv(out_dir / "benchmark_timing_results.csv")
+    assert len(q_df) == 2, f"Quality CSV must KEEP timing_valid=false rows; got {len(q_df)}"
+    assert set(q_df["timing_valid"].tolist()) == {True, False}
+    assert q_df.loc[~q_df["timing_valid"], "timing_invalid_reason"].iloc[0] == "48 fits per node; 8645355"
+    assert len(t_df) == 1, f"Timing CSV must DROP timing_valid=false rows; got {len(t_df)}"
+    assert bool(t_df["timing_valid"].iloc[0]) is True
+    assert t_df["device"].iloc[0] == "gpu"
+
+
+
 
 
 

@@ -24,6 +24,8 @@ source fir_env.sh
 export AMICA_THREADS="${AMICA_THREADS:-4}"
 export AMICA_RESULTS_DIR="${DS4504_RESULTS_DIR:-/scratch/$USER/amica_ds004504_v3}"
 export AMICA_COMPUTE_DIPOLES="${AMICA_COMPUTE_DIPOLES:-1}"
+export AMICA_TIMING_VALID=0
+export AMICA_TIMING_INVALID_REASON="48 fits per node; 8645355"
 mkdir -p "$AMICA_RESULTS_DIR"
 
 TMP_WORK="${SLURM_TMPDIR:-/tmp}/ds004504_comp_cpu_${SLURM_JOB_ID:-$$}"
@@ -36,6 +38,7 @@ from pathlib import Path
 
 manifest_out, out_dir = sys.argv[1:3]
 py_exe = sys.executable
+run_one = str(Path("run_one_subject.py").resolve())
 tasks = []
 idx = 0
 for subj in range(37, 66):
@@ -45,12 +48,13 @@ for subj in range(37, 66):
             "impl": meth,
             "impl_idx": idx % 48,
             "round_idx": idx // 48,
-            "env": {"AMICA_THREADS": "4"},
+            "env": {"AMICA_THREADS": "4", "AMICA_TIMING_VALID": "0", "AMICA_TIMING_INVALID_REASON": "48 fits per node; 8645355"},
             "cmd": [
                 py_exe, "-m", "amica_python.benchmark.comparators",
                 "--subject", str(subj), "--dataset", "ds004504",
                 "--method", meth, "--output-dir", out_dir,
                 "--n-components", "15", "--random-state", "42", "--max-iter", "5000",
+                "--runner-path", run_one,
             ],
         })
         idx += 1

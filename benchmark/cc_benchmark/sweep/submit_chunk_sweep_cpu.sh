@@ -64,6 +64,7 @@ source ../assert_jamica.sh || exit 1
 # Preprint CPU sweep: 64 cores per run (3 runs per 192-core fir node = 8 whole CCDs each).
 export AMICA_THREADS="${AMICA_THREADS:-64}"
 export AMICA_DISABLE_EARLYSTOP="${AMICA_DISABLE_EARLYSTOP:-1}"
+export AMICA_TIMING_VALID=1
 export GNU_TIME_BIN="${GNU_TIME_BIN:-/usr/bin/time}"
 
 SUBJ="${SLURM_ARRAY_TASK_ID:-1}"

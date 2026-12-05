@@ -23,6 +23,7 @@ source fir_env.sh
 
 export AMICA_N_ITER="${AMICA_N_ITER:-3000}"
 export AMICA_COMPUTE_DIPOLES="${AMICA_COMPUTE_DIPOLES:-1}"
+export AMICA_TIMING_VALID=1
 export AMICA_RESULTS_DIR="${DS4504_RESULTS_DIR:-/scratch/$USER/amica_ds004504_v3}"
 mkdir -p "$AMICA_RESULTS_DIR" "$AMICA_RESULTS_DIR/warmup"
 

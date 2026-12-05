@@ -64,6 +64,7 @@ source "$SLURM_SUBMIT_DIR/assert_jamica.sh" || exit 1
 
 export AMICA_THREADS="${AMICA_THREADS:-8}"
 export AMICA_DISABLE_EARLYSTOP="${AMICA_DISABLE_EARLYSTOP:-1}"
+export AMICA_TIMING_VALID=1
 export GNU_TIME_BIN="${GNU_TIME_BIN:-/usr/bin/time}"
 
 # Fortran AMICA 1.7 reference binary (verified against pins.toml SHA-256).

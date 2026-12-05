@@ -24,6 +24,8 @@ source fir_env.sh
 export AMICA_THREADS="${AMICA_THREADS:-4}"
 export AMICA_RESULTS_DIR="${V3_RESULTS_DIR:-$AMICA_RESULTS_DIR}"
 export AMICA_COMPUTE_DIPOLES="${AMICA_COMPUTE_DIPOLES:-1}"
+export AMICA_TIMING_VALID=0
+export AMICA_TIMING_INVALID_REASON="48 fits per node; 8645355"
 mkdir -p "$AMICA_RESULTS_DIR"
 
 TMP_WORK="${SLURM_TMPDIR:-/tmp}/v3_fastica_cpu_${SLURM_JOB_ID:-$$}"
@@ -36,19 +38,21 @@ from pathlib import Path
 
 manifest_out, out_dir, input_level, bids_root = sys.argv[1:5]
 py_exe = sys.executable
+run_one = str(Path("run_one_subject.py").resolve())
 tasks = [
     {
         "task_id": f"ds004505_sub{subj:02d}_fastica",
         "impl": "fastica",
         "impl_idx": subj - 1,
         "round_idx": 0,
-        "env": {"AMICA_THREADS": "4"},
+        "env": {"AMICA_THREADS": "4", "AMICA_TIMING_VALID": "0", "AMICA_TIMING_INVALID_REASON": "48 fits per node; 8645355"},
         "cmd": [
             py_exe, "-m", "amica_python.benchmark.comparators",
             "--subject", str(subj), "--method", "fastica",
             "--bids-root", bids_root, "--output-dir", out_dir,
             "--input-level", input_level, "--n-components", "64",
             "--random-state", "42", "--max-iter", "5000",
+            "--runner-path", run_one,
         ],
     }
     for subj in range(1, 26)

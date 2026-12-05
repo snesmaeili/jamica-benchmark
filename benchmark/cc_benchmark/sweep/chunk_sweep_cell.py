@@ -460,6 +460,10 @@ def main() -> int:
                     entry["error"] = f"venv python missing at {py}"
                     manifest["cells"].append(entry)
                     continue
+                timing_valid = os.environ.get("AMICA_TIMING_VALID", "1").strip().lower() not in ("0", "false", "no", "off")
+                timing_invalid_reason = None if timing_valid else (
+                    os.environ.get("AMICA_TIMING_INVALID_REASON", "").strip() or "marked timing_valid=false"
+                )
                 cfg = dict(
                     max_iter=it,
                     n_mix=args.n_mix,
@@ -468,6 +472,8 @@ def main() -> int:
                     seed=args.seed,
                     dtype=("mixed" if impl in ("jamica_mixed", "jamica_numpy_mixed") else "float64"),
                     is_warmup=is_warmup,
+                    timing_valid=timing_valid,
+                    timing_invalid_reason=timing_invalid_reason,
                 )
                 print(f"[sweep] cell impl={impl} chunk={chunk} iter={it} rep={rep} -> {out_json.name}")
                 if args.dry_run:

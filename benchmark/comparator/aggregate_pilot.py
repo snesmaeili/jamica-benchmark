@@ -181,12 +181,19 @@ def main() -> None:
             if n_components_any is None and "n_components" in res:
                 n_components_any = res.get("n_components")
 
+            # Timing tables drop records explicitly marked timing_valid=false;
+            # quality/parity tables (by_seed -> parity_rows below) keep them.
+            if res.get("timing_valid") is False:
+                print(f"  drop {subject_tag}/{impl} from timing table (timing_valid=false: {res.get('timing_invalid_reason')})")
+                continue
+
             row = {"subject": subject_tag, "subject_id": sid}
             for k in PER_IMPL_KEYS:
                 if k == "seed_used":
                     row[k] = seed
                 else:
                     row[k] = res.get(k)
+            row["timing_valid"] = True
             tidy_rows.append(row)
 
         # 2) Per-seed parity: Hungarian-matched centered Pearson |r| vs amica_python_jax.
@@ -224,54 +231,56 @@ def main() -> None:
             "n_components": n_components_any,
         }
 
-    if not tidy_rows:
+    if not tidy_rows and not parity_rows:
         raise SystemExit(f"No per-impl JSONs found under {root}")
 
-    tidy_out = root / f"{args.out_prefix}.csv"
-    keys = ["subject", "subject_id"] + list(PER_IMPL_KEYS)
-    with tidy_out.open("w", encoding="utf-8", newline="\n") as f:
-        w = csv.DictWriter(f, fieldnames=keys)
-        w.writeheader()
-        w.writerows(tidy_rows)
-    print(f"wrote {tidy_out}  ({len(tidy_rows)} rows)")
+    if tidy_rows:
+        tidy_out = root / f"{args.out_prefix}.csv"
+        keys = ["subject", "subject_id"] + list(PER_IMPL_KEYS) + ["timing_valid"]
+        with tidy_out.open("w", encoding="utf-8", newline="\n") as f:
+            w = csv.DictWriter(f, fieldnames=keys)
+            w.writeheader()
+            w.writerows(tidy_rows)
+        print(f"wrote {tidy_out}  ({len(tidy_rows)} timing-valid rows)")
 
-    bench_rows = []
-    for r in tidy_rows:
-        bench_rows.append({
-            "method": r["implementation"],
-            "subject": r["subject"],
-            "subject_id": r["subject_id"],
-            "fit_runtime_s": r["fit_time_s"],
-            "peak_memory_gb": r["peak_rss_gb"],
-            "baseline_memory_gb": r.get("baseline_rss_gb"),
-            "delta_memory_gb": r.get("delta_rss_gb"),
-            "gnu_time_max_rss_gb": r.get("gnu_time_max_rss_gb"),
-            "peak_vram_gb": r.get("peak_vram_gb"),
-            "peak_vram_reserved_gb": r.get("peak_vram_reserved_gb"),
-            "nvml_peak_vram_gb": r.get("nvml_peak_vram_gb"),
-            "nvml_post_init_gb": r.get("nvml_post_init_gb"),
-            "block_size": r.get("block_size"),
-            "n_iter_actual": r["n_iter"],
-            "max_iter": r["max_iter"],
-            "n_components_actual": r["n_components"],
-            "n_samples": r["n_samples"],
-            "backend": "torch" if "torch" in str(r.get("implementation", "")) else (
-                "jax" if "jax" in str(r.get("implementation", "")) else "numpy"
-            ),
-            "device": r["device"],
-            "ll_final": r["ll_final"],
-            "seed": r["seed_used"],
-            "converged_before_cap": (
-                None if r["n_iter"] is None or r["max_iter"] is None
-                else int(r["n_iter"]) < int(r["max_iter"])
-            ),
-        })
-    bench_out = root / f"{args.out_prefix}_bench.csv"
-    with bench_out.open("w", encoding="utf-8", newline="\n") as f:
-        w = csv.DictWriter(f, fieldnames=list(bench_rows[0].keys()))
-        w.writeheader()
-        w.writerows(bench_rows)
-    print(f"wrote {bench_out}  (bench_df-shape)")
+        bench_rows = []
+        for r in tidy_rows:
+            bench_rows.append({
+                "method": r["implementation"],
+                "subject": r["subject"],
+                "subject_id": r["subject_id"],
+                "fit_runtime_s": r["fit_time_s"],
+                "peak_memory_gb": r["peak_rss_gb"],
+                "baseline_memory_gb": r.get("baseline_rss_gb"),
+                "delta_memory_gb": r.get("delta_rss_gb"),
+                "gnu_time_max_rss_gb": r.get("gnu_time_max_rss_gb"),
+                "peak_vram_gb": r.get("peak_vram_gb"),
+                "peak_vram_reserved_gb": r.get("peak_vram_reserved_gb"),
+                "nvml_peak_vram_gb": r.get("nvml_peak_vram_gb"),
+                "nvml_post_init_gb": r.get("nvml_post_init_gb"),
+                "block_size": r.get("block_size"),
+                "n_iter_actual": r["n_iter"],
+                "max_iter": r["max_iter"],
+                "n_components_actual": r["n_components"],
+                "n_samples": r["n_samples"],
+                "backend": "torch" if "torch" in str(r.get("implementation", "")) else (
+                    "jax" if "jax" in str(r.get("implementation", "")) else "numpy"
+                ),
+                "device": r["device"],
+                "ll_final": r["ll_final"],
+                "seed": r["seed_used"],
+                "timing_valid": r.get("timing_valid", True),
+                "converged_before_cap": (
+                    None if r["n_iter"] is None or r["max_iter"] is None
+                    else int(r["n_iter"]) < int(r["max_iter"])
+                ),
+            })
+        bench_out = root / f"{args.out_prefix}_bench.csv"
+        with bench_out.open("w", encoding="utf-8", newline="\n") as f:
+            w = csv.DictWriter(f, fieldnames=list(bench_rows[0].keys()))
+            w.writeheader()
+            w.writerows(bench_rows)
+        print(f"wrote {bench_out}  (bench_df-shape)")
 
     if parity_rows:
         parity_out = root / f"{args.out_prefix}_parity.csv"

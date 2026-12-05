@@ -26,9 +26,21 @@ if _RUNNERS_DIR not in sys.path:
     sys.path.insert(0, _RUNNERS_DIR)
 
 
+def _resolve_timing_validity() -> tuple[bool, str | None]:
+    raw = os.environ.get("AMICA_TIMING_VALID")
+    if raw is None or raw.strip() == "":
+        return True, None
+    val = raw.strip().lower()
+    if val in ("0", "false", "no", "off"):
+        reason = os.environ.get("AMICA_TIMING_INVALID_REASON", "").strip() or "marked timing_valid=false"
+        return False, reason
+    return True, None
+
+
 def _install_nvml_50ms_hook() -> None:
-    """Wrap ``_runner._measure_peak_memory`` and ``run_benchmark`` for 50 ms NVML polling,
-    stop-reason / stop-iteration logging, and E-step path (Triton vs JAX) detection."""
+    """Wrap ``_runner._measure_peak_memory``, ``run_benchmark``, and ``build_v3_document``
+    for 50 ms NVML polling, stop-reason / stop-iteration logging, E-step path detection,
+    warm-up tagging, and ``timing_valid`` / ``timing_invalid_reason`` provenance."""
     if getattr(_runner._measure_peak_memory, "_nvml_50ms_wrapped", False):
         return
     from _common import (
@@ -41,6 +53,7 @@ def _install_nvml_50ms_hook() -> None:
 
     orig_measure = _runner._measure_peak_memory
     orig_run_benchmark = _runner.run_benchmark
+    orig_build_v3 = getattr(_runner, "build_v3_document", None)
     last_fit: dict[str, object] = {
         "nvml_peak_vram_gb": None,
         "nvml_post_init_gb": None,
@@ -90,7 +103,10 @@ def _install_nvml_50ms_hook() -> None:
         metrics_dict = out[0] if isinstance(out, tuple) else out
         ica_obj = out[1] if (isinstance(out, tuple) and len(out) > 1) else None
         if isinstance(metrics_dict, dict):
+            timing_valid, timing_invalid_reason = _resolve_timing_validity()
             metrics_dict["is_warmup"] = os.environ.get("AMICA_IS_WARMUP", "0").strip() == "1"
+            metrics_dict["timing_valid"] = timing_valid
+            metrics_dict["timing_invalid_reason"] = timing_invalid_reason
             metrics_dict.setdefault("nvml_peak_vram_gb", last_fit["nvml_peak_vram_gb"])
             metrics_dict.setdefault("nvml_post_init_gb", last_fit["nvml_post_init_gb"])
             metrics_dict.setdefault("nvml_interval_s", last_fit["nvml_interval_s"])
@@ -136,6 +152,28 @@ def _install_nvml_50ms_hook() -> None:
     _wrapped_measure._nvml_50ms_wrapped = True  # type: ignore[attr-defined]
     _runner._measure_peak_memory = _wrapped_measure
     _runner.run_benchmark = _wrapped_run_benchmark
+    globals()["run_benchmark"] = _wrapped_run_benchmark
+    if callable(orig_build_v3):
+        def _wrapped_build_v3(*args, **kwargs):
+            doc = orig_build_v3(*args, **kwargs)
+            if isinstance(doc, dict):
+                timing_valid, timing_invalid_reason = _resolve_timing_validity()
+                is_warmup = os.environ.get("AMICA_IS_WARMUP", "0").strip() == "1"
+                doc["is_warmup"] = is_warmup
+                doc["timing_valid"] = timing_valid
+                doc["timing_invalid_reason"] = timing_invalid_reason
+                if isinstance(doc.get("amica"), dict):
+                    doc["amica"]["is_warmup"] = is_warmup
+                    doc["amica"]["timing_valid"] = timing_valid
+                    doc["amica"]["timing_invalid_reason"] = timing_invalid_reason
+            return doc
+
+        _runner.build_v3_document = _wrapped_build_v3
+        globals()["build_v3_document"] = _wrapped_build_v3
+
+
+# Install hooks on import so `comparators --runner-path run_one_subject.py` inherits them too.
+_install_nvml_50ms_hook()
 
 
 def main() -> None:

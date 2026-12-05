@@ -168,6 +168,14 @@ def _is_warmup(path: Path, doc: dict[str, Any] | None = None) -> bool:
     return False
 
 
+def _record_timing_valid(doc: dict[str, Any], blk: dict[str, Any] | None = None) -> tuple[bool, str | None]:
+    for obj in (doc, blk):
+        if isinstance(obj, dict) and "timing_valid" in obj:
+            tv = bool(obj["timing_valid"])
+            return tv, (None if tv else (obj.get("timing_invalid_reason") or "marked timing_valid=false"))
+    return True, None
+
+
 def audit_realeeg_dirs(f64_root: Path, mixed_root: Path) -> dict[str, Any]:
     """Pair all v3 mixed-precision JSONs (JAX GPU or NumPy CPU) against matching ``float64`` v3 JSONs."""
     f64_map: dict[tuple[str, str, str, str], Path] = {}
@@ -219,6 +227,8 @@ def audit_realeeg_dirs(f64_root: Path, mixed_root: Path) -> dict[str, Any]:
             ll_f64=_extract_v3_ll_final(fblk),
             ll_mixed=_extract_v3_ll_final(mblk),
         )
+        f_tv, f_reason = _record_timing_valid(fdoc, fblk)
+        m_tv, m_reason = _record_timing_valid(mdoc, mblk)
         pairs.append({
             "dataset": key[0],
             "subject": key[1],
@@ -228,8 +238,11 @@ def audit_realeeg_dirs(f64_root: Path, mixed_root: Path) -> dict[str, Any]:
             "mixed_json": str(mp),
             "w_source_f64": src_f64,
             "w_source_mixed": src_mix,
-            "f64_fit_time_s": fblk.get("fit_time_s", fblk.get("runtime_s")),
-            "mixed_fit_time_s": mblk.get("fit_time_s", mblk.get("runtime_s")),
+            "f64_timing_valid": f_tv,
+            "mixed_timing_valid": m_tv,
+            "timing_invalid_reason": f_reason or m_reason,
+            "f64_fit_time_s": (fblk.get("fit_time_s", fblk.get("runtime_s")) if f_tv else None),
+            "mixed_fit_time_s": (mblk.get("fit_time_s", mblk.get("runtime_s")) if m_tv else None),
             "f64_n_iter": fblk.get("n_iter"),
             "mixed_stop_iter": mblk.get("stop_iter", mblk.get("n_iter")),
             "mixed_stop_reason": mblk.get("stop_reason"),
@@ -286,6 +299,8 @@ def audit_comparator_dir(root: Path) -> dict[str, Any]:
             ll_f64=float(fdoc["ll_final"]) if fdoc.get("ll_final") is not None else None,
             ll_mixed=float(mdoc["ll_final"]) if mdoc.get("ll_final") is not None else None,
         )
+        f_tv, f_reason = _record_timing_valid(fdoc)
+        m_tv, m_reason = _record_timing_valid(mdoc)
         pairs.append({
             "study_subdir": str(mp.parent.relative_to(root)),
             "backend": backend,
@@ -295,8 +310,11 @@ def audit_comparator_dir(root: Path) -> dict[str, Any]:
             "max_iter": mdoc.get("max_iter"),
             "f64_json": str(fp),
             "mixed_json": str(mp),
-            "f64_fit_time_s": fdoc.get("fit_time_s"),
-            "mixed_fit_time_s": mdoc.get("fit_time_s"),
+            "f64_timing_valid": f_tv,
+            "mixed_timing_valid": m_tv,
+            "timing_invalid_reason": f_reason or m_reason,
+            "f64_fit_time_s": (fdoc.get("fit_time_s") if f_tv else None),
+            "mixed_fit_time_s": (mdoc.get("fit_time_s") if m_tv else None),
             "f64_n_iter": fdoc.get("n_iter"),
             "mixed_stop_iter": mdoc.get("stop_iter", mdoc.get("n_iter")),
             "mixed_stop_reason": mdoc.get("stop_reason"),

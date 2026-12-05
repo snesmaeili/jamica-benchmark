@@ -46,6 +46,11 @@ export AMICA_SEED="${AMICA_SEED:-42}"
 export AMICA_CHUNK_SIZE="${AMICA_CHUNK_SIZE:-auto}"
 export AMICA_INPUT_LEVEL="${AMICA_INPUT_LEVEL:-bids}"
 export AMICA_COMPUTE_DIPOLES="${AMICA_COMPUTE_DIPOLES:-1}"
+# 8645355 proved 48 fits/node (T=4) slows jamica JAX by 2.69x vs alone (NumPy 1.11x,
+# Picard 1.42x, Infomax 1.37x). Mark every record timing_valid=false so timing tables
+# drop these fit times while quality tables (MIR, PMI, dipolarity, convergence) keep them.
+export AMICA_TIMING_VALID=0
+export AMICA_TIMING_INVALID_REASON="48 fits per node; 8645355"
 
 OUT_DS4505="${V3_RESULTS_DIR:-${AMICA_RESULTS_DIR:-/scratch/$USER/amica_ds004505_v3}}"
 OUT_DS4504="${DS4504_RESULTS_DIR:-/scratch/$USER/amica_ds004504_v3}"
@@ -105,6 +110,7 @@ for m_i, meth in enumerate(("picard", "infomax", "fastica"), start=3):
         "--subject", str(w_subj), "--dataset", "ds004505", "--method", meth,
         "--output-dir", warmup_dir, "--input-level", input_level,
         "--n-components", "64", "--random-state", "999", "--max-iter", "10",
+        "--runner-path", run_one,
     ]
     if bids_4505:
         w_cmd.extend(["--bids-root", bids_4505])
@@ -178,10 +184,11 @@ for subj in range(1, 26):
             "--subject", str(subj), "--dataset", "ds004505", "--method", meth,
             "--output-dir", out_4505, "--input-level", input_level,
             "--n-components", "64", "--random-state", str(seed), "--max-iter", "5000",
+            "--runner-path", run_one,
         ]
         if bids_4505:
             cmd.extend(["--bids-root", bids_4505])
-        _add(f"ds004505_sub{subj:02d}_{meth}", meth, cmd, {"AMICA_THREADS": "4", "AMICA_RESULTS_DIR": out_4505})
+        _add(f"ds004505_sub{subj:02d}_{meth}", meth, cmd, {"AMICA_THREADS": "4", "AMICA_RESULTS_DIR": out_4505, "AMICA_TIMING_VALID": "0", "AMICA_TIMING_INVALID_REASON": "48 fits per node; 8645355"})
 
 for subj in range(1, 43):
     if (subj - 1) % nshards != shard:
@@ -192,8 +199,9 @@ for subj in range(1, 43):
             "--subject", str(subj), "--dataset", "ds004621", "--method", meth,
             "--output-dir", out_4621, "--n-components", "64",
             "--random-state", str(seed), "--max-iter", "5000",
+            "--runner-path", run_one,
         ]
-        _add(f"ds004621_sub{subj:02d}_{meth}", meth, cmd, {"AMICA_THREADS": "4", "AMICA_RESULTS_DIR": out_4621})
+        _add(f"ds004621_sub{subj:02d}_{meth}", meth, cmd, {"AMICA_THREADS": "4", "AMICA_RESULTS_DIR": out_4621, "AMICA_TIMING_VALID": "0", "AMICA_TIMING_INVALID_REASON": "48 fits per node; 8645355"})
 
 for subj in range(37, 66):
     if (subj - 37) % nshards != shard:
@@ -204,8 +212,9 @@ for subj in range(37, 66):
             "--subject", str(subj), "--dataset", "ds004504", "--method", meth,
             "--output-dir", out_4504, "--n-components", "15",
             "--random-state", str(seed), "--max-iter", "5000",
+            "--runner-path", run_one,
         ]
-        _add(f"ds004504_sub{subj:02d}_{meth}", meth, cmd, {"AMICA_THREADS": "4", "AMICA_RESULTS_DIR": out_4504})
+        _add(f"ds004504_sub{subj:02d}_{meth}", meth, cmd, {"AMICA_THREADS": "4", "AMICA_RESULTS_DIR": out_4504, "AMICA_TIMING_VALID": "0", "AMICA_TIMING_INVALID_REASON": "48 fits per node; 8645355"})
 
 Path(warmup_out).write_text(json.dumps(warmup_tasks, indent=2), encoding="utf-8")
 Path(manifest_out).write_text(json.dumps(tasks, indent=2), encoding="utf-8")

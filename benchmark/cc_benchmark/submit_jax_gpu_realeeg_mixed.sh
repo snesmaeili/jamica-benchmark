@@ -38,6 +38,7 @@ source assert_jamica.sh || exit 1
 
 export AMICA_N_ITER="${AMICA_N_ITER:-3000}"
 export AMICA_COMPUTE_DIPOLES=1
+export AMICA_TIMING_VALID=1
 export AMICA_CHUNK_SIZE="${AMICA_CHUNK_SIZE:-auto}"
 export XLA_PYTHON_CLIENT_PREALLOCATE=false
 

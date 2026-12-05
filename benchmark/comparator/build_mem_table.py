@@ -58,6 +58,9 @@ def load(d: Path) -> dict[str, dict]:
         rec = json.loads(p.read_text(encoding="utf-8"))
         if rec.get("is_warmup", False):
             continue
+        if rec.get("timing_valid") is False:
+            print(f"  skipping {p.name}: timing_valid=false ({rec.get('timing_invalid_reason')})")
+            continue
         if "error" in rec:
             print(f"  skipping {p.name}: {rec['error']}")
             continue

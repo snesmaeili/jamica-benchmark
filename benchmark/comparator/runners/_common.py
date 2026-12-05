@@ -557,6 +557,41 @@ def stack_provenance(*dist_names: str) -> dict:
 
 
 _LAST_IS_WARMUP: bool = False
+_LAST_TIMING_VALID: bool = True
+_LAST_TIMING_INVALID_REASON: str | None = None
+
+
+def resolve_timing_validity(cfg: dict | None = None) -> tuple[bool, str | None]:
+    """Resolve ``(timing_valid, timing_invalid_reason)`` from runner config or environment."""
+    if isinstance(cfg, dict) and "timing_valid" in cfg:
+        valid = bool(cfg["timing_valid"])
+        reason = cfg.get("timing_invalid_reason")
+        if not valid:
+            reason = str(reason).strip() if reason else (
+                os.environ.get("AMICA_TIMING_INVALID_REASON", "").strip() or "marked timing_valid=false"
+            )
+            return False, reason
+        return True, None
+    raw = os.environ.get("AMICA_TIMING_VALID")
+    if raw is not None and raw.strip() != "":
+        if raw.strip().lower() in ("0", "false", "no", "off"):
+            reason = os.environ.get("AMICA_TIMING_INVALID_REASON", "").strip() or "marked timing_valid=false"
+            return False, reason
+        return True, None
+    return True, None
+
+
+def is_timing_valid_record(doc: dict | None) -> bool:
+    """Return False if a result JSON explicitly marks ``timing_valid=false`` (top-level or nested)."""
+    if not isinstance(doc, dict):
+        return True
+    if "timing_valid" in doc and doc["timing_valid"] is False:
+        return False
+    for k in ("amica", "picard", "infomax", "fastica"):
+        blk = doc.get(k)
+        if isinstance(blk, dict) and "timing_valid" in blk and blk["timing_valid"] is False:
+            return False
+    return True
 
 
 def is_warmup_artifact(path: Path | str | None = None, doc: dict | None = None) -> bool:
@@ -573,7 +608,7 @@ def is_warmup_artifact(path: Path | str | None = None, doc: dict | None = None) 
 
 
 def parse_runner_args() -> tuple[argparse.Namespace, dict]:
-    global _LAST_IS_WARMUP
+    global _LAST_IS_WARMUP, _LAST_TIMING_VALID, _LAST_TIMING_INVALID_REASON
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", required=True, help=".npz with key X (n_components, n_samples)")
     parser.add_argument("--output", required=True, help="JSON output path")
@@ -583,6 +618,7 @@ def parse_runner_args() -> tuple[argparse.Namespace, dict]:
     _LAST_IS_WARMUP = bool(cfg.get("is_warmup", False)) or (
         os.environ.get("AMICA_IS_WARMUP", "0").strip() == "1"
     )
+    _LAST_TIMING_VALID, _LAST_TIMING_INVALID_REASON = resolve_timing_validity(cfg)
     return args, cfg
 
 
@@ -1004,12 +1040,17 @@ class JamicaFitProbe:
 
 def write_result(output_path: str, result: dict) -> None:
     # Version-stamp every result at this single choke point so all runners
-    # emit a uniform, auditable provenance block and explicit is_warmup tag.
+    # emit a uniform, auditable provenance block, is_warmup, and timing_valid tags.
     result.setdefault("provenance", stack_provenance())
     result.setdefault(
         "is_warmup",
         bool(_LAST_IS_WARMUP or os.environ.get("AMICA_IS_WARMUP", "0").strip() == "1"),
     )
+    env_tv, env_reason = resolve_timing_validity()
+    eff_tv = _LAST_TIMING_VALID if (_LAST_TIMING_VALID is False) else env_tv
+    eff_reason = _LAST_TIMING_INVALID_REASON if (_LAST_TIMING_VALID is False) else env_reason
+    result.setdefault("timing_valid", bool(eff_tv))
+    result.setdefault("timing_invalid_reason", None if result["timing_valid"] else eff_reason)
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     with open(output_path, "w") as f:
         json.dump(result, f, indent=2)
