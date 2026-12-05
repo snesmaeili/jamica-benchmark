@@ -34,6 +34,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _threads import (
     configure_cpu_threads,
     configure_torch_threads,
+    format_cpu_affinity_list,
     start_thread_observer,
     stop_thread_observer,
 )
@@ -148,6 +149,10 @@ def main() -> None:
 
     model = AMICA(n_models=1, n_mix=cfg.get("n_mix", 3), device=device, verbose=False)
 
+    torch_threads_before = int(torch.get_num_threads()) if hasattr(torch, "get_num_threads") else None
+    omp_thread_limit = os.environ.get("OMP_THREAD_LIMIT")
+    sched_affinity_cpulist = format_cpu_affinity_list()
+
     _nvml = start_nvml_sampler(_use_nvml)
     if is_cuda:
         torch.cuda.reset_peak_memory_stats()
@@ -184,6 +189,8 @@ def main() -> None:
         elapsed = time.perf_counter() - t0
     finally:
         _thr_stats = stop_thread_observer(_thr_obs, fit_wall_s=elapsed)
+
+    torch_threads_after = int(torch.get_num_threads()) if hasattr(torch, "get_num_threads") else None
 
     peak_vram_gb = None
     peak_vram_reserved_gb = None
@@ -232,6 +239,10 @@ def main() -> None:
             "threads_requested": int(threads_requested),
             "threads_observed": _thr_stats["threads_observed"],
             "threads_active_est": _thr_stats["threads_active_est"],
+            "torch_threads_before_fit": torch_threads_before,
+            "torch_threads_after_fit": torch_threads_after,
+            "omp_thread_limit": int(omp_thread_limit) if (omp_thread_limit and omp_thread_limit.isdigit()) else None,
+            "sched_affinity_cpulist": sched_affinity_cpulist,
             "pamica_version": pamica_ver,
             "package_version": pkg_id["package_version"],
             "package_commit": pkg_id["package_commit"],
@@ -285,6 +296,10 @@ def main() -> None:
         "threads_requested": int(threads_requested),
         "threads_observed": _thr_stats["threads_observed"],
         "threads_active_est": _thr_stats["threads_active_est"],
+        "torch_threads_before_fit": torch_threads_before,
+        "torch_threads_after_fit": torch_threads_after,
+        "omp_thread_limit": int(omp_thread_limit) if (omp_thread_limit and omp_thread_limit.isdigit()) else None,
+        "sched_affinity_cpulist": sched_affinity_cpulist,
         "ll_last_iterate": ll[-1] if ll else None,
         "stop_reason": stop_reason,
         "converged_before_cap": converged_before_cap,

@@ -2531,6 +2531,46 @@ def test_socket_isolated_64core_layout_and_interference_dry_runs(tmp_path):
     assert sorted(r0_gpus) == [0, 1, 2, 3]
 
 
+def test_per_fit_thread_and_peer_diagnostics():
+    """Verify per-fit affinity/thread/peer diagnostics and CV statistic."""
+    thr = _load_mod("_prb_thr_aff", RUNNERS / "_threads.py")
+    assert thr.format_cpu_affinity_list(range(0, 64)) == "0-63"
+    assert thr.format_cpu_affinity_list(list(range(0, 8)) + list(range(96, 104))) == "0-7,96-103"
+    assert thr.format_cpu_affinity_list([5]) == "5"
+    assert thr.format_cpu_affinity_list([]) == ""
+
+    for runner_name in ("run_pyamica.py", "run_pamica.py"):
+        txt = (RUNNERS / runner_name).read_text(encoding="utf-8")
+        for key in (
+            "torch_threads_before_fit",
+            "torch_threads_after_fit",
+            "omp_thread_limit",
+            "sched_affinity_cpulist",
+            "threads_active_est",
+        ):
+            assert key in txt, f"{runner_name} missing {key}"
+
+    ic_txt = (CC_BENCH / "interference_check.py").read_text(encoding="utf-8")
+    for key in (
+        "numactl_cpulist",
+        "sched_affinity_cpulist",
+        "omp_thread_limit",
+        "torch_threads_after_fit",
+        "peer_active_at_start",
+        "peer_active_at_end",
+    ):
+        assert key in ic_txt, f"interference_check.py missing {key}"
+
+    ic = _load_mod("_prb_ic_cv", CC_BENCH / "interference_check.py", extra_sys_paths=(CC_BENCH, REPO))
+    res = ic.summarize_interference_pairs([
+        {"alone_fit_s": 10.0, "packed_fit_s": 10.5},
+        {"alone_fit_s": 12.0, "packed_fit_s": 12.6},
+        {"alone_fit_s": 8.0,  "packed_fit_s": 8.4},
+    ])
+    assert res["alone_fit_s"]["cv"] == pytest.approx(float(np.std([10.0, 12.0, 8.0], ddof=1) / 10.0))
+
+
+
 
 
 

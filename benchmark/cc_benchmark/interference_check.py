@@ -169,12 +169,16 @@ def summarize_interference_pairs(pairs: Sequence[dict[str, Any]]) -> dict[str, A
     def _stats(arr: np.ndarray) -> dict[str, float | None]:
         finite = arr[np.isfinite(arr)]
         if finite.size == 0:
-            return {"median": None, "mean": None, "sd": None, "iqr": None, "min": None, "max": None}
+            return {"median": None, "mean": None, "sd": None, "cv": None, "iqr": None, "min": None, "max": None}
         q25, q75 = np.percentile(finite, [25.0, 75.0])
+        mean_val = float(np.mean(finite))
+        sd_val = float(np.std(finite, ddof=1)) if finite.size >= 2 else None
+        cv_val = (float(sd_val / mean_val) if (sd_val is not None and mean_val != 0.0) else None)
         return {
             "median": float(np.median(finite)),
-            "mean": float(np.mean(finite)),
-            "sd": float(np.std(finite, ddof=1)) if finite.size >= 2 else None,
+            "mean": mean_val,
+            "sd": sd_val,
+            "cv": cv_val,
             "iqr": float(q75 - q25),
             "min": float(np.min(finite)),
             "max": float(np.max(finite)),
@@ -525,6 +529,7 @@ def _run_one_condition(
             ramp_s = 3.0 if device == "gpu" else (5.0 if len(bg_slots) >= 20 else 2.0)
             time.sleep(ramp_s)
 
+        peer_active_at_start = sum(1 for p in bg_procs if p.poll() is None)
         t0_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         t0 = time.perf_counter()
         target_proc = subprocess.Popen(
@@ -559,18 +564,37 @@ def _run_one_condition(
         doc["gnu_time_max_rss_gb"] = gnu_rss
         target_json.write_text(json.dumps(doc, indent=2), encoding="utf-8")
 
+    env_omp_lim = target_env.get("OMP_THREAD_LIMIT")
+    omp_lim_val = (
+        doc.get("omp_thread_limit")
+        if doc.get("omp_thread_limit") is not None
+        else (int(env_omp_lim) if (env_omp_lim and str(env_omp_lim).isdigit()) else env_omp_lim)
+    )
+    print(
+        f"[interference-fit impl={impl_tag} cond={condition} r={round_idx} slot={target_slot.slot_id} "
+        f"numactl={target_slot.cpu_range} aff={doc.get('sched_affinity_cpulist')} "
+        f"omp_limit={omp_lim_val} torch_after={doc.get('torch_threads_after_fit')} "
+        f"active_est={doc.get('threads_active_est')} "
+        f"peer_start={peer_active_at_start} peer_end={still_running} "
+        f"fit_s={float(doc['fit_time_s']):.3f}s]"
+    )
+
     return {
         "impl": impl_tag,
         "condition": condition,
         "round_idx": round_idx,
         "slot_id": target_slot.slot_id,
         "cpu_range": target_slot.cpu_range,
+        "numactl_cpulist": target_slot.cpu_range,
+        "sched_affinity_cpulist": doc.get("sched_affinity_cpulist"),
         "ccd": target_slot.ccd,
         "numa_node": target_slot.numa_node,
         "socket": target_slot.socket,
         "gpu_id": target_slot.gpu_id,
         "total_slots_busy": 1 + len(bg_slots),
         "bg_peers_launched": len(bg_slots),
+        "peer_active_at_start": peer_active_at_start,
+        "peer_active_at_end": still_running,
         "bg_peers_active_at_end": still_running,
         "peer_impl": (",".join(a["impl"] for a in peer_assignments) if peer_impls else impl_tag),
         "peer_assignments": peer_assignments,
@@ -585,6 +609,9 @@ def _run_one_condition(
         "threads_requested": doc.get("threads_requested"),
         "threads_observed": doc.get("threads_observed"),
         "threads_active_est": doc.get("threads_active_est"),
+        "omp_thread_limit": omp_lim_val,
+        "torch_threads_before_fit": doc.get("torch_threads_before_fit"),
+        "torch_threads_after_fit": doc.get("torch_threads_after_fit"),
         "gnu_time_max_rss_gb": doc.get("gnu_time_max_rss_gb"),
         "peak_rss_gb": doc.get("peak_rss_gb"),
         "peak_vram_gb": doc.get("peak_vram_gb"),

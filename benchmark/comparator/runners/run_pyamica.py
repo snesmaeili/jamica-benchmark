@@ -31,6 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _threads import (
     configure_cpu_threads,
     configure_torch_threads,
+    format_cpu_affinity_list,
     start_thread_observer,
     stop_thread_observer,
 )
@@ -256,6 +257,7 @@ def main() -> None:
         "torch_threads_before_fit": torch_threads_before,
         "torch_threads_after_fit": torch_threads_after,
         "omp_thread_limit": int(omp_thread_limit) if (omp_thread_limit and omp_thread_limit.isdigit()) else None,
+        "sched_affinity_cpulist": format_cpu_affinity_list(),
         "omp_cap_enforced": omp_cap_enforced,
         "physical_core_count": int(phys_cores),
         "thread_override_detected": thread_override_detected,
