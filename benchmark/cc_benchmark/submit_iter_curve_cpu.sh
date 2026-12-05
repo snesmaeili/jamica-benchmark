@@ -18,7 +18,7 @@
 #     iter100 supplies the canonical CPU memory table (retiring submit_mem_compare.sh).
 #   * Expected wall ~3.53 h (worst-case ~4.44 h <= 55.5% of 08:00:00 cap, <= 70% rule).
 #
-# NOTE: Campaign runs ONLY after jamica-benchmark repins to frozen jamica ac8bbc3.
+# NOTE: Campaign runs ONLY after jamica-benchmark repins to frozen jamica 0820572.
 #
 #SBATCH --job-name=amica_iter_curve_cpu
 #SBATCH --account=rrg-kjerbi_cpu
@@ -38,7 +38,7 @@ source fir_env.sh || exit 1
 
 REPO_ROOT="${REPO_ROOT:-$(cd "$SLURM_SUBMIT_DIR/../.." && pwd)}"
 export PYTHONPATH="$REPO_ROOT:${PYTHONPATH:-}"
-export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV:-$REPO_ROOT/.venv_fir_cuda129_ac8bbc3}/bin/python}"
+export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-${AMICA_BENCH_VENV:-$REPO_ROOT/.venv_fir_cuda129_0820572}/bin/python}"
 
 if [ -z "${COMPETITORS_VENV:-}" ]; then
     if [ -x "$REPO_ROOT/.venv_competitors/bin/python" ]; then

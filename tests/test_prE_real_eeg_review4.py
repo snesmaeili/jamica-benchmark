@@ -861,7 +861,7 @@ def test_comparator_v3_doc_records_jamica_commit_and_scoped_onnxruntime_threads(
     import types
     from amica_python.benchmark import provenance, runner
 
-    fake_sha = "ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c"
+    fake_sha = "08205729a8cddd27d8b2d010668cc8ca2bcbc769"
     monkeypatch.setattr(provenance, "detect_jamica_commit", lambda jamica_file=None: (fake_sha, "direct_url"))
 
     rng = np.random.default_rng(2)

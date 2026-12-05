@@ -30,7 +30,7 @@ export TMPDIR="${_TAMIA_TMP}/tmp"
 export XDG_CACHE_HOME="${_TAMIA_TMP}/cache/xdg"
 export XDG_DATA_HOME="${_TAMIA_TMP}/cache/share"
 export PIP_CACHE_DIR="${_TAMIA_TMP}/cache/pip"
-export JAX_COMPILATION_CACHE_DIR="${_TAMIA_TMP}/cache/jax"
+unset JAX_COMPILATION_CACHE_DIR
 export TRITON_CACHE_DIR="${_TAMIA_TMP}/cache/triton"
 export TORCH_HOME="${_TAMIA_TMP}/cache/torch"
 export TORCHINDUCTOR_CACHE_DIR="${_TAMIA_TMP}/cache/torchinductor"
@@ -38,7 +38,7 @@ export MPLCONFIGDIR="${_TAMIA_TMP}/cache/mpl"
 export JAMICA_NO_CACHE="${JAMICA_NO_CACHE:-1}"
 mkdir -p \
   "$TMPDIR" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$PIP_CACHE_DIR" \
-  "$JAX_COMPILATION_CACHE_DIR" "$TRITON_CACHE_DIR" "$TORCH_HOME" \
+  "$TRITON_CACHE_DIR" "$TORCH_HOME" \
   "$TORCHINDUCTOR_CACHE_DIR" "$MPLCONFIGDIR"
 
 # ── Module loads (TamIA StdEnv/2023 + CUDA 12.9 toolchain) ──
@@ -76,10 +76,10 @@ if [ -n "${AMICA_BENCH_VENV:-}" ]; then
     VENV_PATH="$AMICA_BENCH_VENV"
 elif [ -n "${AMICA_VENV:-}" ]; then
     VENV_PATH="$AMICA_VENV"
-elif [ -d "$REPO_ROOT/.venv_tamia_ac8bbc3" ]; then
-    VENV_PATH="$REPO_ROOT/.venv_tamia_ac8bbc3"
-elif [ -d "${_TAMIA_USER_ROOT}/.venv_tamia_ac8bbc3" ]; then
-    VENV_PATH="${_TAMIA_USER_ROOT}/.venv_tamia_ac8bbc3"
+elif [ -d "$REPO_ROOT/.venv_tamia_0820572" ]; then
+    VENV_PATH="$REPO_ROOT/.venv_tamia_0820572"
+elif [ -d "${_TAMIA_USER_ROOT}/.venv_tamia_0820572" ]; then
+    VENV_PATH="${_TAMIA_USER_ROOT}/.venv_tamia_0820572"
 elif [ -d "$REPO_ROOT/.venv_tamia_cuda129" ]; then
     VENV_PATH="$REPO_ROOT/.venv_tamia_cuda129"
 else

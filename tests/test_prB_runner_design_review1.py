@@ -1052,10 +1052,11 @@ def test_packed_node_cpu_and_gpu_pinning_maps_and_rotation(tmp_path):
     assert g_env["CUDA_VISIBLE_DEVICES"] == "2"
     assert g_env["XLA_PYTHON_CLIENT_PREALLOCATE"] == "false"
     assert str(tmp_path) in g_env["XDG_CACHE_HOME"]
-    assert str(tmp_path) in g_env["JAX_COMPILATION_CACHE_DIR"]
+    assert "JAX_COMPILATION_CACHE_DIR" not in g_env
     assert str(tmp_path) in g_env["TRITON_CACHE_DIR"]
 
     c_env = pnr.build_slot_env(cpu8[5], {}, tmp_root=tmp_path)
+    assert str(tmp_path) in c_env["JAX_COMPILATION_CACHE_DIR"]
     assert c_env["AMICA_THREADS"] == "8"
     assert c_env["OMP_THREAD_LIMIT"] == "8"
     assert c_env["PJRT_NPROC"] == "8"
@@ -1659,7 +1660,7 @@ def test_mixed_precision_reaches_run_amica_python_and_distinct_filenames(monkeyp
     monkeypatch.setattr(rap, "configure_and_verify_backend", lambda req_b, req_d: ("cpu", "CpuDevice(0)"))
     monkeypatch.setattr(rap, "collect_jamica_provenance", lambda **kw: {
         "jamica_version": "0.3.0",
-        "jamica_commit": "ac8bbc3",
+        "jamica_commit": "0820572",
         "requested_chunk_size": kw.get("requested_chunk_size"),
         "effective_chunk_size": 160,
     })

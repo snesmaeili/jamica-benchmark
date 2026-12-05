@@ -360,10 +360,10 @@ def test_comparator_pins_daarem_and_common_provenance():
     assert by_pkg["amica-python"]["commit"].startswith("e15e158")
     assert by_pkg["amica-python"]["version"] == "0.1.2"
     assert by_pkg["pyamica"]["commit"].startswith("a8a4d7e")
-    assert by_pkg["jamica"]["commit"] == "ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c"
+    assert by_pkg["jamica"]["commit"] == "08205729a8cddd27d8b2d010668cc8ca2bcbc769"
     assert by_pkg["jamica"]["install"] == "git"
     assert by_pkg["jamica"]["provisional"] is False
-    assert "ac8bbc3" in by_pkg["jamica"]["frozen_note"]
+    assert "0820572" in by_pkg["jamica"]["frozen_note"]
 
     impl_perf = (REPO / "benchmark" / "comparator" / "implementation_perf.py").read_text(encoding="utf-8")
     assert "scott_huberty_torch_daarem" in impl_perf
@@ -427,13 +427,13 @@ def test_detect_jamica_commit_ignores_enclosing_repo_for_site_packages(monkeypat
             if name == "direct_url.json":
                 return json.dumps({
                     "url": "https://github.com/snesmaeili/jamica.git",
-                    "vcs_info": {"vcs": "git", "commit_id": "ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c"},
+                    "vcs_info": {"vcs": "git", "commit_id": "08205729a8cddd27d8b2d010668cc8ca2bcbc769"},
                 })
             return None
 
     monkeypatch.setattr(prov.importlib.metadata, "distribution", lambda name: _FakeDist())
     sha, src = prov.detect_jamica_commit(fake_file)
-    assert sha == "ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c"
+    assert sha == "08205729a8cddd27d8b2d010668cc8ca2bcbc769"
     assert src == "direct_url"
 
     # Also verify comparator runner package_identity() resolves direct_url.json cleanly
@@ -445,4 +445,4 @@ def test_detect_jamica_commit_ignores_enclosing_repo_for_site_packages(monkeypat
     monkeypatch.setattr(common_mod.importlib_metadata, "distribution", lambda name: _FakeDist())
     pkg_id = common_mod.package_identity("jamica", module_name="jamica")
     assert pkg_id["package_version"] == "0.3.0"
-    assert pkg_id["package_commit"] == "ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c"
+    assert pkg_id["package_commit"] == "08205729a8cddd27d8b2d010668cc8ca2bcbc769"

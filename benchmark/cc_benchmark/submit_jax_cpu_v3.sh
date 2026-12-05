@@ -7,7 +7,7 @@
 #   * --nodes=1 --exclusive --mem=0 on fir EPYC 9655 (192 cores = 48 half-CCDs x 4 cores).
 #   * All 25 subjects fit in ONE packed wave at T=4 CPUs/run (48 slots/node), with
 #     --fill-idle-slots keeping full-node load uniform across the entire wave.
-#   * Default venv pinned to frozen jamica ac8bbc3 (verified by assert_jamica.sh).
+#   * Default venv pinned to frozen jamica 0820572 (verified by assert_jamica.sh).
 #
 #SBATCH --job-name=amica_v3_jax_cpu
 #SBATCH --account=rrg-kjerbi_cpu
@@ -25,7 +25,7 @@ set -euo pipefail
 
 cd "$SLURM_SUBMIT_DIR"
 REPO_ROOT="${REPO_ROOT:-$(cd "$SLURM_SUBMIT_DIR/../.." && pwd)}"
-export AMICA_BENCH_VENV="${AMICA_BENCH_VENV:-$REPO_ROOT/.venv_fir_cuda129_ac8bbc3}"
+export AMICA_BENCH_VENV="${AMICA_BENCH_VENV:-$REPO_ROOT/.venv_fir_cuda129_0820572}"
 source fir_env.sh
 export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-$AMICA_BENCH_VENV/bin/python}"
 source "$SLURM_SUBMIT_DIR/assert_jamica.sh"

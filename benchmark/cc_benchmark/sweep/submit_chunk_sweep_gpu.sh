@@ -14,7 +14,7 @@
 #     4 GPUs via --schedule pool with longest blocks launched first -> ~1.5-2.0 h/node,
 #     safely under gpubase_bynode_b1's 3:00:00 cap even on longest sub-02).
 #   * Rotates implementation <-> GPU across blocks under full 4-GPU load (--fill-idle-slots).
-#   * NEVER reuses archived Trillium timings; all runs use frozen jamica ac8bbc3 + pins.toml.
+#   * NEVER reuses archived Trillium timings; all runs use frozen jamica 0820572 + pins.toml.
 #
 #SBATCH --job-name=jamica_sweep_gpu
 #SBATCH --account=aip-kjerbi

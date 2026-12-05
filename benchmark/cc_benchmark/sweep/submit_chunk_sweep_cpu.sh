@@ -14,7 +14,7 @@
 #     longer than the block — 20 of 25 exceed 1,048,576) and full batch (all 25).
 #   * All 25 subjects (--array=1-25, 1 subject/node -> 28-32 cells across 3 x 64-core slots
 #     -> ~3.0-4.5 h/node conservative, well under 8h cap).
-#   * NEVER splices archived Narval timings; all runs use frozen jamica ac8bbc3 + pins.toml.
+#   * NEVER splices archived Narval timings; all runs use frozen jamica 0820572 + pins.toml.
 #
 #SBATCH --job-name=jamica_sweep_cpu
 #SBATCH --account=rrg-kjerbi_cpu
@@ -30,7 +30,7 @@ set -o pipefail
 
 cd "$SLURM_SUBMIT_DIR"          # benchmark/cc_benchmark/sweep/
 REPO_ROOT="${REPO_ROOT:-$(cd "$SLURM_SUBMIT_DIR/../../.." && pwd)}"
-export AMICA_BENCH_VENV="${AMICA_BENCH_VENV:-$REPO_ROOT/.venv_fir_cuda129_ac8bbc3}"
+export AMICA_BENCH_VENV="${AMICA_BENCH_VENV:-$REPO_ROOT/.venv_fir_cuda129_0820572}"
 source ../fir_env.sh || exit 1
 export AMICA_PYTHON_VENV="${AMICA_PYTHON_VENV:-$AMICA_BENCH_VENV/bin/python}"
 

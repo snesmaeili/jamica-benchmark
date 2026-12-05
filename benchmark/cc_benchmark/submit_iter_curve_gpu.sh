@@ -14,7 +14,7 @@
 #   * Fixed-iter mode (AMICA_DISABLE_EARLYSTOP=1, R1-10) + OLS slope separates
 #     fixed JIT/init intercept from steady-state ms/iter without dead warm-up (R1-08).
 #
-# NOTE: Campaign runs ONLY after jamica-benchmark repins to frozen jamica ac8bbc3.
+# NOTE: Campaign runs ONLY after jamica-benchmark repins to frozen jamica 0820572.
 #
 #SBATCH --job-name=amica_iter_curve_gpu
 #SBATCH --account=aip-kjerbi

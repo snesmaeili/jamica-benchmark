@@ -1,10 +1,10 @@
 {
   "venv": "fir",
   "reference": true,
-  "source": "Reference lock for the jamica benchmark on Compute Canada fir / TamIA (StdEnv/2023 python/3.11 cuda/12.9, fresh venvs .venv_fir_cuda129_ac8bbc3 on fir and .venv_tamia_ac8bbc3 on TamIA). Pinned to frozen snesmaeili/jamica:main commit ac8bbc3 (#60 squash; single-place pin in pins.toml).",
+  "source": "Reference lock for the jamica benchmark on Compute Canada fir / TamIA (StdEnv/2023 python/3.11 cuda/12.9, fresh venvs .venv_fir_cuda129_0820572 on fir and .venv_tamia_0820572 on TamIA). Pinned to frozen snesmaeili/jamica:main commit 0820572 (#62 squash; single-place pin in pins.toml).",
   "python": "3.11",
   "packages": {
-    "jamica": {"version": "0.3.0", "commit": "ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c", "source": "git"}
+    "jamica": {"version": "0.3.0", "commit": "08205729a8cddd27d8b2d010668cc8ca2bcbc769", "source": "git"}
   },
   "stack": {
     "jax": "0.10.2",

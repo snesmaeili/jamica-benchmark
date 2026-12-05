@@ -344,7 +344,10 @@ def build_slot_env(
     env["XDG_CACHE_HOME"] = str(cache_root / "xdg")
     env["XDG_DATA_HOME"] = str(cache_root / "share")
     env["PIP_CACHE_DIR"] = str(cache_root / "pip")
-    env["JAX_COMPILATION_CACHE_DIR"] = str(cache_root / "jax")
+    if slot.mode == "gpu":
+        env.pop("JAX_COMPILATION_CACHE_DIR", None)
+    else:
+        env["JAX_COMPILATION_CACHE_DIR"] = str(cache_root / "jax")
     env["TRITON_CACHE_DIR"] = str(cache_root / "triton")
     env["TORCH_HOME"] = str(cache_root / "torch")
     env["TORCHINDUCTOR_CACHE_DIR"] = str(cache_root / "torchinductor")

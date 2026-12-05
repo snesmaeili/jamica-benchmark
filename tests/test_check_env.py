@@ -68,10 +68,10 @@ def test_specs_version_pins_and_git_pins(capsys):
     assert ce.cmd_specs(ce.load_venv(PINS, "pamica")) == 0
     assert capsys.readouterr().out.strip() == \
         "git+https://github.com/sccn/pAMICA.git@d2edec8af67bc3a2285e43efe7ca33f04b096ada"
-    # fir jamica is a git commit pin (install = "git") -> `git+url@commit` (ac8bbc3)
+    # fir jamica is a git commit pin (install = "git") -> `git+url@commit` (0820572)
     assert ce.cmd_specs(ce.load_venv(PINS, "fir")) == 0
     assert capsys.readouterr().out.strip() == \
-        "git+https://github.com/snesmaeili/jamica.git@ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c"
+        "git+https://github.com/snesmaeili/jamica.git@08205729a8cddd27d8b2d010668cc8ca2bcbc769"
     # neuromechanist is a git commit pin -> `git+url@commit`
     assert ce.cmd_specs(ce.load_venv(PINS, "neuromechanist")) == 0
     assert capsys.readouterr().out.strip() == \
@@ -221,7 +221,7 @@ def test_strict_requires_a_committed_published_lock(monkeypatch, tmp_path, capsy
     venv = ce.load_venv(PINS, "fir")
     dists = [_FakeDist(
         "jamica", "0.3.0", "git+https://github.com/snesmaeili/jamica.git",
-        "ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c",
+        "08205729a8cddd27d8b2d010668cc8ca2bcbc769",
     )]
     _patch_installed(monkeypatch, ce, dists)
     assert ce.cmd_verify(venv, strict=True) == 1
@@ -236,7 +236,7 @@ def test_verify_layered_venv_prefers_first_on_sys_path(monkeypatch):
     dists = [
         _FakeDist(
             "jamica", "0.3.0", "https://github.com/snesmaeili/jamica.git",
-            "ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c",
+            "08205729a8cddd27d8b2d010668cc8ca2bcbc769",
         ),
         _FakeDist(
             "jamica", "0.3.0", "https://github.com/snesmaeili/jamica.git",
@@ -251,7 +251,7 @@ def test_pin_prints_single_field(capsys):
     ce = load_check_env()
     fir = ce.load_venv(PINS, "fir")
     assert ce.cmd_pin(fir, "jamica", "commit") == 0
-    assert capsys.readouterr().out.strip() == "ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c"
+    assert capsys.readouterr().out.strip() == "08205729a8cddd27d8b2d010668cc8ca2bcbc769"
     comp = ce.load_venv(PINS, "competitors")
     assert ce.cmd_pin(comp, "pyamica", "version") == 0
     assert capsys.readouterr().out.strip() == "0.3.0"
@@ -298,7 +298,7 @@ def test_fir_published_lock_covers_all_11_stack_packages_and_catches_onnxruntime
 
     dists = [_FakeDist(
         "jamica", "0.3.0", "https://github.com/snesmaeili/jamica.git",
-        "ac8bbc3b0232d8d109f2380f8cdd3ee59b12f54c",
+        "08205729a8cddd27d8b2d010668cc8ca2bcbc769",
     )]
     _patch_installed(monkeypatch, ce, dists)
 
