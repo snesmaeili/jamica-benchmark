@@ -2,12 +2,13 @@
 # Whole-node packed cross-recording agreement on fir (Supplementary Table S5, CPU).
 #
 # Runs both replication recordings (ds004504 sub-37 15 PCs; ds004621 sub-01 64 PCs)
-# across all 7 CPU implementations (14 runs, 100 iters, AMICA_DISABLE_EARLYSTOP=1,
-# --agreement-mode shared W_0=I) packed onto 1 exclusive fir node (24 CCDs x 8
-# cores at T=8, or 48 half-CCDs at T=4) with --fill-idle-slots for uniform load.
+# across all 8 CPU implementations incl. amica_python_numpy (16 runs, 100 iters,
+# AMICA_DISABLE_EARLYSTOP=1, --agreement-mode shared W_0=I) packed onto 1 exclusive
+# fir node (24 CCDs x 8 cores at T=8, or 48 half-CCDs at T=4) with --fill-idle-slots.
 #
 # R1-03: amica_python_jax is NOT skipped so the unchunked JAX-CPU reference exists
-# for make_tab_cross_recording.py.
+# for make_tab_cross_recording.py. amica_python_numpy runs with package-default
+# chunk_size="auto" (recording resolved block_size) and BLAS/OpenMP threads = T.
 #
 #SBATCH --job-name=jamica_crossrec_cpu
 #SBATCH --account=rrg-kjerbi_cpu
@@ -15,7 +16,7 @@
 #SBATCH --nodes=1
 #SBATCH --exclusive
 #SBATCH --mem=0
-#SBATCH --time=01:00:00
+#SBATCH --time=01:30:00
 #SBATCH --output=%x-%j.out
 #SBATCH --error=%x-%j.err
 set -o pipefail
@@ -101,6 +102,7 @@ inc_fort = int(inc_fort_s) == 1
 impls = [
     "amica_python_jax",
     "amica_python_jax_chunked",
+    "amica_python_numpy",
     "pamica_torch",
     "scott_huberty_torch",
     "scott_huberty_torch_daarem",
@@ -120,7 +122,7 @@ tasks = []
 for r_idx, (ds, subj, ncomp, npz) in enumerate(recs):
     for impl_idx, keep in enumerate(impls):
         # Note R1-03: amica_python_jax is kept as its own task (never omitted from the cohort).
-        skip = ["amica_python_numpy"] + [
+        skip = [
             x for x in impls if x != keep and x != "fortran_amica17"
         ]
         cmd = [

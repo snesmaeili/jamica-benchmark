@@ -78,6 +78,7 @@ def main() -> None:
     from _common import (
         baseline_rss_gb,
         cgroup_peak_gb,
+        compute_iter_timing_breakdown,
         detect_flexiblas_backend,
         input_sha256,
         load_data,
@@ -96,16 +97,21 @@ def main() -> None:
     n_comp, n_samples = X.shape
     data_sha = input_sha256(X)
 
-    # chunk_size from env or cfg: "auto" (VRAM/RAM-aware) or an integer; unset -> None (full-batch).
+    # chunk_size from env or cfg: "auto" (VRAM/RAM-aware) or an integer;
+    # explicit "none"/"full"/"fullbatch" -> None (full-batch).
+    # When unset: jamica's NumPy backend defaults to the package-default "auto"
+    # block size (recording the resolved block_size), while JAX full-batch stays None.
     _chunk_env = os.environ.get("AMICA_CHUNK_SIZE", "").strip()
     if not _chunk_env and cfg.get("chunk_size") is not None:
         _chunk_env = str(cfg["chunk_size"]).strip()
     if _chunk_env.lower() == "auto":
         chunk_size: int | str | None = "auto"
-    elif _chunk_env and _chunk_env.lower() not in ("none", "full", "fullbatch"):
+    elif _chunk_env.lower() in ("none", "full", "fullbatch"):
+        chunk_size = None
+    elif _chunk_env:
         chunk_size = int(_chunk_env)
     else:
-        chunk_size = None
+        chunk_size = "auto" if no_jax else None
 
     if no_jax:
         impl = "amica_python_numpy"
@@ -247,6 +253,13 @@ def main() -> None:
     effective_block_size = jamica_prov.get("effective_chunk_size")
     matmul_prec = _detect_jax_matmul_precision(no_jax)
 
+    iter_timing = compute_iter_timing_breakdown(
+        elapsed,
+        int(result.n_iter),
+        iteration_times,
+        source="jamica_convergence_iteration_times",
+    )
+
     out = {
         "implementation": impl,
         "package_version": pkg_ver,
@@ -256,6 +269,7 @@ def main() -> None:
         "n_samples": int(n_samples),
         "max_iter": cfg["max_iter"],
         "fit_time_s": float(elapsed),
+        **iter_timing,
         "peak_rss_gb": peak,
         "baseline_rss_gb": baseline,
         "delta_rss_gb": peak - baseline,

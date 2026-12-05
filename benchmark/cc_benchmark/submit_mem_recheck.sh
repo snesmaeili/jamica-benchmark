@@ -1,14 +1,15 @@
 #!/bin/bash
 # Whole-node packed peak host RSS across 6 paired ds004505 recordings on fir,
-# jamica full-batch vs blocked (12 runs packed onto 1 exclusive fir node).
+# jamica full-batch vs blocked JAX vs NumPy backend (18 runs packed onto 1 exclusive node).
 #
-# Runs ONLY the two jamica arms (amica_python_jax and amica_python_jax_chunked)
-# for 60 iterations with AMICA_DISABLE_EARLYSTOP=1 (R1-10). Does NOT require
-# competitor or pAMICA venvs (R1-22).
+# Runs ONLY the three jamica arms (amica_python_jax, amica_python_jax_chunked,
+# amica_python_numpy) for 60 iterations with AMICA_DISABLE_EARLYSTOP=1 (R1-10)
+# on full recordings (no crop) with package-default chunk_size="auto" for blocked/NumPy.
+# Does NOT require competitor or pAMICA venvs (R1-22).
 #
-# Whole-node packing: all 12 runs (6 subjects x 2 arms) execute simultaneously
-# on dedicated CCDs (0..11 at T=8, or half-CCDs at T=4) with --fill-idle-slots
-# keeping the full node under constant load (~5 min wall -> ~0.08 node-h / 16 core-h).
+# Whole-node packing: all 18 runs (6 subjects x 3 arms) execute simultaneously
+# on dedicated CCDs (0..17 at T=8, or half-CCDs at T=4) with --fill-idle-slots
+# keeping the full node under constant load (~10-15 min wall -> ~0.25 node-h / 48 core-h).
 #
 #SBATCH --job-name=amica_mem_recheck
 #SBATCH --account=rrg-kjerbi_cpu
@@ -16,7 +17,7 @@
 #SBATCH --nodes=1
 #SBATCH --exclusive
 #SBATCH --mem=0
-#SBATCH --time=01:00:00
+#SBATCH --time=01:30:00
 #SBATCH --output=%x-%j.out
 #SBATCH --error=%x-%j.err
 set -o pipefail
@@ -53,9 +54,9 @@ from pathlib import Path
 manifest_out, res_root, level = sys.argv[1:4]
 py_exe = sys.executable
 script = str((Path("..") / "comparator" / "implementation_perf.py").resolve())
-arms = ["amica_python_jax", "amica_python_jax_chunked"]
+arms = ["amica_python_jax", "amica_python_jax_chunked", "amica_python_numpy"]
 other_skip = [
-    "amica_python_numpy", "pyamica_torch", "scott_huberty_torch",
+    "pyamica_torch", "scott_huberty_torch",
     "scott_huberty_torch_daarem", "pamica_torch",
 ]
 
@@ -67,7 +68,7 @@ for s_idx, subj in enumerate(range(1, 7)):
         tasks.append({
             "task_id": f"sub0{subj}_{arm}",
             "impl": arm,
-            "impl_idx": s_idx * 2 + a_idx,
+            "impl_idx": s_idx * len(arms) + a_idx,
             "round_idx": 0,
             "cmd": [
                 py_exe, script,

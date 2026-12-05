@@ -307,7 +307,8 @@ def _aggregate_per_impl(seed_results: list[dict]) -> dict:
         out["error"] = "all seeds failed"
         return out
     for key in (
-        "fit_time_s", "peak_rss_gb", "baseline_rss_gb", "delta_rss_gb",
+        "fit_time_s", "steady_iter_s", "pre_first_iter_s", "startup_overhead_s",
+        "peak_rss_gb", "baseline_rss_gb", "delta_rss_gb",
         "gnu_time_max_rss_gb", "peak_vram_gb", "nvml_peak_vram_gb", "ll_final", "n_iter",
     ):
         vals = [float(r[key]) for r in valid if key in r and r[key] is not None]
@@ -500,6 +501,7 @@ def main() -> None:
     _amica_numpy_env = dict(_amica_env)
     _amica_numpy_env["JAMICA_NO_JAX"] = "1"
     _amica_numpy_env["JAX_PLATFORMS"] = "cpu"
+    _amica_numpy_env["AMICA_CHUNK_SIZE"] = str(args.amica_chunk_size)
     _torch_daarem_env = dict(_torch_env or {}, AMICA_SCOTT_OPTIMIZER="daarem")
     _torch_env = _torch_env or None
 

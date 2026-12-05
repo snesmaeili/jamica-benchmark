@@ -28,6 +28,7 @@ def main() -> None:
     from _common import (
         baseline_rss_gb,
         cgroup_peak_gb,
+        compute_iter_timing_breakdown,
         detect_flexiblas_backend,
         input_sha256,
         load_data,
@@ -123,6 +124,8 @@ def main() -> None:
         "n_samples": int(n_samples),
         "max_iter": max_iter,
         "fit_time_s": float(elapsed),
+        "iteration_times": None,
+        **compute_iter_timing_breakdown(elapsed, int(len(ll)), None),
         "peak_rss_gb": peak,
         "baseline_rss_gb": baseline,
         "delta_rss_gb": peak - baseline,

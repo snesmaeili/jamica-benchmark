@@ -21,6 +21,7 @@ matches ``T`` at 3.99 / 7.75).
 """
 from __future__ import annotations
 
+import inspect
 import os
 import platform
 import sys
@@ -52,6 +53,7 @@ def main() -> None:
     from _common import (
         baseline_rss_gb,
         cgroup_peak_gb,
+        compute_iter_timing_breakdown,
         detect_flexiblas_backend,
         detect_torch_matmul_precision,
         input_sha256,
@@ -107,6 +109,9 @@ def main() -> None:
     seed = int(cfg.get("seed", 0))
     shared_init_req = bool(cfg.get("shared_init", False))
 
+    use_time_iters = "time_iters" in inspect.signature(AMICA.__init__).parameters
+    _time_kw: dict[str, object] = {"time_iters": True} if use_time_iters else {}
+
     model = AMICA(
         n_components=n_comp,
         n_models=1,
@@ -130,6 +135,7 @@ def main() -> None:
         device=device,
         fix_init=True,
         **({"chunk_t": requested_chunk_t} if requested_chunk_t is not None else {}),
+        **_time_kw,
         **_es_kw,
     )
 
@@ -165,6 +171,21 @@ def main() -> None:
 
     W = model.W_[0].cpu().numpy()
     ll = model.LL_.cpu().numpy().tolist()
+
+    iteration_times = None
+    _raw_it = getattr(model, "iter_times_", None)
+    if _raw_it is not None:
+        try:
+            _arr = _raw_it.cpu().numpy() if hasattr(_raw_it, "cpu") else np.asarray(_raw_it)
+            iteration_times = [float(x) for x in np.asarray(_arr).ravel().tolist()]
+        except Exception:
+            iteration_times = None
+    iter_timing = compute_iter_timing_breakdown(
+        elapsed,
+        int(len(ll)),
+        iteration_times,
+        source="pyamica_iter_times",
+    )
 
     # Effective block size (Decision 6): on CPU with chunk_t=None, pyamica/_core.py:917-922
     # auto-selects a ~32 MiB L3 power-of-2 chunk_t (and restores self.chunk_t=None afterwards).
@@ -210,6 +231,8 @@ def main() -> None:
         "n_samples": int(n_samples),
         "max_iter": cfg["max_iter"],
         "fit_time_s": float(elapsed),
+        "iteration_times": iteration_times,
+        **iter_timing,
         "peak_rss_gb": peak,
         "baseline_rss_gb": baseline,
         "delta_rss_gb": peak - baseline,
@@ -267,6 +290,7 @@ def main() -> None:
             "use_grad_norm": not _disable_es,
             "minlrate": 0.0 if _disable_es else 1e-8,
             "min_nd": 0.0 if _disable_es else 1e-6,
+            "time_iters": use_time_iters,
         },
     }
     write_result(args.output, out)

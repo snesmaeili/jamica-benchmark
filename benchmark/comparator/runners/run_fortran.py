@@ -42,6 +42,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _fortran_io as fio
 from _common import (
     cgroup_peak_gb,
+    compute_iter_timing_breakdown,
     detect_flexiblas_backend,
     input_sha256,
     load_data,
@@ -400,6 +401,8 @@ def main() -> None:
         "n_samples": int(n_samples),
         "max_iter": cfg["max_iter"],
         "fit_time_s": float(elapsed),
+        "iteration_times": None,
+        **compute_iter_timing_breakdown(elapsed, int(len(ll)), None),
         "peak_rss_gb": float(peak_gb),
         "baseline_rss_gb": 0.0,
         "delta_rss_gb": float(peak_gb),

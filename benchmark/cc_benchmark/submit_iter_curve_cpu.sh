@@ -5,10 +5,12 @@
 # Execution discipline:
 #   * --nodes=1 --exclusive --mem=0 on fir EPYC 9655 (192 physical cores = 24 CCDs
 #     of 8 cores, e.g. cores 8k..8k+7; T=4 packs onto half-CCDs 4k..4k+3).
-#   * All 84 runs (7 impls x 4 iter caps {100, 400, 700, 1000} x 3 rounds/seeds)
-#     pack onto 1 whole node with implementation <-> CCD slot rotation across
-#     rounds (--fill-idle-slots keeps all 24 CCDs loaded for uniform thermal/
+#   * All 96 runs (8 impls incl. amica_python_numpy x 4 iter caps {100, 400, 700, 1000}
+#     x 3 rounds/seeds) pack onto 1 whole node with implementation <-> CCD slot rotation
+#     across rounds (--fill-idle-slots keeps all 24 CCDs loaded for uniform thermal/
 #     memory-bandwidth envelope; every timing comparison is within-batch).
+#   * amica_python_numpy runs on full recordings with package-default chunk_size="auto"
+#     (recording resolved block_size) and full BLAS/OpenMP thread propagation = T.
 #   * AMICA_DISABLE_EARLYSTOP=1 (Decision 7 / R1-10) forces exact iteration caps;
 #     iter100 supplies the canonical CPU memory table (retiring submit_mem_compare.sh).
 #
@@ -20,7 +22,7 @@
 #SBATCH --nodes=1
 #SBATCH --exclusive
 #SBATCH --mem=0
-#SBATCH --time=03:00:00
+#SBATCH --time=06:00:00
 #SBATCH --output=%x-%j.out
 #SBATCH --error=%x-%j.err
 set -o pipefail
@@ -115,6 +117,7 @@ manifest_out, cached_npz, ds, subj, level, ncomp, chunk, seeds_s, iters_s, iter_
 all_impls = [
     "amica_python_jax",
     "amica_python_jax_chunked",
+    "amica_python_numpy",
     "pamica_torch",
     "scott_huberty_torch",
     "scott_huberty_torch_daarem",
@@ -131,7 +134,7 @@ tasks = []
 for r_idx, seed in enumerate(seeds):
     for it in sorted(iters, reverse=True):
         for impl_idx, keep in enumerate(all_impls):
-            skip = ["amica_python_numpy"] + [
+            skip = [
                 x for x in all_impls if x != keep and x != "fortran_amica17"
             ]
             cmd = [

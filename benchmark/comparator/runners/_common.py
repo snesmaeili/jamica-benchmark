@@ -55,6 +55,8 @@ RESULT_KEYS = (
     "ll_final", "ll_history", "W",
     "device", "dtype", "n_iter",
     "block_size",
+    "steady_iter_s", "steady_iter_mean_s", "first_iter_s",
+    "pre_first_iter_s", "startup_overhead_s", "iter_timing_source",
     "threads_requested", "threads_observed", "threads_active_est",
     "input_sha256",
     # Written automatically by write_result(); see stack_provenance().
@@ -642,13 +644,104 @@ def cgroup_peak_gb() -> "float | None":
     return None
 
 
+def compute_iter_timing_breakdown(
+    fit_time_s: float | None,
+    n_iter: int | None,
+    iteration_times: list[float] | None,
+    *,
+    source: str | None = None,
+) -> dict[str, float | str | None]:
+    """Separate steady per-iteration time from pre-first-iteration / startup overhead.
+
+    When a package exposes native per-iteration wall timings (``jamica`` via
+    ``result.convergence.iteration_times``; ``pyamica`` via ``time_iters=True``
+    -> ``model.iter_times_``), compute:
+      - ``first_iter_s``: wall time of iteration 0 (includes first-step JIT/warmup
+        when compilation happens lazily inside iteration 0).
+      - ``steady_iter_s``: median of ``iteration_times[1:]`` (robust steady per-iter
+        wall time; falls back to ``iteration_times[0]`` if only 1 iteration ran).
+      - ``steady_iter_mean_s``: mean of ``iteration_times[1:]``.
+      - ``pre_first_iter_s``: ``max(0.0, fit_time_s - sum(iteration_times))``,
+        capturing H2D transfer, pre-loop allocation, eager JIT compile, and post-loop
+        sync outside the timed iteration loop.
+      - ``startup_overhead_s``: ``max(0.0, fit_time_s - len(iteration_times) * steady_iter_s)``,
+        capturing total amortized one-time overhead above steady-state iteration cost.
+
+    For packages that do not expose per-iteration timing hooks (``pamica``,
+    ``scott_huberty``, ``neuromechanist``, ``fortran``), every timing field is
+    ``None`` and ``iter_timing_source="ols_slope_required"`` so downstream
+    aggregators derive steady cost via OLS across the multi-iteration sweep.
+    """
+    if iteration_times:
+        clean = [float(x) for x in iteration_times if x is not None and np.isfinite(float(x))]
+        if clean:
+            first_iter = float(clean[0])
+            steady = clean[1:] if len(clean) > 1 else clean
+            steady_med = float(np.median(steady))
+            steady_mean = float(np.mean(steady))
+            iter_sum = float(np.sum(clean))
+            pre_first = (
+                max(0.0, float(fit_time_s) - iter_sum)
+                if fit_time_s is not None and np.isfinite(float(fit_time_s))
+                else None
+            )
+            startup = (
+                max(0.0, float(fit_time_s) - len(clean) * steady_med)
+                if fit_time_s is not None and np.isfinite(float(fit_time_s))
+                else None
+            )
+            return {
+                "steady_iter_s": steady_med,
+                "steady_iter_mean_s": steady_mean,
+                "first_iter_s": first_iter,
+                "pre_first_iter_s": pre_first,
+                "startup_overhead_s": startup,
+                "iter_timing_source": source or "package_iteration_times",
+            }
+    return {
+        "steady_iter_s": None,
+        "steady_iter_mean_s": None,
+        "first_iter_s": None,
+        "pre_first_iter_s": None,
+        "startup_overhead_s": None,
+        "iter_timing_source": "ols_slope_required",
+    }
+
+
+def _resolve_nvml_device_handle(pynvml, gpu_index: int = 0):
+    """Map logical ``gpu_index`` through ``CUDA_VISIBLE_DEVICES`` to the physical NVML handle.
+
+    On packed 4-GPU nodes (e.g. TamIA 4x H100 where slot ``g`` sets
+    ``CUDA_VISIBLE_DEVICES=g``), NVML ignores ``CUDA_VISIBLE_DEVICES`` and
+    indexes physical devices ``0..3``. Resolving through ``CUDA_VISIBLE_DEVICES``
+    ensures every slot polls its own assigned physical GPU (supporting integer
+    indices as well as ``GPU-...`` / ``MIG-...`` UUIDs).
+    """
+    cvd = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    if cvd and cvd.lower() not in ("all", "void", "nodevfiles"):
+        tokens = [t.strip() for t in cvd.split(",") if t.strip()]
+        if tokens:
+            idx = min(max(0, int(gpu_index)), len(tokens) - 1)
+            tok = tokens[idx]
+            if tok.startswith(("GPU-", "MIG-")):
+                try:
+                    return pynvml.nvmlDeviceGetHandleByUUID(tok)
+                except TypeError:
+                    return pynvml.nvmlDeviceGetHandleByUUID(tok.encode("ascii"))
+            if tok.isdigit():
+                return pynvml.nvmlDeviceGetHandleByIndex(int(tok))
+    return pynvml.nvmlDeviceGetHandleByIndex(int(gpu_index))
+
+
 def start_nvml_sampler(enabled: bool, gpu_index: int = 0, interval_s: float = 0.05):
     """Start a background sampler of whole-GPU 'used' VRAM via NVML; return a handle.
 
-    Framework-neutral cross-check: on a DEDICATED GPU (our `--gres=gpu:h100:1` case)
-    the whole-GPU used peak = our process's total device footprint = allocator tensors
+    Framework-neutral cross-check: on a DEDICATED GPU (single-GPU allocation or
+    packed TamIA 4x H100 slot with ``CUDA_VISIBLE_DEVICES=g``) the whole-GPU used
+    peak = our process's total device footprint = allocator tensors
     (peak_bytes_in_use / max_memory_allocated) PLUS the fixed CUDA-context floor
     (cuDNN/cuBLAS, few-hundred-MB) that the per-framework allocator counters omit.
+    Polls every 50 ms by default (``interval_s=0.05``).
     Returns None if disabled or pynvml/GPU unavailable (caller treats as no cross-check).
     Pass the handle to stop_nvml_sampler() to read the peak. Requires `pip install
     nvidia-ml-py` in the venv; silently degrades to None otherwise.
@@ -659,7 +752,7 @@ def start_nvml_sampler(enabled: bool, gpu_index: int = 0, interval_s: float = 0.
         import threading
         import pynvml
         pynvml.nvmlInit()
-        handle_dev = pynvml.nvmlDeviceGetHandleByIndex(gpu_index)
+        handle_dev = _resolve_nvml_device_handle(pynvml, gpu_index)
         state = {"stop": threading.Event(), "peak": 0.0, "nvml": pynvml, "thread": None}
 
         def _loop():
@@ -710,8 +803,8 @@ def nvml_used_gb(enabled: bool, gpu_index: int = 0) -> "float | None":
         import pynvml
         pynvml.nvmlInit()
         try:
-            used = pynvml.nvmlDeviceGetMemoryInfo(
-                pynvml.nvmlDeviceGetHandleByIndex(gpu_index)).used
+            handle_dev = _resolve_nvml_device_handle(pynvml, gpu_index)
+            used = pynvml.nvmlDeviceGetMemoryInfo(handle_dev).used
             return float(used) / 1024 ** 3
         finally:
             pynvml.nvmlShutdown()
