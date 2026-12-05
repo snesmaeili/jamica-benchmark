@@ -175,10 +175,7 @@ def main() -> None:
                 choose_batch_size(
                     N=n_samples,
                     n_comps=n_comp,
-                    n_models=1,
                     n_mix=cfg.get("n_mix", 3),
-                    dtype=torch.float64,
-                    device=device,
                 )
             )
         except Exception:

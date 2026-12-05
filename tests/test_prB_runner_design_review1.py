@@ -966,3 +966,23 @@ def test_r1_19_r1_21_decision3_run_scott_huberty_schema_and_shared_init(monkeypa
     assert doc["torch_version"] == "2.12.0"
     assert doc["shared_init_applied"] is True
 
+    # Also verify default batch_size=None resolves via amica._batching.choose_batch_size(N=..., n_comps=..., n_mix=...)
+    fake_batching = types.ModuleType("amica._batching")
+    fake_batching.choose_batch_size = lambda *, N, n_comps, n_mix: min(N, 65536)
+    monkeypatch.setitem(sys.modules, "amica._batching", fake_batching)
+    out2 = tmp_path / "out_default_bs.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_scott_huberty.py",
+            "--input", str(npz),
+            "--output", str(out2),
+            "--config", json.dumps({"max_iter": 2, "n_mix": 3}),
+        ],
+    )
+    rsh.main()
+    doc2 = json.loads(out2.read_text(encoding="utf-8"))
+    assert doc2["block_size"] == 200
+    assert doc2["effective_config"]["block_size"] == 200
+
