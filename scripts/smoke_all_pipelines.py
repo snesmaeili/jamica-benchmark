@@ -451,7 +451,7 @@ def smoke_7_make_main_figures(work_dir: Path) -> dict:
     assert defaults["min_dll"] == 1e-9
     assert hasattr(mod, "load_valid_timing_rows")
     main_src = inspect.getsource(mod.main)
-    assert "--results-root" in main_src and "--out" in main_src
+    assert "add_io_arguments" in main_src
     return {
         "jamica_release": mod.JAMICA_RELEASE,
         "valid_timing_helper": True,

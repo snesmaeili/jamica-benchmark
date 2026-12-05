@@ -306,8 +306,9 @@ def test_make_main_figures_imports_and_valid_timing():
     assert defaults["min_dll"] == 1e-9
     assert hasattr(mod, "load_valid_timing_rows")
     main_src = inspect.getsource(mod.main)
-    assert "--results-root" in main_src
-    assert "--out" in main_src
+    assert "add_io_arguments" in main_src
+    paths_src = (fig_dir / "_paths.py").read_text(encoding="utf-8")
+    assert "--results-root" in paths_src and "--out" in paths_src
 
 
 def test_no_cuda_12_6_or_forbidden_accounts_in_runnable_code():

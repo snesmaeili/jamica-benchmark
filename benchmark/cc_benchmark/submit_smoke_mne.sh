@@ -7,6 +7,7 @@
 #SBATCH --mem=16G
 #SBATCH --output=%x-%j.out
 #SBATCH --error=%x-%j.err
+set -euo pipefail
 
 # Smoke test: MNE sample dataset, NumPy CPU, 50 iterations
 # Purpose: validate the full pipeline works before scaling up.
