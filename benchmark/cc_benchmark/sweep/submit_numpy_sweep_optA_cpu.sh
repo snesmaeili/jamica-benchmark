@@ -3,15 +3,15 @@
 #
 # Approved scope (Option (a) ONLY — full 8-block Option (b) is NOT implemented):
 #   * Both float64 (`jamica_numpy`) and mixed precision (`jamica_numpy_mixed`, dtype="mixed").
-#   * Split across 5 exclusive fir nodes (--array=0-4, --time=10:00:00) at 2/node
+#   * Split across 5 exclusive fir nodes (--array=0-4, --time=09:00:00) at 2/node
 #     socket-isolated (Condition C: Slot 0 = 24-95 [NUMA 1-3], Slot 1 = 120-191 [NUMA 5-7],
-#     OMP_THREAD_LIMIT=64, --localalloc) so EVERY task stays <= 70% of walltime cap
-#     anchored to 8663170 fir EPYC 9655 measured 64-core speed (122.1s / 50 iters f64):
-#       - Task 0: chunk_size="auto" ONLY (25 f64 + 25 mixed = 50 fits at 250 iters; ~6.46h = 64.6%)
-#       - Task 1: 65,536-block iter sweep f64 sub-01..13 (52 fits; ~6.65h = 66.5%)
-#       - Task 2: 65,536-block iter sweep f64 sub-14..25 (48 fits; ~6.64h = 66.4%)
-#       - Task 3: 65,536-block iter sweep mixed sub-01..13 (52 fits; ~4.99h = 49.9%)
-#       - Task 4: 65,536-block iter sweep mixed sub-14..25 (48 fits; ~4.98h = 49.8%)
+#     OMP_THREAD_LIMIT=64, --localalloc) anchored to 8732288+8662423 measured speeds
+#     (mean ~4.56h, longest Task 1 ~5.71h = 63.4% <= 70% of 09:00:00 cap):
+#       - Task 0: chunk_size="auto" ONLY (25 f64 + 25 mixed = 50 fits at 250 iters; ~4.94h)
+#       - Task 1: 65,536-block iter sweep f64 sub-01..13 (52 fits; ~5.71h)
+#       - Task 2: 65,536-block iter sweep f64 sub-14..25 (48 fits; ~5.20h)
+#       - Task 3: 65,536-block iter sweep mixed sub-01..13 (52 fits; ~3.63h)
+#       - Task 4: 65,536-block iter sweep mixed sub-14..25 (48 fits; ~3.31h)
 #
 # Execution discipline:
 #   * --account=rrg-kjerbi_cpu, --exclude=fc30620, --nodes=1 --ntasks=1 --cpus-per-task=192
@@ -29,7 +29,7 @@
 #SBATCH --cpus-per-task=192
 #SBATCH --exclusive
 #SBATCH --mem=0
-#SBATCH --time=10:00:00
+#SBATCH --time=09:00:00
 #SBATCH --array=0-4
 #SBATCH --output=%x-%A_%a.out
 #SBATCH --error=%x-%A_%a.err

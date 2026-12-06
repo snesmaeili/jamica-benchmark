@@ -15,7 +15,7 @@
 #   * Blocks: 1024, 4096, 16384, 65536, 262144, 524288, 1048576 (only recordings strictly
 #     longer than the block — 20 of 25 exceed 1,048,576) and full batch (all 25).
 #   * All 25 subjects (--array=1-25, 1 subject/node -> 35-40 cells across 2 socket-isolated
-#     slots -> ~6.3-7.5 h/node mean, max <= 8.0 h <= 70% of 12:00:00 cap).
+#     slots -> ~2.61 h/node mean, longest sub-02 ~3.29 h [1.35x] / 5.96 h [2.50x]; 06:00:00 cap).
 #   * NEVER splices archived Narval timings; all runs use frozen jamica 0820572 + pins.toml.
 #
 #SBATCH --job-name=jamica_sweep_cpu
@@ -24,7 +24,7 @@
 #SBATCH --nodes=1
 #SBATCH --exclusive
 #SBATCH --mem=0
-#SBATCH --time=12:00:00
+#SBATCH --time=06:00:00
 #SBATCH --array=1-25
 #SBATCH --output=%x-%A_%a.out
 #SBATCH --error=%x-%A_%a.err

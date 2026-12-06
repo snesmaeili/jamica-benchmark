@@ -1902,7 +1902,7 @@ def test_numpy_cpu_sweep_option_a_only_and_scaling_cpu_removed(tmp_path):
     # Option (a) script ONLY (auto + 65536 iter sweep; NOT full 8-block Option b; includes jamica_numpy_mixed)
     sh = (SWEEP / "submit_numpy_sweep_optA_cpu.sh").read_text(encoding="utf-8")
     assert "#SBATCH --account=rrg-kjerbi_cpu" in sh and "--exclude=fc30620" in sh
-    assert "#SBATCH --array=0-4" in sh and "#SBATCH --time=10:00:00" in sh and "--socket-isolated" in sh
+    assert "#SBATCH --array=0-4" in sh and "#SBATCH --time=09:00:00" in sh and "--socket-isolated" in sh
     assert 'CHUNKS="auto"' in sh and 'CHUNKS="65536"' in sh and 'ITERS="500,250,100,50"' in sh
     assert "jamica_numpy_mixed" in sh
     assert "1048576" not in sh and "524288" not in sh
@@ -1968,8 +1968,8 @@ def test_item3_jamica_numpy_mixed_sweep_aggregator_and_audit(tmp_path):
 
 
 def test_items4_5_6_caps_table_s5_deleted_mne_ica_and_unified_realeeg_cpu(tmp_path, monkeypatch):
-    # Item 4: raised time caps for 70% rule (Condition C 2/node socket-isolated CPU sweep -> 12h)
-    assert "#SBATCH --time=12:00:00" in (SWEEP / "submit_chunk_sweep_cpu.sh").read_text(encoding="utf-8")
+    # Item 4: raised time caps for 70% rule (Condition C 2/node socket-isolated CPU sweep -> 6h)
+    assert "#SBATCH --time=06:00:00" in (SWEEP / "submit_chunk_sweep_cpu.sh").read_text(encoding="utf-8")
     assert "#SBATCH --time=14:00:00" in (CC_BENCH / "submit_numpy_cpu.sh").read_text(encoding="utf-8")
 
     # Item 5: Table S5 scripts deleted
@@ -2616,13 +2616,13 @@ def test_condition_c_socket_isolated_sweep_scripts_and_provenance(tmp_path, monk
     """Option (a) Condition C (24-95 / 120-191) across all 3 CPU sweep scripts + result JSON provenance."""
     # 1) All 3 CPU sweep scripts use Option (a) 2/node socket-isolated + exact node counts & walltime caps
     chunk_sh = (SWEEP / "submit_chunk_sweep_cpu.sh").read_text(encoding="utf-8")
-    assert "#SBATCH --array=1-25" in chunk_sh and "#SBATCH --time=12:00:00" in chunk_sh and "--socket-isolated" in chunk_sh
+    assert "#SBATCH --array=1-25" in chunk_sh and "#SBATCH --time=06:00:00" in chunk_sh and "--socket-isolated" in chunk_sh
 
     iter_sh = (SWEEP / "submit_iter_sweep_65k_cpu.sh").read_text(encoding="utf-8")
-    assert "#SBATCH --array=0-8" in iter_sh and "#SBATCH --time=06:00:00" in iter_sh and "--socket-isolated" in iter_sh
+    assert "#SBATCH --array=0-8" in iter_sh and "#SBATCH --time=04:00:00" in iter_sh and "--socket-isolated" in iter_sh
 
     np_sh = (SWEEP / "submit_numpy_sweep_optA_cpu.sh").read_text(encoding="utf-8")
-    assert "#SBATCH --array=0-4" in np_sh and "#SBATCH --time=10:00:00" in np_sh and "--socket-isolated" in np_sh
+    assert "#SBATCH --array=0-4" in np_sh and "#SBATCH --time=09:00:00" in np_sh and "--socket-isolated" in np_sh
 
     # 2) write_result() stamps slot_id, numactl_cpulist, socket, and benchmark_commit
     common = _load_mod("_prb_common_prov", RUNNERS / "_common.py")

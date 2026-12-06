@@ -13,7 +13,7 @@
 #   * Single-threaded Fortran reference runs in companion submit_iter_sweep_65k_cpu_fortran.sh
 #     (T=1, 24 runs/node on 1 fir node).
 #   * All 25 subjects sharded across 9 fir nodes (--array=0-8, 2-3 subjects/node;
-#     incremental ~2.7-3.0 h/node mean, max shard <= 3.56 h = 59.3% <= 70% of 06:00:00 cap).
+#     incremental ~1.83 h/node mean, longest shard 2 [7,8,9] ~2.08 h -> 04:00:00 cap).
 #   * --skip-existing automatically reuses c65536_i250 if submit_chunk_sweep_cpu.sh ran first,
 #     or runs all 4 budgets standalone.
 #
@@ -23,7 +23,7 @@
 #SBATCH --nodes=1
 #SBATCH --exclusive
 #SBATCH --mem=0
-#SBATCH --time=06:00:00
+#SBATCH --time=04:00:00
 #SBATCH --array=0-8
 #SBATCH --output=%x-%A_%a.out
 #SBATCH --error=%x-%A_%a.err
