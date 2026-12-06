@@ -24,6 +24,6 @@ free_init_K3_newton_seed2,free_init,synthetic,1,3,1,0,0,0,6,cpu,2,500,all_four_c
 free_init_K3_newton_seed3,free_init,synthetic,1,3,1,0,0,0,6,cpu,3,500,all_four_changes
 free_init_K3_newton_seed4,free_init,synthetic,1,3,1,0,0,0,6,cpu,4,500,all_four_changes
 real_ds004505_sub01_pca64_newton,single_model,ds004505_sub01,1,3,1,0,1,0,64,cpu,42,100,all_four_changes
-single_K3_newton_build_seeding_only,fortran_build_variant,synthetic,1,3,1,0,1,1,6,cpu,42,2000,seeding_only
-single_K3_newton_build_seeding_reduction_guards,fortran_build_variant,synthetic,1,3,1,0,1,1,6,cpu,42,2000,seeding_reduction_guards
+single_K3_newton_build_seeding_only,fortran_build_variant,synthetic,1,3,1,0,0,1,6,cpu,42,2000,seeding_only
+single_K3_newton_build_seeding_reduction_guards,fortran_build_variant,synthetic,1,3,1,0,0,1,6,cpu,42,2000,seeding_reduction_guards
 gpu_K3_newton_no-reject,gpu,synthetic,1,3,1,0,1,1,6,gpu,42,200,all_four_changes

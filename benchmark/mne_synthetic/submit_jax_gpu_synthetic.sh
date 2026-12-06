@@ -14,7 +14,7 @@
 #SBATCH --array=0-1
 #SBATCH --output=logs/%x-%A_%a.out
 #SBATCH --error=logs/%x-%A_%a.err
-set -o pipefail
+set -euo pipefail
 
 cd "$SLURM_SUBMIT_DIR"
 mkdir -p logs
@@ -27,8 +27,67 @@ export XLA_PYTHON_CLIENT_PREALLOCATE=false
 unset JAX_COMPILATION_CACHE_DIR
 
 CFG="${AMICA_SYNTH_CONFIG:-configs/benchmark.json}"
-OUT_DIR="${AMICA_SYNTH_RESULTS_DIR:-/project/aip-kjerbi/$USER/jamica_paper_results/results/synthetic}"
+# Derive per-iteration-budget output dir from the config's jax_gpu.max_iter so
+# distinct iteration budgets (e.g. 3,000 vs 10,000) can never overwrite each other.
+read -r CFG_MAX_ITER OUT_DIR < <(
+python - "$CFG" "${AMICA_SYNTH_RESULTS_DIR:-}" "$USER" <<'PYDIR'
+import json, sys
+from pathlib import Path
+
+cfg_path = Path(sys.argv[1])
+override = sys.argv[2].strip()
+user = sys.argv[3]
+cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+max_iter = int((cfg.get("methods", {}).get("jax_gpu") or {}).get("max_iter", 3000))
+
+def _iter_tag(mi: int) -> str:
+    if mi == 3000:
+        return ""
+    if mi % 1000 == 0:
+        return f"_amica{mi // 1000}k"
+    return f"_amica{mi}"
+
+tag = _iter_tag(max_iter)
+if not override:
+    out = f"/project/aip-kjerbi/{user}/jamica_paper_results/results/synthetic{tag}"
+else:
+    p = Path(override)
+    # Prevent a shared base override (e.g. .../results/synthetic) from silently
+    # colliding when running a non-3000 budget such as benchmark_amica10k.json.
+    if tag and p.name == "synthetic":
+        out = str(p.with_name(f"synthetic{tag}"))
+    else:
+        out = str(p)
+print(f"{max_iter} {out}")
+PYDIR
+)
 mkdir -p "$OUT_DIR"
+
+# Pre-flight collision guard: refuse to write into a directory containing
+# existing synth_*.json outputs produced under a different jax_gpu max_iter.
+python - "$OUT_DIR" "$CFG_MAX_ITER" <<'PYGUARD'
+import json, sys
+from pathlib import Path
+
+out_dir = Path(sys.argv[1])
+want_iter = int(sys.argv[2])
+mismatched = []
+for jf in sorted(out_dir.glob("synth_*.json")):
+    try:
+        doc = json.loads(jf.read_text(encoding="utf-8"))
+    except Exception:
+        continue
+    got = (doc.get("jax_gpu") or {}).get("max_iter")
+    if got is not None and int(got) != want_iter:
+        mismatched.append((jf.name, int(got)))
+if mismatched:
+    print(
+        f"FATAL: output dir {out_dir} already contains {len(mismatched)} synth_*.json "
+        f"file(s) with different jax_gpu.max_iter (e.g. {mismatched[:3]}), refusing to overwrite with max_iter={want_iter}",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+PYGUARD
 
 SHARD="${SLURM_ARRAY_TASK_ID:-0}"
 TASK_START=$(( SHARD * 50 + 1 ))

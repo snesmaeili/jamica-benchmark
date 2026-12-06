@@ -5,12 +5,15 @@
 #
 # Execution discipline:
 #   * --nodes=1 --exclusive --mem=0 on fir EPYC 9655 (192 cores = 24 CCDs x 8 cores).
-#   * 4 parallel CPU implementations: jamica, pamica, pyamica, scott_huberty (AMICA-Python),
-#     each running with AMICA_THREADS=64 (3 runs per node, each pinned to 8 whole CCDs:
-#     0-63, 64-127, 128-191) via packed_node_runner.py --schedule pool --fill-idle-slots.
+#   * 5 parallel CPU implementations: jamica, jamica_mixed, pamica, pyamica, scott_huberty
+#     (AMICA-Python), each running with AMICA_THREADS=64 at 2 runs/node socket-isolated
+#     (Condition C: Slot 0 = 24-95 [NUMA 1-3], Slot 1 = 120-191 [NUMA 5-7], 72-core mask
+#     with OMP_THREAD_LIMIT=64, --localalloc) via packed_node_runner.py --socket-isolated
+#     --schedule pool --fill-idle-slots.
 #   * Single-threaded Fortran reference runs in companion submit_iter_sweep_65k_cpu_fortran.sh
 #     (T=1, 24 runs/node on 1 fir node).
-#   * All 25 subjects sharded across 9 fir nodes (--array=0-8, 2-3 subjects/node).
+#   * All 25 subjects sharded across 9 fir nodes (--array=0-8, 2-3 subjects/node;
+#     incremental ~1.83 h/node mean, longest shard 2 [7,8,9] ~2.08 h -> 04:00:00 cap).
 #   * --skip-existing automatically reuses c65536_i250 if submit_chunk_sweep_cpu.sh ran first,
 #     or runs all 4 budgets standalone.
 #
@@ -20,7 +23,7 @@
 #SBATCH --nodes=1
 #SBATCH --exclusive
 #SBATCH --mem=0
-#SBATCH --time=10:00:00
+#SBATCH --time=04:00:00
 #SBATCH --array=0-8
 #SBATCH --output=%x-%A_%a.out
 #SBATCH --error=%x-%A_%a.err
@@ -155,6 +158,7 @@ PYGEN
 python "$SLURM_SUBMIT_DIR/../packed_node_runner.py" \
     --mode cpu \
     --threads "$AMICA_THREADS" \
+    --socket-isolated \
     --schedule pool \
     --warmup-manifest "$WARMUP_MANIFEST_JSON" \
     --manifest "$MANIFEST_JSON" \

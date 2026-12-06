@@ -1902,7 +1902,7 @@ def test_numpy_cpu_sweep_option_a_only_and_scaling_cpu_removed(tmp_path):
     # Option (a) script ONLY (auto + 65536 iter sweep; NOT full 8-block Option b; includes jamica_numpy_mixed)
     sh = (SWEEP / "submit_numpy_sweep_optA_cpu.sh").read_text(encoding="utf-8")
     assert "#SBATCH --account=rrg-kjerbi_cpu" in sh and "--exclude=fc30620" in sh
-    assert "#SBATCH --array=0-2" in sh and "#SBATCH --time=04:00:00" in sh
+    assert "#SBATCH --array=0-4" in sh and "#SBATCH --time=09:00:00" in sh and "--socket-isolated" in sh
     assert 'CHUNKS="auto"' in sh and 'CHUNKS="65536"' in sh and 'ITERS="500,250,100,50"' in sh
     assert "jamica_numpy_mixed" in sh
     assert "1048576" not in sh and "524288" not in sh
@@ -1968,8 +1968,8 @@ def test_item3_jamica_numpy_mixed_sweep_aggregator_and_audit(tmp_path):
 
 
 def test_items4_5_6_caps_table_s5_deleted_mne_ica_and_unified_realeeg_cpu(tmp_path, monkeypatch):
-    # Item 4: raised time caps for 70% rule
-    assert "#SBATCH --time=10:00:00" in (SWEEP / "submit_chunk_sweep_cpu.sh").read_text(encoding="utf-8")
+    # Item 4: raised time caps for 70% rule (Condition C 2/node socket-isolated CPU sweep -> 6h)
+    assert "#SBATCH --time=06:00:00" in (SWEEP / "submit_chunk_sweep_cpu.sh").read_text(encoding="utf-8")
     assert "#SBATCH --time=14:00:00" in (CC_BENCH / "submit_numpy_cpu.sh").read_text(encoding="utf-8")
 
     # Item 5: Table S5 scripts deleted
@@ -2461,6 +2461,335 @@ def test_submit_realeeg_cpu_timed_script_and_numa8_layout():
 
     pf_txt = (REPO / "amica_python" / "benchmark" / "viz" / "paper_figures.py").read_text(encoding="utf-8")
     assert "_valid_timing_rows" in pf_txt and "timing_valid" in pf_txt
+
+
+def test_socket_isolated_64core_layout_and_interference_dry_runs(tmp_path):
+    """2/node socket-isolated 64-core CPU layout (Condition C: 24-95 / 120-191) + mixed GPU peers."""
+    pnr = _load_mod("_prb_pnr_sock2", CC_BENCH / "packed_node_runner.py")
+
+    slots = pnr.build_cpu_pinning_map(threads_per_run=64, socket_isolated=True)
+    assert len(slots) == 2
+    assert (slots[0].slot_id, slots[0].cpu_range, slots[0].ccd, slots[0].numa_node, slots[0].socket, slots[0].threads) == (
+        0, "24-95", 3, 1, 0, 64,
+    )
+    assert (slots[1].slot_id, slots[1].cpu_range, slots[1].ccd, slots[1].numa_node, slots[1].socket, slots[1].threads) == (
+        1, "120-191", 15, 5, 1, 64,
+    )
+    # Zero cross-socket straddling: 24..95 in socket 0 (NUMA 1-3), 120..191 in socket 1 (NUMA 5-7)
+    assert slots[0].cpu_start == 24 and slots[0].cpu_end == 95 and slots[1].cpu_start == 120 and slots[1].cpu_end == 191
+    assert pnr.build_pin_prefix(slots[0], has_numactl=True) == ["numactl", "--physcpubind=24-95", "--localalloc"]
+    assert pnr.build_pin_prefix(slots[1], has_numactl=True) == ["numactl", "--physcpubind=120-191", "--localalloc"]
+    env0 = pnr.build_slot_env(slots[0], {}, tmp_root=tmp_path)
+    assert env0["OMP_THREAD_LIMIT"] == "64" and env0["AMICA_THREADS"] == "64"
+    assert env0["AMICA_PACKED_SLOT_ID"] == "0" and env0["AMICA_PACKED_CPU_RANGE"] == "24-95" and env0["AMICA_PACKED_SOCKET"] == "0"
+    for forbidden in ("OMP_PROC_BIND", "OMP_PLACES", "GOMP_SPINCOUNT"):
+        assert forbidden not in env0
+
+    # Invalid cases rejected cleanly
+    with pytest.raises(ValueError):
+        pnr.build_cpu_pinning_map(threads_per_run=104, socket_isolated=True)
+    with pytest.raises(ValueError):
+        pnr.build_cpu_pinning_map(threads_per_run=64, ccd_stride=8, socket_isolated=True)
+
+    # CLI --print-layout
+    cp_layout = subprocess.run(
+        [sys.executable, str(CC_BENCH / "packed_node_runner.py"), "--mode", "cpu", "--threads", "64", "--socket-isolated", "--print-layout"],
+        capture_output=True, text=True, check=True,
+    )
+    assert "24-95" in cp_layout.stdout and "120-191" in cp_layout.stdout and "64-127" not in cp_layout.stdout
+
+    # interference_check.py --socket-isolated dry-run (all 5 CPU impls)
+    cp_cpu = subprocess.run(
+        [
+            sys.executable, str(CC_BENCH / "interference_check.py"),
+            "--mode", "cpu", "--threads", "64", "--socket-isolated",
+            "--impls", "amica_python_jax_chunked,amica_python_numpy,pyamica_torch,pamica_torch,scott_huberty_torch",
+            "--loads", "alone,full_packed", "--n-repeats", "3", "--warmup",
+            "--out-dir", str(tmp_path / "cpu2"), "--dry-run",
+        ],
+        capture_output=True, text=True, check=True,
+    )
+    plan_cpu = json.loads(cp_cpu.stdout)
+    assert plan_cpu["n_slots"] == 2
+    assert len(plan_cpu["plan"]) == 15
+    assert {p["cpu_range"] for p in plan_cpu["plan"]} == {"24-95", "120-191"}
+    assert all(p["peer_counts"] == {"alone": 0, "full_packed": 1} for p in plan_cpu["plan"])
+
+    # interference_check.py --mixed-peers GPU dry-run (4 impls rotating across 4 GPUs)
+    cp_gpu = subprocess.run(
+        [
+            sys.executable, str(CC_BENCH / "interference_check.py"),
+            "--mode", "gpu", "--mixed-peers",
+            "--impls", "amica_python_jax_chunked,pamica_torch,pyamica_torch,scott_huberty_torch",
+            "--loads", "alone,packed", "--n-repeats", "3", "--warmup",
+            "--out-dir", str(tmp_path / "gpu4"), "--dry-run",
+        ],
+        capture_output=True, text=True, check=True,
+    )
+    plan_gpu = json.loads(cp_gpu.stdout)
+    assert plan_gpu["n_slots"] == 4
+    assert len(plan_gpu["plan"]) == 12
+    for entry in plan_gpu["plan"]:
+        assert entry["peer_counts"] == {"alone": 0, "packed": 3}
+        assert len(entry["peer_impls"]) == 3
+        assert entry["impl"] not in entry["peer_impls"]
+    # Round 0 places each of the 4 impls on a distinct GPU (0, 1, 2, 3)
+    r0_gpus = [e["gpu_id"] for e in plan_gpu["plan"] if e["round_idx"] == 0]
+    assert sorted(r0_gpus) == [0, 1, 2, 3]
+
+
+def test_per_fit_thread_and_peer_diagnostics():
+    """Verify per-fit affinity/thread/peer diagnostics and CV statistic."""
+    thr = _load_mod("_prb_thr_aff", RUNNERS / "_threads.py")
+    assert thr.format_cpu_affinity_list(range(0, 64)) == "0-63"
+    assert thr.format_cpu_affinity_list(list(range(0, 8)) + list(range(96, 104))) == "0-7,96-103"
+    assert thr.format_cpu_affinity_list([5]) == "5"
+    assert thr.format_cpu_affinity_list([]) == ""
+
+    for runner_name in ("run_pyamica.py", "run_pamica.py"):
+        txt = (RUNNERS / runner_name).read_text(encoding="utf-8")
+        for key in (
+            "torch_threads_before_fit",
+            "torch_threads_after_fit",
+            "omp_thread_limit",
+            "sched_affinity_cpulist",
+            "threads_active_est",
+        ):
+            assert key in txt, f"{runner_name} missing {key}"
+
+    ic_txt = (CC_BENCH / "interference_check.py").read_text(encoding="utf-8")
+    for key in (
+        "numactl_cpulist",
+        "sched_affinity_cpulist",
+        "omp_thread_limit",
+        "torch_threads_after_fit",
+        "peer_active_at_start",
+        "peer_active_at_end",
+    ):
+        assert key in ic_txt, f"interference_check.py missing {key}"
+
+    ic = _load_mod("_prb_ic_cv", CC_BENCH / "interference_check.py", extra_sys_paths=(CC_BENCH, REPO))
+    res = ic.summarize_interference_pairs([
+        {"alone_fit_s": 10.0, "packed_fit_s": 10.5},
+        {"alone_fit_s": 12.0, "packed_fit_s": 12.6},
+        {"alone_fit_s": 8.0,  "packed_fit_s": 8.4},
+    ])
+    assert res["alone_fit_s"]["cv"] == pytest.approx(float(np.std([10.0, 12.0, 8.0], ddof=1) / 10.0))
+
+
+def test_gpu_speed_metric_rule_and_compile_label():
+    """GPU speed outputs use steady_iter_s + iter-budget slope and label fit_time_s as including compilation."""
+    comp_dir = REPO / "benchmark" / "comparator"
+    bmt = _load_mod("_prb_bmt_gpu_rule", comp_dir / "build_mem_table.py")
+    assert "steady_iter_s" in bmt.COLUMNS
+    assert "fit_time_s_includes_compile" in bmt.COLUMNS
+    assert "gpu_speed_metric" in bmt.COLUMNS
+    rows = bmt.build_rows(
+        cpu={},
+        gpu={
+            "amica_python_jax_chunked": {
+                "implementation": "amica_python_jax_chunked",
+                "block_size": 65536,
+                "peak_rss_gb": 1.2,
+                "peak_vram_gb": 0.4,
+                "peak_vram_reserved_gb": 0.5,
+                "nvml_peak_vram_gb": 1.1,
+                "nvml_post_init_gb": 0.6,
+                "steady_iter_s": 0.0123,
+                "fit_time_s": 7.01,
+                "n_iter": 100,
+            }
+        },
+    )
+    assert len(rows) == 1
+    assert rows[0]["steady_iter_s"] == "0.0123"
+    assert rows[0]["fit_time_s_includes_compile"] == "true"
+    assert rows[0]["gpu_speed_metric"] == "steady_iter_s_and_iter_budget_slope"
+
+    for path in (comp_dir / "implementation_perf.py", CC_BENCH / "sweep" / "chunk_sweep_cell.py"):
+        txt = path.read_text(encoding="utf-8")
+        assert "steady_iter_s_and_iter_budget_slope" in txt
+        assert "total_fit_time_includes_jax_compilation" in txt
+
+
+def test_condition_c_socket_isolated_sweep_scripts_and_provenance(tmp_path, monkeypatch):
+    """Option (a) Condition C (24-95 / 120-191) across all 3 CPU sweep scripts + result JSON provenance."""
+    # 1) All 3 CPU sweep scripts use Option (a) 2/node socket-isolated + exact node counts & walltime caps
+    chunk_sh = (SWEEP / "submit_chunk_sweep_cpu.sh").read_text(encoding="utf-8")
+    assert "#SBATCH --array=1-25" in chunk_sh and "#SBATCH --time=06:00:00" in chunk_sh and "--socket-isolated" in chunk_sh
+
+    iter_sh = (SWEEP / "submit_iter_sweep_65k_cpu.sh").read_text(encoding="utf-8")
+    assert "#SBATCH --array=0-8" in iter_sh and "#SBATCH --time=04:00:00" in iter_sh and "--socket-isolated" in iter_sh
+
+    np_sh = (SWEEP / "submit_numpy_sweep_optA_cpu.sh").read_text(encoding="utf-8")
+    assert "#SBATCH --array=0-4" in np_sh and "#SBATCH --time=09:00:00" in np_sh and "--socket-isolated" in np_sh
+
+    # 2) write_result() stamps slot_id, numactl_cpulist, socket, and benchmark_commit
+    common = _load_mod("_prb_common_prov", RUNNERS / "_common.py")
+    monkeypatch.setenv("AMICA_PACKED_SLOT_ID", "1")
+    monkeypatch.setenv("AMICA_PACKED_CPU_RANGE", "120-191")
+    monkeypatch.setenv("AMICA_PACKED_SOCKET", "1")
+    out_json = tmp_path / "sample_result.json"
+    common.write_result(str(out_json), {"implementation": "pyamica_torch", "fit_time_s": 42.0, "peak_rss_gb": 1.5})
+    rec = json.loads(out_json.read_text(encoding="utf-8"))
+    assert rec["slot_id"] == 1
+    assert rec["numactl_cpulist"] == "120-191"
+    assert rec["socket"] == 1
+    assert isinstance(rec["benchmark_commit"], str) and len(rec["benchmark_commit"]) >= 7
+
+    # 3) _pins_release_commit resolves pinned PyPI releases without fabricating commits for unpinned packages
+    assert common._pins_release_commit(("pyamica",), "0.3.0") == "a8a4d7e0ad14a88cf2cabeff5094cd0c8a262536"
+    assert common._pins_release_commit(("amica-python",), "0.1.2") == "e15e15888a5f6d366c6b16b1884bd373c319c085"
+    assert common._pins_release_commit(("pyamica",), "9.9.9") is None
+    assert common._pins_release_commit(("fakepkg",), "0.3.0") is None
+
+
+def test_chunk_sweep_gpu_set_euo_and_output_count_gate(tmp_path):
+    """submit_chunk_sweep_gpu.sh uses set -euo pipefail and dynamically verifies exact subject output count."""
+    gpu_sh = (SWEEP / "submit_chunk_sweep_gpu.sh").read_text(encoding="utf-8")
+    assert "set -euo pipefail" in gpu_sh
+    assert "--verify-outputs" in gpu_sh
+
+    csc = _load_mod("_prb_csc_verify", SWEEP / "chunk_sweep_cell.py", extra_sys_paths=(CC_BENCH, REPO))
+    impls = ["jamica", "jamica_mixed", "pamica", "pyamica", "scott_huberty"]
+    chunks = ["1024", "4096", "16384", "65536", "262144", "524288", "1048576", "full"]
+
+    def _populate(root: Path, subj: int, n_samples: int, drop_n: int = 0) -> None:
+        written = 0
+        paths = []
+        for ch in chunks:
+            parsed = csc._parse_chunks(ch)[0]
+            for imp in impls:
+                key, _py, _r, _e, skip = csc._resolve_impl_spec(imp, device="gpu", threads=1, chunk=parsed, n_samples=n_samples)
+                if skip:
+                    continue
+                p = root / "gpu" / f"c{parsed}_i3000_r1" / f"{key}_sub-{subj:02d}_seed0_result.json"
+                paths.append(p)
+        for p in paths[: len(paths) - drop_n]:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps({"n_iter": 3000, "is_warmup": False}), encoding="utf-8")
+            written += 1
+
+    # Long subject (> 1,048,576 samples): expects 40 cells
+    r_long = tmp_path / "long"
+    _populate(r_long, subj=2, n_samples=1_200_000, drop_n=0)
+    rep_ok = csc.verify_sweep_subject_outputs(
+        r_long, device="gpu", subject=2, impls=impls, chunks=chunks, max_iter=3000, n_samples=1_200_000
+    )
+    assert rep_ok["ok"] is True and rep_ok["expected"] == 40 and rep_ok["valid"] == 40
+
+    # Short subject (<= 1,048,576 samples): expects 35 cells (c1048576 skipped)
+    r_short = tmp_path / "short"
+    _populate(r_short, subj=1, n_samples=785_328, drop_n=0)
+    rep_short = csc.verify_sweep_subject_outputs(
+        r_short, device="gpu", subject=1, impls=impls, chunks=chunks, max_iter=3000, n_samples=785_328
+    )
+    assert rep_short["ok"] is True and rep_short["expected"] == 35 and rep_short["valid"] == 35 and rep_short["skipped_constraints"] == 5
+
+    # Silent-exit regression check (0/40 or 39/40 must fail!)
+    r_empty = tmp_path / "empty"
+    rep_empty = csc.verify_sweep_subject_outputs(
+        r_empty, device="gpu", subject=13, impls=impls, chunks=chunks, max_iter=3000, n_samples=1_120_666
+    )
+    assert rep_empty["ok"] is False and rep_empty["expected"] == 40 and rep_empty["valid"] == 0
+
+    r_miss1 = tmp_path / "miss1"
+    _populate(r_miss1, subj=13, n_samples=1_120_666, drop_n=1)
+    rep_miss1 = csc.verify_sweep_subject_outputs(
+        r_miss1, device="gpu", subject=13, impls=impls, chunks=chunks, max_iter=3000, n_samples=1_120_666
+    )
+    assert rep_miss1["ok"] is False and rep_miss1["expected"] == 40 and rep_miss1["valid"] == 39
+
+
+def test_numa_interleave_policy_for_condition_c_slots_and_interference_dry_run(tmp_path, monkeypatch):
+    """Condition C --numa-policy interleave emits --interleave=1-3 (slot 0) and --interleave=5-7 (slot 1)."""
+    pnr = _load_mod("_prb_pnr_interleave", CC_BENCH / "packed_node_runner.py")
+    common = _load_mod("_prb_common_interleave", RUNNERS / "_common.py")
+
+    slots_l = pnr.build_cpu_pinning_map(threads_per_run=64, socket_isolated=True, mem_policy="localalloc")
+    slots_i = pnr.build_cpu_pinning_map(threads_per_run=64, socket_isolated=True, mem_policy="interleave")
+    assert (slots_i[0].cpu_range, slots_i[0].numa_nodes, slots_i[0].mem_policy) == ("24-95", "1-3", "interleave")
+    assert (slots_i[1].cpu_range, slots_i[1].numa_nodes, slots_i[1].mem_policy) == ("120-191", "5-7", "interleave")
+    assert pnr.build_pin_prefix(slots_l[0], has_numactl=True) == ["numactl", "--physcpubind=24-95", "--localalloc"]
+    assert pnr.build_pin_prefix(slots_i[0], has_numactl=True) == ["numactl", "--physcpubind=24-95", "--interleave=1-3"]
+    assert pnr.build_pin_prefix(slots_i[1], has_numactl=True) == ["numactl", "--physcpubind=120-191", "--interleave=5-7"]
+
+    env_i = pnr.build_slot_env(slots_i[1], {}, tmp_root=tmp_path / "tmp")
+    assert env_i["AMICA_PACKED_NUMA_POLICY"] == "interleave"
+    assert env_i["AMICA_PACKED_NUMA_NODES"] == "5-7"
+    assert "OMP_PROC_BIND" not in env_i and "OMP_PLACES" not in env_i and "GOMP_SPINCOUNT" not in env_i
+
+    monkeypatch.setenv("AMICA_PACKED_NUMA_POLICY", "interleave")
+    monkeypatch.setenv("AMICA_PACKED_NUMA_NODES", "5-7")
+    out_j = tmp_path / "res_i.json"
+    common.write_result(str(out_j), {"implementation": "pyamica_torch", "fit_time_s": 1.0, "peak_rss_gb": 1.0})
+    doc = json.loads(out_j.read_text(encoding="utf-8"))
+    assert doc["numa_policy"] == "interleave" and doc["numa_nodes"] == "5-7"
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(CC_BENCH / "interference_check.py"),
+            "--mode", "cpu", "--threads", "64", "--socket-isolated",
+            "--numa-policy", "interleave", "--seed-offset", "4",
+            "--impls", "pyamica_torch,pamica_torch", "--loads", "alone",
+            "--n-repeats", "2", "--target-slots", "0,1",
+            "--out-dir", str(tmp_path / "ic_i"), "--dry-run",
+        ],
+        capture_output=True, text=True, check=True,
+    )
+    payload = json.loads(proc.stdout)
+    assert all(p["numa_policy"] == "interleave" for p in payload["plan"])
+    assert [p["numa_nodes"] for p in payload["plan"][:2]] == ["1-3", "5-7"]
+
+
+def test_submit_jax_gpu_synthetic_per_budget_outdir_and_collision_guard(tmp_path):
+    """submit_jax_gpu_synthetic.sh isolates output dirs by jax_gpu max_iter and refuses collisions."""
+    synth_dir = REPO / "benchmark" / "mne_synthetic"
+    sh_path = synth_dir / "submit_jax_gpu_synthetic.sh"
+    sh_txt = sh_path.read_text(encoding="utf-8")
+    assert "set -euo pipefail" in sh_txt
+    assert "PYDIR" in sh_txt and "PYGUARD" in sh_txt
+
+    # Extract and execute the PYDIR snippet directly against both configs
+    pydir_src = sh_txt.split("<<'PYDIR'\n", 1)[1].split("\nPYDIR", 1)[0]
+    pyguard_src = sh_txt.split("<<'PYGUARD'\n", 1)[1].split("\nPYGUARD", 1)[0]
+
+    def _run_pydir(cfg_rel: str, override: str) -> tuple[int, str]:
+        res = subprocess.run(
+            [sys.executable, "-c", pydir_src, str(synth_dir / cfg_rel), override, "testuser"],
+            capture_output=True, text=True, check=True,
+        )
+        mi_s, out_s = res.stdout.strip().split(" ", 1)
+        return int(mi_s), out_s
+
+    mi3, out3 = _run_pydir("configs/benchmark.json", "")
+    mi10, out10 = _run_pydir("configs/benchmark_amica10k.json", "")
+    assert mi3 == 3000 and out3.endswith("/results/synthetic")
+    assert mi10 == 10000 and out10.endswith("/results/synthetic_amica10k")
+    assert out3 != out10
+
+    # Even if a shared base override (.../results/synthetic) is exported, 10k redirects to synthetic_amica10k
+    mi10_ov, out10_ov = _run_pydir("configs/benchmark_amica10k.json", str(tmp_path / "results" / "synthetic"))
+    assert mi10_ov == 10000 and out10_ov == str(tmp_path / "results" / "synthetic_amica10k")
+    mi3_ov, out3_ov = _run_pydir("configs/benchmark.json", str(tmp_path / "results" / "synthetic"))
+    assert mi3_ov == 3000 and out3_ov == str(tmp_path / "results" / "synthetic")
+
+    # Collision guard refuses mismatched existing synth_*.json and accepts matching max_iter
+    d = tmp_path / "guard_dir"
+    d.mkdir()
+    (d / "synth_clean_seed-0101_jax_gpu.json").write_text(
+        json.dumps({"jax_gpu": {"max_iter": 10000}}), encoding="utf-8"
+    )
+    bad = subprocess.run([sys.executable, "-c", pyguard_src, str(d), "3000"], capture_output=True, text=True)
+    assert bad.returncode == 1 and "refusing to overwrite" in bad.stderr
+    ok = subprocess.run([sys.executable, "-c", pyguard_src, str(d), "10000"], capture_output=True, text=True)
+    assert ok.returncode == 0
+
+
+
+
+
 
 
 

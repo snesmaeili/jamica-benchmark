@@ -86,6 +86,51 @@ OPT_FLAGS="-O2" OUT_BIN=amica17_o2 ./build.sh
 Record the resulting `-O3 -march=native` SHA-256 and flags in
 `benchmark/cc_benchmark/pins.toml` (`[fortran]`).
 
+### 3.1 Patch-Sensitivity Alternative Fortran Builds (Manifest Cells 26–27)
+
+To verify that the upstream AMICA 1.7 bug fixes do not bias numerical parity,
+manifest cells 26 and 27 (`single_K3_newton_build_seeding_only` and
+`single_K3_newton_build_seeding_reduction_guards`, `fix_init=0`, `max_iter=2000`)
+test two alternative builds derived from `fortran/amica17_patched.f90` on `fir`
+(`fc30528`, AMD EPYC 9655, `StdEnv/2023 gcc/12.3 openmpi/4.1.5 flexiblas/3.3.1`,
+GNU Fortran `12.3.1`, validated in `fir` job `8657449`):
+
+- **`seeding_reduction_guards`**: drops Fix #3 (`comp_list(i,h) = (h-1)*nw + i`
+  in the `fix_init` branch at `amica17_patched.f90:816-819`), keeping seeding,
+  `-DMKL`, and OpenMP reduction guards.
+- **`seeding_only`**: drops Fix #3 (`L816-819`) **and** Fix #2 (OpenMP
+  reduction `if` guards at `L1643, 1653, 1655, 1658, 1659, 1662, 1663, 1666,
+  1667, 1670`), keeping seeding and `-DMKL` only.
+
+Because both variants omit Fix #3, they require `fix_init=0` (matching the
+paper's patch-sensitivity protocol; running with `fix_init=1` reads
+uninitialized `comp_list` and fails with invalid matrix entries / `SIGSEGV`).
+
+Exact build commands (identical compiler/linker flags to `fortran/build.sh`):
+
+```bash
+module purge && module load StdEnv/2023 gcc/12.3 openmpi/4.1.5 flexiblas/3.3.1
+FFLAGS="-cpp -DMKL -O3 -march=native -fopenmp -ffree-line-length-none -fallow-argument-mismatch"
+mpifort $FFLAGS -c funmod2.f90 -o funmod2.o
+mpifort $FFLAGS -c mkl_stubs.f90 -o mkl_stubs.o
+
+for VAR in seeding_only seeding_reduction_guards; do
+  mpifort $FFLAGS -I. -c "amica17_${VAR}.f90" -o "amica17_${VAR}.o"
+  mpifort -O3 -march=native -fopenmp funmod2.o mkl_stubs.o "amica17_${VAR}.o" \
+    -lflexiblas -o "amica17_${VAR}"
+  sha256sum "amica17_${VAR}"
+done
+```
+
+Recorded `fir` (`AMD EPYC 9655`) SHA-256 hashes (routed automatically by
+`slurm/parity/parity_campaign.sbatch` via `fortran_build_variant`):
+
+| Variant | Default Binary Name | Override Env Vars | `fir` SHA-256 |
+|---|---|---|---|
+| `all_four_changes` | `fortran/amica17` | `AMICA17_BIN` / `AMICA17_SHA_EXPECTED` | `a32f75f26dcd4e9d89e70482ef43dbec9a9ea51c0165712a5c843908b5d6589b` |
+| `seeding_only` | `fortran/amica17_seeding_only` | `AMICA17_SEEDING_ONLY_BIN` / `AMICA17_SEEDING_ONLY_SHA_EXPECTED` | `cee41f96f4819acfd5b74ee93b1b81dbe20f938dbba31f1eb5d87db311e4b9ec` |
+| `seeding_reduction_guards` | `fortran/amica17_seeding_reduction_guards` | `AMICA17_SEEDING_GUARDS_BIN` / `AMICA17_SEEDING_GUARDS_SHA_EXPECTED` | `7f1c683f581ae699e28546ac077e6519121faea9a0e0a634bc72fca487452d09` |
+
 ---
 
 ## 4. Running Parity Verification

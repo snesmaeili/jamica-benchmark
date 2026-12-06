@@ -4,16 +4,18 @@
 #
 # Execution discipline:
 #   * --nodes=1 --exclusive --mem=0 on fir EPYC 9655 (192 cores = 24 CCDs x 8 cores).
-#   * 4 parallel CPU implementations: jamica, pamica, pyamica, scott_huberty (AMICA-Python),
-#     each running with AMICA_THREADS=64 (3 runs per node, each pinned to 8 whole CCDs:
-#     0-63, 64-127, 128-191) via packed_node_runner.py --schedule pool --fill-idle-slots.
+#   * 5 parallel CPU implementations: jamica, jamica_mixed, pamica, pyamica, scott_huberty
+#     (AMICA-Python), each running with AMICA_THREADS=64 at 2 runs/node socket-isolated
+#     (Condition C, verified in fir 8680843: Slot 0 = 24-95 [NUMA 1-3], Slot 1 = 120-191
+#     [NUMA 5-7], 72-core mask with OMP_THREAD_LIMIT=64, --localalloc) via
+#     packed_node_runner.py --socket-isolated --schedule pool --fill-idle-slots.
 #   * Single-threaded Fortran AMICA 1.7 reference runs in its companion packed script
 #     submit_chunk_sweep_cpu_fortran.sh (T=1, 24 runs/node on dedicated CCDs across 2 nodes)
 #     so single-threaded runs never waste 63 idle cores per slot.
 #   * Blocks: 1024, 4096, 16384, 65536, 262144, 524288, 1048576 (only recordings strictly
 #     longer than the block — 20 of 25 exceed 1,048,576) and full batch (all 25).
-#   * All 25 subjects (--array=1-25, 1 subject/node -> 28-32 cells across 3 x 64-core slots
-#     -> ~3.0-4.5 h/node conservative, well under 8h cap).
+#   * All 25 subjects (--array=1-25, 1 subject/node -> 35-40 cells across 2 socket-isolated
+#     slots -> ~2.61 h/node mean, longest sub-02 ~3.29 h [1.35x] / 5.96 h [2.50x]; 06:00:00 cap).
 #   * NEVER splices archived Narval timings; all runs use frozen jamica 0820572 + pins.toml.
 #
 #SBATCH --job-name=jamica_sweep_cpu
@@ -22,7 +24,7 @@
 #SBATCH --nodes=1
 #SBATCH --exclusive
 #SBATCH --mem=0
-#SBATCH --time=10:00:00
+#SBATCH --time=06:00:00
 #SBATCH --array=1-25
 #SBATCH --output=%x-%A_%a.out
 #SBATCH --error=%x-%A_%a.err
@@ -74,7 +76,7 @@ SWEEP_IMPLS="${SWEEP_IMPLS:-jamica,jamica_mixed,pamica,pyamica,scott_huberty}"
 # Slowest blocks first so pool packing minimizes tail latency.
 CHUNKS="${SWEEP_CHUNKS:-1024,full,4096,1048576,524288,262144,16384,65536}"
 
-echo "=== Whole-node packed CPU block-size sweep on $(hostname) (sub-$(printf '%02d' "$SUBJ"), T=$AMICA_THREADS, 3x8-CCD slots) ==="
+echo "=== Whole-node packed CPU block-size sweep on $(hostname) (sub-$(printf '%02d' "$SUBJ"), T=$AMICA_THREADS, 2/node socket-isolated 24-95 & 120-191) ==="
 # Stage 1: build atomic cached .npz input for this subject once.
 srun --nodes=1 --ntasks=1 --cpu-bind=cores python chunk_sweep_cell.py \
     --dataset ds004505 --subject "$SUBJ" --input-level "${AMICA_INPUT_LEVEL:-bids}" \
@@ -144,6 +146,7 @@ PYGEN
 python "$SLURM_SUBMIT_DIR/../packed_node_runner.py" \
     --mode cpu \
     --threads "$AMICA_THREADS" \
+    --socket-isolated \
     --schedule pool \
     --warmup-manifest "$WARMUP_MANIFEST_JSON" \
     --manifest "$MANIFEST_JSON" \

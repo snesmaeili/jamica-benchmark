@@ -3,16 +3,20 @@
 #
 # Approved scope (Option (a) ONLY — full 8-block Option (b) is NOT implemented):
 #   * Both float64 (`jamica_numpy`) and mixed precision (`jamica_numpy_mixed`, dtype="mixed").
-#   * Split across 3 exclusive fir nodes (--array=0-2, --time=04:00:00) so EVERY task stays
-#     <= 70% of walltime cap (Item 4 70% rule):
-#       - Task 0: chunk_size="auto" ONLY (25 float64 + 25 mixed = 50 fits at 250 iters; ~2.1h = 52.5%)
-#       - Task 1: 65,536-block iter sweep float64 (`jamica_numpy`, 100 fits; ~2.71h = 67.8%)
-#       - Task 2: 65,536-block iter sweep mixed (`jamica_numpy_mixed`, 100 fits; ~2.03h = 50.8%)
+#   * Split across 5 exclusive fir nodes (--array=0-4, --time=09:00:00) at 2/node
+#     socket-isolated (Condition C: Slot 0 = 24-95 [NUMA 1-3], Slot 1 = 120-191 [NUMA 5-7],
+#     OMP_THREAD_LIMIT=64, --localalloc) anchored to 8732288+8662423 measured speeds
+#     (mean ~4.56h, longest Task 1 ~5.71h = 63.4% <= 70% of 09:00:00 cap):
+#       - Task 0: chunk_size="auto" ONLY (25 f64 + 25 mixed = 50 fits at 250 iters; ~4.94h)
+#       - Task 1: 65,536-block iter sweep f64 sub-01..13 (52 fits; ~5.71h)
+#       - Task 2: 65,536-block iter sweep f64 sub-14..25 (48 fits; ~5.20h)
+#       - Task 3: 65,536-block iter sweep mixed sub-01..13 (52 fits; ~3.63h)
+#       - Task 4: 65,536-block iter sweep mixed sub-14..25 (48 fits; ~3.31h)
 #
 # Execution discipline:
 #   * --account=rrg-kjerbi_cpu, --exclude=fc30620, --nodes=1 --ntasks=1 --cpus-per-task=192
 #     --exclusive --mem=0 on fir EPYC 9655.
-#   * AMICA_THREADS=64 (3 runs/node, each pinned to 8 whole CCDs: 0-63, 64-127, 128-191)
+#   * AMICA_THREADS=64 (2 runs/node socket-isolated via --socket-isolated: 24-95 & 120-191)
 #     matching the parallel CPU sweep layout, writing directly into the same study folder
 #     ($SWEEP_RESULTS_DIR/cpu/) under cauto_i250_r1/ and c65536_i{50,100,250,500}_r1/.
 #   * DO NOT SUBMIT until Hamza approves (sbatch --test-only only).
@@ -25,8 +29,8 @@
 #SBATCH --cpus-per-task=192
 #SBATCH --exclusive
 #SBATCH --mem=0
-#SBATCH --time=04:00:00
-#SBATCH --array=0-2
+#SBATCH --time=09:00:00
+#SBATCH --array=0-4
 #SBATCH --output=%x-%A_%a.out
 #SBATCH --error=%x-%A_%a.err
 set -o pipefail
@@ -53,18 +57,40 @@ case "$TASK_ID" in
         IMPLS="jamica_numpy,jamica_numpy_mixed"
         CHUNKS="auto"
         ITERS="250"
+        SUBJ_START=1
+        SUBJ_END=25
         ;;
     1)
-        MODE_TAG="iter65k_f64"
+        MODE_TAG="iter65k_f64_p1"
         IMPLS="jamica_numpy"
         CHUNKS="65536"
         ITERS="500,250,100,50"
+        SUBJ_START=1
+        SUBJ_END=13
         ;;
     2)
-        MODE_TAG="iter65k_mixed"
+        MODE_TAG="iter65k_f64_p2"
+        IMPLS="jamica_numpy"
+        CHUNKS="65536"
+        ITERS="500,250,100,50"
+        SUBJ_START=14
+        SUBJ_END=25
+        ;;
+    3)
+        MODE_TAG="iter65k_mixed_p1"
         IMPLS="jamica_numpy_mixed"
         CHUNKS="65536"
         ITERS="500,250,100,50"
+        SUBJ_START=1
+        SUBJ_END=13
+        ;;
+    4)
+        MODE_TAG="iter65k_mixed_p2"
+        IMPLS="jamica_numpy_mixed"
+        CHUNKS="65536"
+        ITERS="500,250,100,50"
+        SUBJ_START=14
+        SUBJ_END=25
         ;;
     *)
         echo "FATAL: unexpected SLURM_ARRAY_TASK_ID=${TASK_ID}" >&2
@@ -72,9 +98,9 @@ case "$TASK_ID" in
         ;;
 esac
 
-echo "=== Whole-node packed jamica NumPy CPU sweep Option (a) [$MODE_TAG: $IMPLS] on $(hostname) (25 subjects, T=$AMICA_THREADS, 3x8-CCD slots) ==="
-# Stage 1: ensure cached .npz inputs exist for all 25 ds004505 subjects.
-for SUBJ in $(seq 1 25); do
+echo "=== Whole-node packed jamica NumPy CPU sweep Option (a) [$MODE_TAG: $IMPLS sub-${SUBJ_START}..${SUBJ_END}] on $(hostname) (T=$AMICA_THREADS, 2/node socket-isolated 24-95 & 120-191) ==="
+# Stage 1: ensure cached .npz inputs exist for this task's subjects.
+for SUBJ in $(seq "$SUBJ_START" "$SUBJ_END"); do
     srun --nodes=1 --ntasks=1 --cpu-bind=cores python chunk_sweep_cell.py \
         --dataset ds004505 --subject "$SUBJ" --input-level "${AMICA_INPUT_LEVEL:-bids}" \
         --n-components 64 --device cpu --max-iter 250 \
@@ -86,11 +112,12 @@ mkdir -p "$TMP_WORK"
 MANIFEST_JSON="${TMP_WORK}/tasks_np_sweep_optA_${MODE_TAG}.json"
 WARMUP_MANIFEST_JSON="${TMP_WORK}/warmup_np_sweep_optA_${MODE_TAG}.json"
 
-python - "$MANIFEST_JSON" "$WARMUP_MANIFEST_JSON" "$IMPLS" "$CHUNKS" "$ITERS" "${AMICA_INPUT_LEVEL:-bids}" "$SWEEP_RESULTS_DIR" <<'PYGEN'
+python - "$MANIFEST_JSON" "$WARMUP_MANIFEST_JSON" "$IMPLS" "$CHUNKS" "$ITERS" "${AMICA_INPUT_LEVEL:-bids}" "$SWEEP_RESULTS_DIR" "$SUBJ_START" "$SUBJ_END" <<'PYGEN'
 import json, sys
 from pathlib import Path
 
-manifest_out, warmup_out, impls_s, chunks_s, iters_s, level, out_root = sys.argv[1:8]
+manifest_out, warmup_out, impls_s, chunks_s, iters_s, level, out_root, s_start_s, s_end_s = sys.argv[1:10]
+subj_start, subj_end = int(s_start_s), int(s_end_s)
 impls = [x.strip() for x in impls_s.split(",") if x.strip()]
 chunks = [x.strip() for x in chunks_s.split(",") if x.strip()]
 iters = sorted([int(x) for x in iters_s.split(",") if x.strip()], reverse=True)
@@ -101,7 +128,7 @@ cell_script = str(Path("chunk_sweep_cell.py").resolve())
 warmup_tasks = []
 for impl_idx, impl in enumerate(impls):
     warmup_tasks.append({
-        "task_id": f"warmup_sub01_{impl}",
+        "task_id": f"warmup_sub{subj_start:02d}_{impl}",
         "impl": impl,
         "impl_idx": impl_idx,
         "round_idx": 0,
@@ -109,7 +136,7 @@ for impl_idx, impl in enumerate(impls):
         "env": {"AMICA_IS_WARMUP": "1"},
         "cmd": [
             py_exe, cell_script,
-            "--dataset", "ds004505", "--subject", "1",
+            "--dataset", "ds004505", "--subject", str(subj_start),
             "--input-level", level, "--n-components", "64",
             "--device", "cpu", "--max-iter", "5", "--seed", "999",
             "--impls", impl, "--chunks", chunks[0], "--ladder-iters", "",
@@ -121,13 +148,13 @@ tasks = []
 idx = 0
 for it in iters:
     for ch in chunks:
-        for subj in range(1, 26):
+        for subj in range(subj_start, subj_end + 1):
             for impl in impls:
                 tasks.append({
                     "task_id": f"sub{subj:02d}_{impl}_c{ch}_i{it}",
                     "impl": impl,
-                    "impl_idx": idx % 3,
-                    "round_idx": idx // 3,
+                    "impl_idx": idx % 2,
+                    "round_idx": idx // 2,
                     "cmd": [
                         py_exe, cell_script,
                         "--dataset", "ds004505", "--subject", str(subj),
@@ -141,12 +168,13 @@ for it in iters:
 
 Path(warmup_out).write_text(json.dumps(warmup_tasks, indent=2), encoding="utf-8")
 Path(manifest_out).write_text(json.dumps(tasks, indent=2), encoding="utf-8")
-print(f"[submit_numpy_sweep_optA_cpu] generated {len(warmup_tasks)} warmup + {len(tasks)} timed 64-core NumPy tasks -> {manifest_out}")
+print(f"[submit_numpy_sweep_optA_cpu] generated {len(warmup_tasks)} warmup + {len(tasks)} timed 64-core socket-isolated NumPy tasks -> {manifest_out}")
 PYGEN
 
 python "$SLURM_SUBMIT_DIR/../packed_node_runner.py" \
     --mode cpu \
     --threads "$AMICA_THREADS" \
+    --socket-isolated \
     --schedule pool \
     --warmup-manifest "$WARMUP_MANIFEST_JSON" \
     --manifest "$MANIFEST_JSON" \

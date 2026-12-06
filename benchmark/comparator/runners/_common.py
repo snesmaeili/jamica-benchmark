@@ -176,6 +176,39 @@ def _git_checkout_commit(mod_file: str | Path) -> tuple[str | None, bool | None]
         return None, None
 
 
+def _pins_release_commit(dist_names: tuple[str, ...], version: str | None) -> str | None:
+    """Resolve upstream commit SHA from ``benchmark/cc_benchmark/pins.toml`` for a pinned PyPI wheel.
+
+    Returns the pinned ``commit`` ONLY when BOTH the normalized distribution name
+    AND the installed ``version`` match an exact release entry in ``pins.toml``
+    (e.g. ``pyamica==0.3.0 -> a8a4d7e0...``, ``amica-python==0.1.2 -> e15e1588...``).
+    Never guesses a commit for unpinned or version-mismatched packages.
+    """
+    if not version:
+        return None
+    pins_path = Path(__file__).resolve().parents[2] / "cc_benchmark" / "pins.toml"
+    if not pins_path.is_file():
+        return None
+    try:
+        import tomllib
+    except ImportError:  # Python < 3.11
+        return None
+    try:
+        data = tomllib.loads(pins_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    wanted = {_canonical_dist_key(n) for n in dist_names if n}
+    ver_clean = str(version).strip()
+    for venv in data.get("venv", []):
+        for pkg in venv.get("packages", []):
+            pname = _canonical_dist_key(str(pkg.get("name", "")))
+            pver = pkg.get("version")
+            pcommit = pkg.get("commit")
+            if pname in wanted and pver and pcommit and str(pver).strip() == ver_clean:
+                return str(pcommit)
+    return None
+
+
 def package_identity(*dist_names: str, module_name: str | None = None) -> dict[str, object]:
     """Return package version/commit provenance safely.
 
@@ -260,11 +293,20 @@ def package_identity(*dist_names: str, module_name: str | None = None) -> dict[s
             commit = git_commit
             dirty = git_dirty
 
+    commit_source: str | None = None
+    if commit is None and version:
+        pinned_sha = _pins_release_commit(dist_names, version)
+        if pinned_sha is not None:
+            commit = pinned_sha
+            commit_source = "pins.toml"
+
     out: dict[str, object] = {
         "package_version": version,
         "package_commit": commit,
         "package_commit_dirty": dirty,
     }
+    if commit_source is not None:
+        out["package_commit_source"] = commit_source
     if amica_src_ignored_reason is not None:
         out["amica_src_ignored_reason"] = amica_src_ignored_reason
     return out
@@ -1040,8 +1082,28 @@ class JamicaFitProbe:
 
 def write_result(output_path: str, result: dict) -> None:
     # Version-stamp every result at this single choke point so all runners
-    # emit a uniform, auditable provenance block, is_warmup, and timing_valid tags.
-    result.setdefault("provenance", stack_provenance())
+    # emit a uniform, auditable provenance block, slot/socket metadata,
+    # benchmark_commit, is_warmup, and timing_valid tags.
+    prov = result.setdefault("provenance", stack_provenance())
+    bench_commit = (prov.get("harness_commit") if isinstance(prov, dict) else None) or _detect_harness_commit()
+    result.setdefault("benchmark_commit", bench_commit)
+
+    raw_slot = os.environ.get("AMICA_PACKED_SLOT_ID")
+    if raw_slot is not None and raw_slot.strip() != "":
+        result.setdefault("slot_id", int(raw_slot) if raw_slot.strip().isdigit() else raw_slot.strip())
+    raw_cpulist = os.environ.get("AMICA_PACKED_CPU_RANGE")
+    if raw_cpulist is not None and raw_cpulist.strip() != "":
+        result.setdefault("numactl_cpulist", raw_cpulist.strip())
+    raw_sock = os.environ.get("AMICA_PACKED_SOCKET")
+    if raw_sock is not None and raw_sock.strip() != "":
+        result.setdefault("socket", int(raw_sock) if raw_sock.strip().isdigit() else raw_sock.strip())
+    raw_np = os.environ.get("AMICA_PACKED_NUMA_POLICY")
+    if raw_np is not None and raw_np.strip() != "":
+        result.setdefault("numa_policy", raw_np.strip())
+    raw_nn = os.environ.get("AMICA_PACKED_NUMA_NODES")
+    if raw_nn is not None and raw_nn.strip() != "":
+        result.setdefault("numa_nodes", raw_nn.strip())
+
     result.setdefault(
         "is_warmup",
         bool(_LAST_IS_WARMUP or os.environ.get("AMICA_IS_WARMUP", "0").strip() == "1"),

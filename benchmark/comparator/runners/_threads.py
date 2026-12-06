@@ -150,6 +150,35 @@ def configure_torch_threads(torch_mod: Any, n_threads: int) -> None:
             pass
 
 
+def format_cpu_affinity_list(cpus: Any | None = None) -> str | None:
+    """Return a compact Linux CPU-list string (e.g. ``'0-63'`` or ``'0-3,8-11'``).
+
+    When ``cpus`` is ``None``, queries ``os.sched_getaffinity(0)``; returns
+    ``None`` on platforms without ``sched_getaffinity`` (e.g. macOS/Windows).
+    """
+    if cpus is None:
+        get_aff = getattr(os, "sched_getaffinity", None)
+        if get_aff is None:
+            return None
+        try:
+            cpus = get_aff(0)
+        except Exception:
+            return None
+    ordered = sorted({int(c) for c in cpus})
+    if not ordered:
+        return ""
+    ranges: list[str] = []
+    start = prev = ordered[0]
+    for c in ordered[1:]:
+        if c == prev + 1:
+            prev = c
+        else:
+            ranges.append(f"{start}-{prev}" if prev > start else str(start))
+            start = prev = c
+    ranges.append(f"{start}-{prev}" if prev > start else str(start))
+    return ",".join(ranges)
+
+
 def _parse_proc_stat(stat_text: str) -> tuple[str | None, str | None, int | None]:
     """Parse ``(comm, state, ppid)`` from a Linux ``/proc/<pid>/stat`` line."""
     lp = stat_text.find("(")

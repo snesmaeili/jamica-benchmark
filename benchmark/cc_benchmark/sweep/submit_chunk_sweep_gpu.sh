@@ -27,7 +27,7 @@
 #SBATCH --array=1-25
 #SBATCH --output=%x-%A_%a.out
 #SBATCH --error=%x-%A_%a.err
-set -o pipefail
+set -euo pipefail
 
 cd "$SLURM_SUBMIT_DIR"          # benchmark/cc_benchmark/sweep/
 source ../tamia_env.sh || exit 1
@@ -182,5 +182,12 @@ python "$SLURM_SUBMIT_DIR/../packed_node_runner.py" \
     --log-dir "${SWEEP_RESULTS_DIR}/gpu/slot_logs_sub$(printf '%02d' "$SUBJ")" \
     --tmp-root "$TMP_WORK" \
     --fill-idle-slots
+
+# Final output-count gate: verify exact expected non-error timed JSON count (40 for >1M subjects, 35 for <=1M).
+JAX_PLATFORMS=cpu python chunk_sweep_cell.py \
+    --dataset ds004505 --subject "$SUBJ" --input-level "${AMICA_INPUT_LEVEL:-bids}" \
+    --n-components 64 --device gpu --max-iter 3000 \
+    --impls "$SWEEP_IMPLS" --chunks "$CHUNKS" --out-root "$SWEEP_RESULTS_DIR" \
+    --verify-outputs
 
 echo "=== DONE TamIA GPU block-size sweep sub-$(printf '%02d' "$SUBJ"). Cells under $SWEEP_RESULTS_DIR/gpu/ ==="

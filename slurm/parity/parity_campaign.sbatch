@@ -21,9 +21,41 @@ set -u
 
 PARITY_MANIFEST="${PARITY_MANIFEST:-$REPO_ROOT/manifests/parity_cells.csv}"
 PARITY_OUTPUT_DIR="${PARITY_OUTPUT_DIR:-$AMICA_RESULTS_DIR/parity/cells}"
-AMICA17_BIN="${AMICA17_BIN:-${AMICA_FORTRAN_BIN:-$REPO_ROOT/fortran/amica17}}"
+TASK_IDX="${SLURM_ARRAY_TASK_ID:?SLURM_ARRAY_TASK_ID must be set}"
+
+# Route each task to its manifest-specified Fortran build variant binary & SHA-256.
+BUILD_VARIANT="$(python - "$PARITY_MANIFEST" "$TASK_IDX" <<'PYVAR'
+import csv, sys
+with open(sys.argv[1], newline="", encoding="utf-8") as fh:
+    rows = list(csv.DictReader(fh))
+idx = int(sys.argv[2])
+if idx < 1 or idx > len(rows):
+    raise SystemExit(f"task index {idx} out of range 1..{len(rows)}")
+print((rows[idx - 1].get("fortran_build_variant") or "all_four_changes").strip())
+PYVAR
+)"
+
+case "$BUILD_VARIANT" in
+    all_four_changes|"")
+        AMICA17_BIN="${AMICA17_BIN:-${AMICA_FORTRAN_BIN:-$REPO_ROOT/fortran/amica17}}"
+        AMICA17_SHA_EXPECTED="${AMICA17_SHA_EXPECTED:-$(python "$REPO_ROOT/benchmark/cc_benchmark/check_env.py" fortran-sha)}"
+        ;;
+    seeding_only)
+        AMICA17_BIN="${AMICA17_SEEDING_ONLY_BIN:-$REPO_ROOT/fortran/amica17_seeding_only}"
+        AMICA17_SHA_EXPECTED="${AMICA17_SEEDING_ONLY_SHA_EXPECTED:-cee41f96f4819acfd5b74ee93b1b81dbe20f938dbba31f1eb5d87db311e4b9ec}"
+        ;;
+    seeding_reduction_guards)
+        AMICA17_BIN="${AMICA17_SEEDING_GUARDS_BIN:-$REPO_ROOT/fortran/amica17_seeding_reduction_guards}"
+        AMICA17_SHA_EXPECTED="${AMICA17_SEEDING_GUARDS_SHA_EXPECTED:-7f1c683f581ae699e28546ac077e6519121faea9a0e0a634bc72fca487452d09}"
+        ;;
+    *)
+        echo "FATAL: unsupported fortran_build_variant='$BUILD_VARIANT' for task $TASK_IDX" >&2
+        exit 1
+        ;;
+esac
 export AMICA17_BIN
-export AMICA17_SHA_EXPECTED="${AMICA17_SHA_EXPECTED:-$(python "$REPO_ROOT/benchmark/cc_benchmark/check_env.py" fortran-sha)}"
+export AMICA17_SHA_EXPECTED
+echo "=== parity_campaign task=${TASK_IDX} variant=${BUILD_VARIANT} bin=${AMICA17_BIN} sha=${AMICA17_SHA_EXPECTED} ==="
 
 # Deterministic single-thread policy for parity runs (R3-06)
 export OMP_NUM_THREADS=1

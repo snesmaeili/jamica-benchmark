@@ -122,7 +122,10 @@ def manifest_rows():
         "max_iter": 100,
         "fortran_build_variant": "all_four_changes",
     }
-    # 26..27: Additional Fortran build-variant checks (seeding_only, seeding_reduction_guards)
+    # 26..27: Additional Fortran build-variant checks (seeding_only, seeding_reduction_guards).
+    # Both variants omit Fix #3 (comp_list initialization under fix_init=1), which causes
+    # upstream AMICA 1.7 to segfault/produce invalid matrices when fix_init=1 (verified in
+    # fir job 8657449). Matches the paper's patch-sensitivity protocol (fix_init=0, 2000 iters).
     for variant in ("seeding_only", "seeding_reduction_guards"):
         yield {
             "cell_id": f"single_K3_newton_build_{variant}",
@@ -132,7 +135,7 @@ def manifest_rows():
             "num_mix": 3,
             "do_newton": 1,
             "do_reject": 0,
-            "fix_init": 1,
+            "fix_init": 0,
             "shared_sphere": 1,
             "pcakeep": 6,
             "device": "cpu",

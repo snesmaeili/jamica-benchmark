@@ -560,6 +560,16 @@ def main() -> None:
         "seeds": seeds,
         "execution_order": args.execution_order,
         "agreement_mode": bool(args.agreement_mode),
+        "gpu_speed_metric": (
+            "steady_iter_s_and_iter_budget_slope"
+            if (args.amica_device == "gpu" or args.competitor_device == "gpu")
+            else None
+        ),
+        "fit_time_s_label": (
+            "total_fit_time_includes_jax_compilation"
+            if (args.amica_device == "gpu" or args.competitor_device == "gpu")
+            else "total_fit_time"
+        ),
         "results": {},
         "aggregated": {},
         "pairwise_W_correlation": {},
