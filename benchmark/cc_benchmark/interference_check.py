@@ -674,6 +674,10 @@ def main() -> int:
                     help="Optional CCD stride per CPU slot (e.g. 1 with --threads 1 -> 24 single-core CCD slots)")
     ap.add_argument("--socket-isolated", action="store_true",
                     help="Place 1 CPU slot per physical socket (e.g. --threads 64 -> slot 0: 24-95, slot 1: 120-191)")
+    ap.add_argument("--numa-policy", choices=("localalloc", "interleave"), default="localalloc",
+                    help="NUMA memory policy for CPU numactl wrapper (default: localalloc; interleave spans slot NUMA nodes)")
+    ap.add_argument("--seed-offset", type=int, default=0,
+                    help="Integer offset added to round index for fit RNG seed (default: 0)")
     ap.add_argument("--mixed-peers", action="store_true",
                     help="Run the other implementations from --impls simultaneously on peer slots (rotating target slots across impls & rounds)")
     ap.add_argument("--target-slots", default=None,
@@ -703,6 +707,7 @@ def main() -> int:
             total_cores=args.total_cores or 192,
             ccd_stride=args.ccd_stride,
             socket_isolated=args.socket_isolated,
+            mem_policy=args.numa_policy,
         )
     else:
         slots = build_gpu_pinning_map(
@@ -724,6 +729,8 @@ def main() -> int:
                     "cpu_range": tslot.cpu_range,
                     "ccd": tslot.ccd,
                     "numa_node": tslot.numa_node,
+                    "numa_nodes": tslot.numa_nodes,
+                    "numa_policy": tslot.mem_policy,
                     "socket": tslot.socket,
                     "gpu_id": tslot.gpu_id,
                     "peer_impls": mixed_peer_list,
@@ -843,7 +850,7 @@ def main() -> int:
                     max_iter=args.max_iter,
                     mne_max_iter=args.mne_max_iter,
                     n_mix=args.n_mix,
-                    seed=r,
+                    seed=r + args.seed_offset,
                     peer_impls=mixed_peer_list,
                     threads=args.threads,
                 )

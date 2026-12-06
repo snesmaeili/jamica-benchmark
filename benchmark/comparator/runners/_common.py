@@ -1097,6 +1097,12 @@ def write_result(output_path: str, result: dict) -> None:
     raw_sock = os.environ.get("AMICA_PACKED_SOCKET")
     if raw_sock is not None and raw_sock.strip() != "":
         result.setdefault("socket", int(raw_sock) if raw_sock.strip().isdigit() else raw_sock.strip())
+    raw_np = os.environ.get("AMICA_PACKED_NUMA_POLICY")
+    if raw_np is not None and raw_np.strip() != "":
+        result.setdefault("numa_policy", raw_np.strip())
+    raw_nn = os.environ.get("AMICA_PACKED_NUMA_NODES")
+    if raw_nn is not None and raw_nn.strip() != "":
+        result.setdefault("numa_nodes", raw_nn.strip())
 
     result.setdefault(
         "is_warmup",

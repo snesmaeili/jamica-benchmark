@@ -2701,6 +2701,93 @@ def test_chunk_sweep_gpu_set_euo_and_output_count_gate(tmp_path):
     assert rep_miss1["ok"] is False and rep_miss1["expected"] == 40 and rep_miss1["valid"] == 39
 
 
+def test_numa_interleave_policy_for_condition_c_slots_and_interference_dry_run(tmp_path, monkeypatch):
+    """Condition C --numa-policy interleave emits --interleave=1-3 (slot 0) and --interleave=5-7 (slot 1)."""
+    pnr = _load_mod("_prb_pnr_interleave", CC_BENCH / "packed_node_runner.py")
+    common = _load_mod("_prb_common_interleave", RUNNERS / "_common.py")
+
+    slots_l = pnr.build_cpu_pinning_map(threads_per_run=64, socket_isolated=True, mem_policy="localalloc")
+    slots_i = pnr.build_cpu_pinning_map(threads_per_run=64, socket_isolated=True, mem_policy="interleave")
+    assert (slots_i[0].cpu_range, slots_i[0].numa_nodes, slots_i[0].mem_policy) == ("24-95", "1-3", "interleave")
+    assert (slots_i[1].cpu_range, slots_i[1].numa_nodes, slots_i[1].mem_policy) == ("120-191", "5-7", "interleave")
+    assert pnr.build_pin_prefix(slots_l[0], has_numactl=True) == ["numactl", "--physcpubind=24-95", "--localalloc"]
+    assert pnr.build_pin_prefix(slots_i[0], has_numactl=True) == ["numactl", "--physcpubind=24-95", "--interleave=1-3"]
+    assert pnr.build_pin_prefix(slots_i[1], has_numactl=True) == ["numactl", "--physcpubind=120-191", "--interleave=5-7"]
+
+    env_i = pnr.build_slot_env(slots_i[1], {}, tmp_root=tmp_path / "tmp")
+    assert env_i["AMICA_PACKED_NUMA_POLICY"] == "interleave"
+    assert env_i["AMICA_PACKED_NUMA_NODES"] == "5-7"
+    assert "OMP_PROC_BIND" not in env_i and "OMP_PLACES" not in env_i and "GOMP_SPINCOUNT" not in env_i
+
+    monkeypatch.setenv("AMICA_PACKED_NUMA_POLICY", "interleave")
+    monkeypatch.setenv("AMICA_PACKED_NUMA_NODES", "5-7")
+    out_j = tmp_path / "res_i.json"
+    common.write_result(str(out_j), {"implementation": "pyamica_torch", "fit_time_s": 1.0, "peak_rss_gb": 1.0})
+    doc = json.loads(out_j.read_text(encoding="utf-8"))
+    assert doc["numa_policy"] == "interleave" and doc["numa_nodes"] == "5-7"
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(CC_BENCH / "interference_check.py"),
+            "--mode", "cpu", "--threads", "64", "--socket-isolated",
+            "--numa-policy", "interleave", "--seed-offset", "4",
+            "--impls", "pyamica_torch,pamica_torch", "--loads", "alone",
+            "--n-repeats", "2", "--target-slots", "0,1",
+            "--out-dir", str(tmp_path / "ic_i"), "--dry-run",
+        ],
+        capture_output=True, text=True, check=True,
+    )
+    payload = json.loads(proc.stdout)
+    assert all(p["numa_policy"] == "interleave" for p in payload["plan"])
+    assert [p["numa_nodes"] for p in payload["plan"][:2]] == ["1-3", "5-7"]
+
+
+def test_submit_jax_gpu_synthetic_per_budget_outdir_and_collision_guard(tmp_path):
+    """submit_jax_gpu_synthetic.sh isolates output dirs by jax_gpu max_iter and refuses collisions."""
+    synth_dir = REPO / "benchmark" / "mne_synthetic"
+    sh_path = synth_dir / "submit_jax_gpu_synthetic.sh"
+    sh_txt = sh_path.read_text(encoding="utf-8")
+    assert "set -euo pipefail" in sh_txt
+    assert "PYDIR" in sh_txt and "PYGUARD" in sh_txt
+
+    # Extract and execute the PYDIR snippet directly against both configs
+    pydir_src = sh_txt.split("<<'PYDIR'\n", 1)[1].split("\nPYDIR", 1)[0]
+    pyguard_src = sh_txt.split("<<'PYGUARD'\n", 1)[1].split("\nPYGUARD", 1)[0]
+
+    def _run_pydir(cfg_rel: str, override: str) -> tuple[int, str]:
+        res = subprocess.run(
+            [sys.executable, "-c", pydir_src, str(synth_dir / cfg_rel), override, "testuser"],
+            capture_output=True, text=True, check=True,
+        )
+        mi_s, out_s = res.stdout.strip().split(" ", 1)
+        return int(mi_s), out_s
+
+    mi3, out3 = _run_pydir("configs/benchmark.json", "")
+    mi10, out10 = _run_pydir("configs/benchmark_amica10k.json", "")
+    assert mi3 == 3000 and out3.endswith("/results/synthetic")
+    assert mi10 == 10000 and out10.endswith("/results/synthetic_amica10k")
+    assert out3 != out10
+
+    # Even if a shared base override (.../results/synthetic) is exported, 10k redirects to synthetic_amica10k
+    mi10_ov, out10_ov = _run_pydir("configs/benchmark_amica10k.json", str(tmp_path / "results" / "synthetic"))
+    assert mi10_ov == 10000 and out10_ov == str(tmp_path / "results" / "synthetic_amica10k")
+    mi3_ov, out3_ov = _run_pydir("configs/benchmark.json", str(tmp_path / "results" / "synthetic"))
+    assert mi3_ov == 3000 and out3_ov == str(tmp_path / "results" / "synthetic")
+
+    # Collision guard refuses mismatched existing synth_*.json and accepts matching max_iter
+    d = tmp_path / "guard_dir"
+    d.mkdir()
+    (d / "synth_clean_seed-0101_jax_gpu.json").write_text(
+        json.dumps({"jax_gpu": {"max_iter": 10000}}), encoding="utf-8"
+    )
+    bad = subprocess.run([sys.executable, "-c", pyguard_src, str(d), "3000"], capture_output=True, text=True)
+    assert bad.returncode == 1 and "refusing to overwrite" in bad.stderr
+    ok = subprocess.run([sys.executable, "-c", pyguard_src, str(d), "10000"], capture_output=True, text=True)
+    assert ok.returncode == 0
+
+
+
 
 
 

@@ -65,12 +65,22 @@ class SlotSpec:
     numa_node: int | None = None
     socket: int | None = None
     gpu_id: int | None = None
+    numa_nodes: str | None = None
+    mem_policy: str = "localalloc"
 
     @property
     def cpu_range(self) -> str:
         if self.cpu_start == self.cpu_end:
             return str(self.cpu_start)
         return f"{self.cpu_start}-{self.cpu_end}"
+
+
+def _numa_span(cpu_start: int, cpu_end: int, cores_per_numa: int) -> str | None:
+    if cores_per_numa <= 0:
+        return None
+    n0 = int(cpu_start) // int(cores_per_numa)
+    n1 = int(cpu_end) // int(cores_per_numa)
+    return str(n0) if n0 == n1 else f"{n0}-{n1}"
 
 
 def build_cpu_pinning_map(
@@ -82,6 +92,7 @@ def build_cpu_pinning_map(
     ccds_per_socket: int = FIR_CCDS_PER_SOCKET,
     ccd_stride: int | None = None,
     socket_isolated: bool = False,
+    mem_policy: str = "localalloc",
 ) -> list[SlotSpec]:
     """Build deterministic CCD-aligned CPU pinning slots for a whole fir node.
 
@@ -102,12 +113,15 @@ def build_cpu_pinning_map(
         CCD (cores ``0, 8, 16, ..., 184``; each gets a dedicated 32 MiB L3).
     """
     t = int(threads_per_run)
+    if mem_policy not in ("localalloc", "interleave"):
+        raise ValueError(f"Unsupported mem_policy={mem_policy!r}; expected 'localalloc' or 'interleave'")
     if t < 1 or total_cores < t or total_cores % ccd_size != 0:
         raise ValueError(
             f"Invalid CPU layout parameters: threads_per_run={t}, total_cores={total_cores}, ccd_size={ccd_size}"
         )
 
     n_ccds = total_cores // ccd_size
+    cores_per_numa_all = ccds_per_numa * ccd_size
     out: list[SlotSpec] = []
 
     if socket_isolated:
@@ -117,7 +131,7 @@ def build_cpu_pinning_map(
                 f"(expected None or ccds_per_socket={ccds_per_socket})"
             )
         cores_per_socket = ccds_per_socket * ccd_size
-        cores_per_numa = ccds_per_numa * ccd_size
+        cores_per_numa = cores_per_numa_all
         if t > cores_per_socket:
             raise ValueError(
                 f"Socket-isolated threads_per_run={t} exceeds cores_per_socket={cores_per_socket}"
@@ -127,7 +141,7 @@ def build_cpu_pinning_map(
         # free per socket (e.g. T=64 on 96-core socket with 24-core NUMA -> 72
         # cores remaining across NUMA 1..3 / NUMA 5..7), assign the upper 3 full
         # NUMA domains (24-95 on S0, 120-191 on S1) while keeping threads=t
-        # (OMP_THREAD_LIMIT=64) and --localalloc.
+        # (OMP_THREAD_LIMIT=64) and mem_policy (--localalloc or --interleave=1-3/5-7).
         use_numa_headroom = (cores_per_socket - cores_per_numa) >= t and cores_per_numa > 0
         for s in range(n_sockets):
             sock_base = s * cores_per_socket
@@ -156,6 +170,8 @@ def build_cpu_pinning_map(
                     numa_node=numa_node,
                     socket=socket,
                     gpu_id=None,
+                    numa_nodes=_numa_span(cpu_start, cpu_end, cores_per_numa),
+                    mem_policy=mem_policy,
                 )
             )
         return out
@@ -189,6 +205,8 @@ def build_cpu_pinning_map(
                     numa_node=numa_node,
                     socket=socket,
                     gpu_id=None,
+                    numa_nodes=_numa_span(cpu_start, cpu_end, cores_per_numa_all),
+                    mem_policy=mem_policy,
                 )
             )
         return out
@@ -218,6 +236,8 @@ def build_cpu_pinning_map(
                     numa_node=numa_node,
                     socket=socket,
                     gpu_id=None,
+                    numa_nodes=_numa_span(cpu_start, cpu_end, cores_per_numa_all),
+                    mem_policy=mem_policy,
                 )
             )
         return out
@@ -247,6 +267,8 @@ def build_cpu_pinning_map(
                 numa_node=numa_node,
                 socket=socket,
                 gpu_id=None,
+                numa_nodes=_numa_span(cpu_start, cpu_end, cores_per_numa_all),
+                mem_policy=mem_policy,
             )
         )
     return out
@@ -383,6 +405,8 @@ def build_pin_prefix(
     if has_taskset is None:
         has_taskset = shutil.which("taskset") is not None
     if slot.mode == "cpu" and has_numactl:
+        if slot.mem_policy == "interleave" and slot.numa_nodes:
+            return ["numactl", f"--physcpubind={slot.cpu_range}", f"--interleave={slot.numa_nodes}"]
         return ["numactl", f"--physcpubind={slot.cpu_range}", "--localalloc"]
     if has_taskset:
         return ["taskset", "-c", slot.cpu_range]
@@ -421,6 +445,10 @@ def build_slot_env(
     if slot.socket is not None:
         env["AMICA_PACKED_SOCKET"] = str(slot.socket)
     env["AMICA_PACKED_MODE"] = slot.mode
+    if slot.mode == "cpu":
+        env["AMICA_PACKED_NUMA_POLICY"] = slot.mem_policy
+        if slot.numa_nodes is not None:
+            env["AMICA_PACKED_NUMA_NODES"] = slot.numa_nodes
 
     if slot.mode == "cpu":
         t_str = str(slot.threads)
@@ -1035,6 +1063,8 @@ def main() -> int:
                     help="Optional CCD stride per CPU slot (e.g. 1 with --threads 1 -> 24 slots, 1 core/CCD)")
     ap.add_argument("--socket-isolated", action="store_true",
                     help="Place 1 CPU slot per physical socket (e.g. --threads 64 -> 24-95 on S0, 120-191 on S1)")
+    ap.add_argument("--numa-policy", choices=("localalloc", "interleave"), default="localalloc",
+                    help="NUMA memory policy for CPU numactl wrapper (default: localalloc; interleave spans each slot's NUMA domains)")
     ap.add_argument("--total-cores", type=int, default=None)
     ap.add_argument("--ccd-size", type=int, default=FIR_CCD_SIZE)
     ap.add_argument("--n-gpus", type=int, default=TAMIA_N_GPUS)
@@ -1060,6 +1090,7 @@ def main() -> int:
             ccd_size=args.ccd_size,
             ccd_stride=args.ccd_stride,
             socket_isolated=args.socket_isolated,
+            mem_policy=args.numa_policy,
         )
     else:
         slots = build_gpu_pinning_map(
