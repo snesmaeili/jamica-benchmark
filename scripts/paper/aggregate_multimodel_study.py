@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""Aggregate the 7-substudy multi-model campaign into ``multimodel/aggregated/``.
+"""Aggregate the 6 real/surrogate multi-model cohorts into ``multimodel_per_fit.csv``.
 
 Covers all 6 real/surrogate cohorts (``mmbench_ds004504``, ``mmbench_ds004505``,
 ``mmbench_ds004505_ch19``, ``mmbench_ds004621``, ``mmbench_ds004504_surr``,
-``mmbench_ds004505_surr``) plus the 10-seed ``synthetic/`` control study.
+``mmbench_ds004505_surr``).
 
-Outputs:
-  * ``multimodel_per_fit.csv``
-  * ``multimodel_cohort_summary.csv``
-  * ``multimodel_synthetic_summary.csv``
+Output:
+  * ``<out_dir>/multimodel_per_fit.csv``
 """
 from __future__ import annotations
 
@@ -16,7 +14,6 @@ import argparse
 import csv
 import json
 import re
-from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -31,7 +28,7 @@ REAL_SUBSTUDIES = (
 )
 
 NPZ_RE = re.compile(
-    r"^mmbench_(?P<ds>ds\d+)(?:_ch\d+)?_(?P<subject>sub-\d+)_N(?P<ncomp>\d+)_M(?P<M>\d+)(?P<surr>_surr[a-z]+)?\.npz$"
+    r"^mmbench_(?P<ds>ds\d+)(?:_ch\d+)?_(?P<subject>sub-\d+)_N(?P<ncomp>\d+)_M(?P<M>\d+)(?:_tentwenty)?(?P<surr>_surr[a-z]+)?\.npz$"
 )
 
 
@@ -95,70 +92,6 @@ def load_real_multimodel(mm_root: Path) -> list[dict]:
     return rows
 
 
-def summarize_real_multimodel(per_fit: list[dict]) -> list[dict]:
-    """Aggregate median/IQR log-likelihood and delta-LL vs M=1 per ``(cohort, M)``."""
-    m1_ll: dict[tuple[str, str], float] = {}
-    for r in per_fit:
-        if r["M"] == 1 and r["ll_final"] is not None:
-            m1_ll[(r["cohort"], r["subject"])] = float(r["ll_final"])
-
-    grouped: dict[tuple[str, int], list[dict]] = defaultdict(list)
-    for r in per_fit:
-        grouped[(r["cohort"], r["M"])].append(r)
-
-    out: list[dict] = []
-    for (cohort, M), rs in sorted(grouped.items()):
-        lls = [r["ll_final"] for r in rs if r["ll_final"] is not None]
-        dlls = [
-            r["ll_final"] - m1_ll[(cohort, r["subject"])]
-            for r in rs
-            if r["ll_final"] is not None and (cohort, r["subject"]) in m1_ll
-        ]
-        neffs = [r["effective_models"] for r in rs if r["effective_models"] is not None]
-        conv = [bool(r["converged"]) for r in rs if r["converged"] is not None]
-        out.append({
-            "cohort": cohort,
-            "M": M,
-            "n_fits": len(rs),
-            "n_subjects": len({r["subject"] for r in rs}),
-            "ll_median": float(np.median(lls)) if lls else None,
-            "ll_iqr": float(np.percentile(lls, 75) - np.percentile(lls, 25)) if lls else None,
-            "delta_ll_vs_M1_median": float(np.median(dlls)) if dlls else None,
-            "delta_ll_vs_M1_iqr": float(np.percentile(dlls, 75) - np.percentile(dlls, 25)) if dlls else None,
-            "effective_models_median": float(np.median(neffs)) if neffs else None,
-            "converged_rate": (sum(conv) / len(conv)) if conv else None,
-        })
-    return out
-
-
-def load_synthetic_multimodel(mm_root: Path) -> list[dict]:
-    """Parse ``synthetic/seed*/synthetic_summary.json`` into tidy rows."""
-    synth_root = mm_root / "synthetic"
-    if not synth_root.is_dir():
-        return []
-    rows: list[dict] = []
-    for sp in sorted(synth_root.glob("seed*/synthetic_summary.json")):
-        seed_label = sp.parent.name
-        d = json.loads(sp.read_text(encoding="utf-8"))
-        for regime_key, regime_name in (("stationary_by_H", "stationary"), ("non_stationary_by_H", "non_stationary")):
-            block = d.get(regime_key) or {}
-            if isinstance(block, dict):
-                for h_key, vals in sorted(block.items(), key=lambda kv: int(str(kv[0]))):
-                    if not isinstance(vals, dict):
-                        continue
-                    rows.append({
-                        "seed": seed_label,
-                        "regime": regime_name,
-                        "H": int(str(h_key)),
-                        "ll_final": vals.get("ll_final"),
-                        "delta_ll": vals.get("delta_ll"),
-                        "sir_db": vals.get("sir_db", vals.get("sir")),
-                        "map_error": vals.get("map_error", vals.get("matched_map_error")),
-                        "recovered": vals.get("recovered"),
-                    })
-    return rows
-
-
 def _write_csv(path: Path, fieldnames: list[str], rows: list[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as fh:
@@ -170,14 +103,11 @@ def _write_csv(path: Path, fieldnames: list[str], rows: list[dict]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--mm-root", type=Path, required=True, help="Root of multimodel results (contains mmbench_* and synthetic/)")
+    ap.add_argument("--mm-root", type=Path, required=True, help="Root of multimodel results (contains mmbench_*)")
     ap.add_argument("--out-dir", type=Path, required=True, help="Output aggregated directory")
     args = ap.parse_args(argv)
 
     per_fit = load_real_multimodel(args.mm_root)
-    summary = summarize_real_multimodel(per_fit)
-    synth = load_synthetic_multimodel(args.mm_root)
-
     _write_csv(
         args.out_dir / "multimodel_per_fit.csv",
         [
@@ -185,19 +115,6 @@ def main(argv: list[str] | None = None) -> int:
             "effective_models", "fit_time_s", "converged", "harness_commit", "jamica_commit", "file",
         ],
         per_fit,
-    )
-    _write_csv(
-        args.out_dir / "multimodel_cohort_summary.csv",
-        [
-            "cohort", "M", "n_fits", "n_subjects", "ll_median", "ll_iqr",
-            "delta_ll_vs_M1_median", "delta_ll_vs_M1_iqr", "effective_models_median", "converged_rate",
-        ],
-        summary,
-    )
-    _write_csv(
-        args.out_dir / "multimodel_synthetic_summary.csv",
-        ["seed", "regime", "H", "ll_final", "delta_ll", "sir_db", "map_error", "recovered"],
-        synth,
     )
     return 0
 
