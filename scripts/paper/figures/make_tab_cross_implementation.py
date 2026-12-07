@@ -53,7 +53,7 @@ REQUIRED_SLOPE_COLS = (
     "headline_fit_time_s",
     "ms_per_iter_ols",
     "peak_rss_gb",
-    "peak_vram_gb",
+    "nvml_peak_vram_gb",
     "abs_ll_diff_vs_ref",
     "worst_matched_corr_vs_ref",
 )
@@ -142,7 +142,7 @@ def load_slopes(slopes_csv: Path) -> dict[tuple[str, str], dict[str, dict[str, d
                 "headline_fit_time_s": _parse_float(row["headline_fit_time_s"], "headline_fit_time_s", slopes_csv),
                 "ms_per_iter_ols": _parse_float(row["ms_per_iter_ols"], "ms_per_iter_ols", slopes_csv),
                 "peak_rss_gb": _parse_float(row["peak_rss_gb"], "peak_rss_gb", slopes_csv),
-                "peak_vram_gb": _parse_float(row["peak_vram_gb"], "peak_vram_gb", slopes_csv),
+                "nvml_peak_vram_gb": _parse_float(row["nvml_peak_vram_gb"], "nvml_peak_vram_gb", slopes_csv),
                 "abs_ll_diff_vs_ref": _parse_float(row["abs_ll_diff_vs_ref"], "abs_ll_diff_vs_ref", slopes_csv),
                 "worst_matched_corr_vs_ref": _parse_float(
                     row["worst_matched_corr_vs_ref"], "worst_matched_corr_vs_ref", slopes_csv
@@ -223,8 +223,13 @@ def build_rows(
         rss = f"${rec['peak_rss_gb']:.2f}$"
 
         if vram:
-            v = rec["peak_vram_gb"]
-            vram_cell = f"${v:.2f}$" if v is not None else "--"
+            v = rec["nvml_peak_vram_gb"]
+            if v is None:
+                raise ValueError(
+                    f"{source_path}: missing required 'nvml_peak_vram_gb' value for GPU row "
+                    f"{context_tag or 'gpu'}/{impl!r}"
+                )
+            vram_cell = f"${v:.2f}$"
         else:
             vram_cell = "--"
 
@@ -310,13 +315,9 @@ def main(argv: list[str] | None = None) -> int:
     add(r"by more than an order of magnitude across the range of block sizes these")
     add(r"packages expose, so no row here is that implementation's best achievable")
     add(r"cost.")
-    add(r"The peak-memory columns are each framework's own allocator counter---peak")
-    add(r"bytes in use for JAX, maximum bytes allocated for PyTorch---which are not")
-    add(r"defined identically across frameworks and omit the CUDA context and the")
-    add(r"pool the driver holds. Whole-device measurement on a separate block-size")
-    add(r"sweep over the same implementations puts that understatement between")
-    add(r"$1.2$ and $3.3$ times, so these columns should be read within a framework")
-    add(r"rather than across rows.")
+    add(r"Peak GPU memory is whole-device NVML usage sampled at 50~ms (median")
+    add(r"across seeds at 1{,}000 iterations), reported identically across")
+    add(r"frameworks.")
     add(r"These measurements predate the Anderson-accelerated variant of")
     add(r"AMICA-Python, so this is a descriptive comparison of one configuration")
     add(r"rather than a durable ranking of implementations.")
@@ -328,7 +329,7 @@ def main(argv: list[str] | None = None) -> int:
     add(r"\toprule")
     add(r"Implementation & \shortstack{Fit time\\(s, 1000 it.)} & "
         r"\shortstack{Per iteration\\(ms)} & \shortstack{Peak host\\RSS (GiB)} & "
-        r"\shortstack{Peak\\VRAM (GiB)} & "
+        r"\shortstack{Peak GPU memory,\\NVML (GiB)} & "
         r"\shortstack{$|\Delta$ final $\ell|$\\vs JAX-CPU} & "
         r"\shortstack{Worst matched\\row $|r|$} \\")
 

@@ -117,15 +117,22 @@ def load_iter_curve_runs(roots: list[Path]) -> list[dict]:
             n_iter = int(d.get("n_iter") or d.get("max_iter") or m["budget"])
             if fit_s is None or n_iter <= 0:
                 continue
+            dev = _normalize_device(d.get("device"), f)
+            budget = int(m["budget"])
+            nvml_vram = _f(d.get("nvml_peak_vram_gb"))
+            if dev == "gpu" and (budget == 1000 or n_iter == 1000) and nvml_vram is None:
+                raise ValueError(
+                    f"{f}: missing required finite 'nvml_peak_vram_gb' for GPU 1000-iteration run"
+                )
             dataset, subject = _infer_dataset_subject(f, d)
             prov = d.get("provenance") if isinstance(d.get("provenance"), dict) else {}
             rows.append({
-                "device": _normalize_device(d.get("device"), f),
+                "device": dev,
                 "dataset": dataset,
                 "subject": subject,
                 "implementation": str(d.get("implementation") or ""),
                 "dtype": str(d.get("dtype") or ("mixed" if "mixed" in str(d.get("implementation", "")) else "float64")),
-                "budget": int(m["budget"]),
+                "budget": budget,
                 "n_iter": n_iter,
                 "n_components": int(d.get("n_components") or 0),
                 "n_samples": int(d.get("n_samples") or 0),
@@ -135,7 +142,7 @@ def load_iter_curve_runs(roots: list[Path]) -> list[dict]:
                 "peak_rss_gb": _f(d.get("peak_rss_gb")),
                 "gnu_time_max_rss_gb": _f(d.get("gnu_time_max_rss_gb")),
                 "peak_vram_gb": _f(d.get("peak_vram_gb")),
-                "nvml_peak_vram_gb": _f(d.get("nvml_peak_vram_gb")),
+                "nvml_peak_vram_gb": nvml_vram,
                 "benchmark_commit": str(d.get("benchmark_commit") or prov.get("harness_commit") or ""),
                 "W": d.get("W"),
                 "file": str(f),
@@ -183,6 +190,13 @@ def summarize_iter_curve(rows: list[dict], reference_impl: str = "amica_python_j
         )
         worst_r = _matched_corr_worst(ref["W"], head["W"]) if ref is not None else None
 
+        nvml_med = _median_or_none([x["nvml_peak_vram_gb"] for x in head_rows])
+        if device == "gpu" and max_it == 1000 and nvml_med is None:
+            raise ValueError(
+                f"Missing required 'nvml_peak_vram_gb' for GPU 1000-iteration group "
+                f"(dataset={dataset!r}, subject={subject!r}, implementation={impl!r})"
+            )
+
         out.append({
             "device": device,
             "dataset": dataset,
@@ -197,7 +211,7 @@ def summarize_iter_curve(rows: list[dict], reference_impl: str = "amica_python_j
             "peak_rss_gb": _median_or_none([x["peak_rss_gb"] for x in head_rows]),
             "gnu_time_max_rss_gb": _median_or_none([x["gnu_time_max_rss_gb"] for x in head_rows]),
             "peak_vram_gb": _median_or_none([x["peak_vram_gb"] for x in head_rows]),
-            "nvml_peak_vram_gb": _median_or_none([x["nvml_peak_vram_gb"] for x in head_rows]),
+            "nvml_peak_vram_gb": nvml_med,
             "ll_final": head["ll_final"],
             "abs_ll_diff_vs_ref": abs_ll_diff,
             "worst_matched_corr_vs_ref": worst_r,

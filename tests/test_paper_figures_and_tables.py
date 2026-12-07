@@ -936,6 +936,7 @@ def test_make_main_figures_runs_original_manuscript_functions(synthetic_archive:
     assert stats["figure2"]["known_topography_recovery"]["amica_3000"]["n_seeds"] == 20
     assert stats["figure2"]["known_topography_recovery"]["amica_3000"]["display_name"] == "jamica, 3,000 iterations"
     assert stats["figure2"]["known_topography_recovery"]["extended_infomax"]["display_name"] == "extended Infomax"
+    assert stats["figure2"]["known_topography_recovery"]["amica_3000"]["median_mismatch_1_minus_r"] > 0.0
     assert list(stats["figure4"]["deployment_runtime"].keys()) == [
         "AMICA-Python (JAX-GPU, mixed)",
         "AMICA-Python (JAX-GPU)",
@@ -1114,6 +1115,13 @@ def test_fig1_workflow_and_empirical_densities(synthetic_archive: Path, tmp_path
         "model h",
     ):
         assert banned not in svg_text, f"Unexpected removed text in Figure 1 SVG: {banned!r}"
+    # Verify single shared "Density" y-label and identical backend box styling in source
+    mmf_src = (FIG_DIR / "make_main_figures.py").read_text(encoding="utf-8")
+    assert 'if idx == 0:\n            ax.set_ylabel("Density"' in mmf_src
+    assert 'backend_boxes = (("JAX GPU", 0.250), ("JAX CPU", 0.400), ("NumPy CPU", 0.550))' in mmf_src
+    assert 'Inverse squared scale' in mmf_src
+    assert '"jamica\\n3,000 iterations"' in mmf_src and '"jamica\\n10,000 iterations"' in mmf_src
+    assert '"6 channels"' in mmf_src
 
     m_emp = _load_script(FIG_DIR / "extract_fig1_empirical_densities.py", "_test_extract_fig1")
     m_emp.main(["--results-root", str(synthetic_archive), "--out", str(out_dir)])
@@ -1178,6 +1186,8 @@ def test_all_rewired_table_scripts(synthetic_archive: Path, tmp_path: Path) -> N
     assert r"\label{tab:cross-implementation}" in cross_tex
     assert "AMICA-Python (PyTorch)" in cross_tex and r"\texttt{jamica}" in cross_tex
     assert "Table tennis sub-01" not in cross_tex  # no hardcoded single-recording caption
+    assert r"Peak GPU memory,\\NVML (GiB)" in cross_tex
+    assert "allocator counter" not in cross_tex and "1.2" not in cross_tex
     for cohort_name in ("Table tennis", "Eyes-closed rest", "Eyes-open rest"):
         assert cohort_name in cross_tex, f"Missing recording block for {cohort_name!r}"
     assert "sub-037" in cross_tex
@@ -1228,15 +1238,15 @@ def test_fail_closed_on_missing_columns_or_empty_dataset(synthetic_archive: Path
     with pytest.raises(KeyError, match="kappa_effective"):
         mtd.main(["--results-root", str(bad_ds_root), "--out", str(tmp_path / "out_mtd"), "--write"])
 
-    # 4) make_tab_cross_implementation.py fails closed when peak_rss_gb or dataset/subject is missing
+    # 4) make_tab_cross_implementation.py fails closed when peak_rss_gb, nvml_peak_vram_gb, or dataset is missing
     bad_ci_root = tmp_path / "bad_ci_root"
     _write_csv(
         bad_ci_root / "results/iter_curve/aggregated/iter_curve_slopes.csv",
         ["dataset", "subject", "device", "implementation", "n_points", "headline_iter", "headline_fit_time_s",
-         "ms_per_iter_ols", "gnu_time_max_rss_gb", "peak_vram_gb", "abs_ll_diff_vs_ref", "worst_matched_corr_vs_ref"],
+         "ms_per_iter_ols", "gnu_time_max_rss_gb", "nvml_peak_vram_gb", "abs_ll_diff_vs_ref", "worst_matched_corr_vs_ref"],
         [{"dataset": "ds004505", "subject": "sub-01", "device": "cpu", "implementation": "amica_python_jax",
           "n_points": 4, "headline_iter": 1000, "headline_fit_time_s": 100.0, "ms_per_iter_ols": 98.0,
-          "gnu_time_max_rss_gb": 2.0, "peak_vram_gb": "", "abs_ll_diff_vs_ref": 0.0, "worst_matched_corr_vs_ref": 1.0}],
+          "gnu_time_max_rss_gb": 2.0, "nvml_peak_vram_gb": "", "abs_ll_diff_vs_ref": 0.0, "worst_matched_corr_vs_ref": 1.0}],
     )
     _write_csv(
         bad_ci_root / "results/iter_curve/aggregated/iter_curve_per_run.csv",
@@ -1248,15 +1258,34 @@ def test_fail_closed_on_missing_columns_or_empty_dataset(synthetic_archive: Path
     with pytest.raises(KeyError, match="peak_rss_gb"):
         mtc.main(["--results-root", str(bad_ci_root), "--out", str(tmp_path / "out_mtc")])
 
+    # Missing nvml_peak_vram_gb value on a GPU row must fail closed (Decision 50)
+    bad_ci_nvml = tmp_path / "bad_ci_nvml"
+    _write_csv(
+        bad_ci_nvml / "results/iter_curve/aggregated/iter_curve_slopes.csv",
+        ["dataset", "subject", "device", "implementation", "n_points", "headline_iter", "headline_fit_time_s",
+         "ms_per_iter_ols", "peak_rss_gb", "nvml_peak_vram_gb", "abs_ll_diff_vs_ref", "worst_matched_corr_vs_ref"],
+        [{"dataset": "ds004505", "subject": "sub-01", "device": "gpu", "implementation": "amica_python_jax_chunked",
+          "n_points": 4, "headline_iter": 1000, "headline_fit_time_s": 18.0, "ms_per_iter_ols": 17.5,
+          "peak_rss_gb": 1.5, "nvml_peak_vram_gb": "", "abs_ll_diff_vs_ref": 1e-5, "worst_matched_corr_vs_ref": 0.9999}],
+    )
+    _write_csv(
+        bad_ci_nvml / "results/iter_curve/aggregated/iter_curve_per_run.csv",
+        ["dataset", "subject", "device", "implementation", "n_components", "n_samples"],
+        [{"dataset": "ds004505", "subject": "sub-01", "device": "gpu", "implementation": "amica_python_jax_chunked",
+          "n_components": 64, "n_samples": 700000}],
+    )
+    with pytest.raises(ValueError, match="nvml_peak_vram_gb"):
+        mtc.main(["--results-root", str(bad_ci_nvml), "--out", str(tmp_path / "out_mtc_nvml")])
+
     # Missing dataset/subject column must also fail closed
     bad_ci_nods = tmp_path / "bad_ci_nods"
     _write_csv(
         bad_ci_nods / "results/iter_curve/aggregated/iter_curve_slopes.csv",
         ["device", "implementation", "n_points", "headline_iter", "headline_fit_time_s",
-         "ms_per_iter_ols", "peak_rss_gb", "peak_vram_gb", "abs_ll_diff_vs_ref", "worst_matched_corr_vs_ref"],
+         "ms_per_iter_ols", "peak_rss_gb", "nvml_peak_vram_gb", "abs_ll_diff_vs_ref", "worst_matched_corr_vs_ref"],
         [{"device": "cpu", "implementation": "amica_python_jax", "n_points": 4, "headline_iter": 1000,
           "headline_fit_time_s": 100.0, "ms_per_iter_ols": 98.0, "peak_rss_gb": 2.0,
-          "peak_vram_gb": "", "abs_ll_diff_vs_ref": 0.0, "worst_matched_corr_vs_ref": 1.0}],
+          "nvml_peak_vram_gb": "", "abs_ll_diff_vs_ref": 0.0, "worst_matched_corr_vs_ref": 1.0}],
     )
     _write_csv(
         bad_ci_nods / "results/iter_curve/aggregated/iter_curve_per_run.csv",

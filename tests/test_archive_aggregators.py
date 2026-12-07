@@ -379,7 +379,19 @@ def test_aggregate_comparator_itercurve_extra_and_cuda_normalization(tmp_path: P
     for n_it, t_s in [(100, 2.5), (1000, 20.5)]:
         _write_json(
             comp_root / f"itercurve_extra/gpu/ds004621/iter{n_it}/scott_huberty_torch_sub-01_seed0_result.json",
-            {"implementation": "scott_huberty_torch", "device": "cuda", "fit_time_s": t_s, "n_iter": n_it, "n_components": 64, "n_samples": 175000, "ll_final": -1.15, "peak_rss_gb": 1.3, "peak_vram_gb": 2.1, "W": w_eye},
+            {
+                "implementation": "scott_huberty_torch",
+                "device": "cuda",
+                "fit_time_s": t_s,
+                "n_iter": n_it,
+                "n_components": 64,
+                "n_samples": 175000,
+                "ll_final": -1.15,
+                "peak_rss_gb": 1.3,
+                "peak_vram_gb": 2.1,
+                "nvml_peak_vram_gb": 3.4,
+                "W": w_eye,
+            },
         )
     # mne_ica must be ignored
     _write_json(
@@ -394,6 +406,29 @@ def test_aggregate_comparator_itercurve_extra_and_cuda_normalization(tmp_path: P
     assert ("ds004505", "sub-01", "cpu", "amica_python_jax") in keys
     assert ("ds004504", "sub-37", "cpu", "amica_python_jax") in keys
     assert ("ds004621", "sub-01", "gpu", "scott_huberty_torch") in keys  # cuda normalized to gpu
+    gpu_row = [r for r in slopes if r["device"] == "gpu"][0]
+    assert float(gpu_row["nvml_peak_vram_gb"]) == pytest.approx(3.4)
+
+    # Fail closed if a GPU 1000-iteration result file lacks nvml_peak_vram_gb (Decision 50)
+    bad_comp = tmp_path / "comparator_missing_nvml"
+    _write_json(
+        bad_comp / "itercurve_extra/gpu/ds004621/iter1000/scott_huberty_torch_sub-01_seed0_result.json",
+        {
+            "implementation": "scott_huberty_torch",
+            "device": "cuda",
+            "fit_time_s": 20.5,
+            "n_iter": 1000,
+            "n_components": 64,
+            "n_samples": 175000,
+            "ll_final": -1.15,
+            "peak_rss_gb": 1.3,
+            "peak_vram_gb": 2.1,
+            "nvml_peak_vram_gb": None,
+            "W": w_eye,
+        },
+    )
+    with pytest.raises(ValueError, match="nvml_peak_vram_gb"):
+        acmp.load_iter_curve_runs([bad_comp])
 
 
 # ---------------------------------------------------------------------------
