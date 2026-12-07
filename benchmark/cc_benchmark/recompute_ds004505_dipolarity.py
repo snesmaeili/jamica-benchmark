@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-"""Recompute Table tennis (``ds004505``) dipolarity from saved ``*_ica.fif`` files.
+"""Recompute dipolarity from saved ``*_ica.fif`` files across real-EEG datasets.
 
 Uses the fixed :func:`amica_python.benchmark.dipolarity.fit_ic_dipoles` (which
 strips non-finite ``info["dig"]`` points left behind by unlocalized auxiliary
-EEGLAB channels) without modifying any raw campaign files or refitting ICA.
+EEGLAB channels) under ONE single committed code version and MNE version without
+modifying any raw campaign files or refitting ICA.
 
-Writes a single provenance-stamped CSV (e.g.
-``results/realeeg/dipolarity_recompute/ds004505_dipolarity_recomputed.csv``)
+Writes a provenance-stamped CSV (e.g.
+``results/realeeg/dipolarity_recompute/realeeg_dipolarity_recomputed.csv``)
 recording ``source_path``, ``jamica_commit``, ``benchmark_commit``,
 ``mne_version``, ``nd_5_percent``, ``nd_10_percent``, and per-IC residual
-variances.
+variances across all requested datasets (default: ``ds004505``, ``ds004504``,
+``ds004621``).
 
-Optionally verifies unchanged-dataset parity on saved ``ds004504`` / ``ds004621``
-``*_ica.fif`` + ``benchmark_*.json`` pairs, failing closed if ``nd_5_percent``
-or ``nd_10_percent`` differs from the archived JSON.
+Optionally writes a structured comparison JSON (``--comparison-out``) comparing
+every recomputed ``ds004504`` and ``ds004621`` recording against its archived
+campaign JSON, reporting the exact count of changed ``nd_5_percent`` and
+``nd_10_percent`` values per dataset and per method plus the largest change.
 """
 from __future__ import annotations
 
@@ -24,6 +27,7 @@ import os
 import subprocess
 import sys
 import time
+from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any
@@ -32,6 +36,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+
+DEFAULT_DATASETS = ("ds004505", "ds004504", "ds004621")
 
 CSV_COLUMNS = [
     "dataset",
@@ -49,6 +55,8 @@ CSV_COLUMNS = [
     "n_failed",
     "nd_5_percent",
     "nd_10_percent",
+    "orig_nd_5_percent",
+    "orig_nd_10_percent",
     "mean_residual_variance_percent",
     "median_residual_variance_percent",
     "rho_per_ic_json",
@@ -91,23 +99,25 @@ def _extract_run_meta(json_path: Path) -> dict[str, Any]:
     else:
         tag = method_key
     subject = str(data_block.get("subject") or "")
-    dataset = str(data_block.get("dataset") or "")
+    dataset = str(data_block.get("dataset") or json_path.parent.name or "")
     run_id = _agg._content_run_id(subject or "?", tag, payload, data_block)
     method_label = _agg.METHOD_DISPLAY.get(tag, payload.get("method") or tag)
     jamica_commit = (
         payload.get("jamica_commit")
+        or run_block.get("jamica_commit")
         or prov.get("jamica_commit")
         or prov.get("package_commit")
         or prov.get("amica_commit")
         or ""
     )
+    orig_dip = payload.get("dipolarity") if isinstance(payload.get("dipolarity"), dict) else {}
     return {
         "dataset": dataset,
         "subject": subject,
         "run_id": run_id,
         "method": method_label,
         "jamica_commit": str(jamica_commit),
-        "orig_dipolarity": payload.get("dipolarity") if isinstance(payload.get("dipolarity"), dict) else {},
+        "orig_dipolarity": orig_dip,
     }
 
 
@@ -140,8 +150,11 @@ def _fit_one_pair(task: tuple[str, str, str]) -> dict[str, Any]:
         None if v is None or (isinstance(v, float) and v != v) else round(float(v), 6)
         for v in rv_df["residual_variance_percent"].tolist()
     ]
+    orig_dip = meta["orig_dipolarity"]
+    orig_nd5 = orig_dip.get("nd_5_percent")
+    orig_nd10 = orig_dip.get("nd_10_percent")
     return {
-        "dataset": meta["dataset"] or "ds004505",
+        "dataset": meta["dataset"],
         "subject": meta["subject"],
         "run_id": meta["run_id"],
         "method": meta["method"],
@@ -156,11 +169,74 @@ def _fit_one_pair(task: tuple[str, str, str]) -> dict[str, Any]:
         "n_failed": int(summary["n_failed"]),
         "nd_5_percent": float(summary["nd_5_percent"]),
         "nd_10_percent": float(summary["nd_10_percent"]),
+        "orig_nd_5_percent": "" if orig_nd5 is None else float(orig_nd5),
+        "orig_nd_10_percent": "" if orig_nd10 is None else float(orig_nd10),
         "mean_residual_variance_percent": float(summary["mean_residual_variance_percent"]),
         "median_residual_variance_percent": float(summary["median_residual_variance_percent"]),
         "rho_per_ic_json": json.dumps(rho_list),
         "fit_wall_s": round(float(wall_s), 3),
     }
+
+
+def summarize_original_comparison(rows: list[dict[str, Any]], *, tol: float = 1e-9) -> dict[str, Any]:
+    """Compare recomputed ``nd_5_percent`` / ``nd_10_percent`` vs archived JSONs per dataset & method."""
+    by_ds: dict[str, dict[str, Any]] = {}
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        ds = str(r["dataset"])
+        m = str(r["method"])
+        if "_mixed_" in str(r.get("json_name", "")):
+            m = f"{m} [mixed]"
+        grouped[(ds, m)].append(r)
+
+    for (ds, m), rs in sorted(grouped.items()):
+        ds_entry = by_ds.setdefault(
+            ds,
+            {
+                "n_total": 0,
+                "n_with_orig": 0,
+                "nd5_changed": 0,
+                "nd10_changed": 0,
+                "max_abs_diff_nd5": 0.0,
+                "max_abs_diff_nd10": 0.0,
+                "by_method": {},
+            },
+        )
+        m_n_orig = 0
+        m_nd5_chg = 0
+        m_nd10_chg = 0
+        m_max5 = 0.0
+        m_max10 = 0.0
+        for r in rs:
+            o5 = r.get("orig_nd_5_percent")
+            o10 = r.get("orig_nd_10_percent")
+            if o5 != "" and o5 is not None and o10 != "" and o10 is not None:
+                m_n_orig += 1
+                d5 = abs(float(r["nd_5_percent"]) - float(o5))
+                d10 = abs(float(r["nd_10_percent"]) - float(o10))
+                if d5 > tol:
+                    m_nd5_chg += 1
+                if d10 > tol:
+                    m_nd10_chg += 1
+                if d5 > m_max5:
+                    m_max5 = d5
+                if d10 > m_max10:
+                    m_max10 = d10
+        ds_entry["n_total"] += len(rs)
+        ds_entry["n_with_orig"] += m_n_orig
+        ds_entry["nd5_changed"] += m_nd5_chg
+        ds_entry["nd10_changed"] += m_nd10_chg
+        ds_entry["max_abs_diff_nd5"] = max(ds_entry["max_abs_diff_nd5"], m_max5)
+        ds_entry["max_abs_diff_nd10"] = max(ds_entry["max_abs_diff_nd10"], m_max10)
+        ds_entry["by_method"][m] = {
+            "n_total": len(rs),
+            "n_with_orig": m_n_orig,
+            "nd5_changed": m_nd5_chg,
+            "nd10_changed": m_nd10_chg,
+            "max_abs_diff_nd5": round(m_max5, 6),
+            "max_abs_diff_nd10": round(m_max10, 6),
+        }
+    return {"tol": tol, "datasets": by_ds}
 
 
 def verify_unchanged_pair(json_path: Path, *, tol: float = 1e-9) -> dict[str, Any]:
@@ -200,8 +276,8 @@ def verify_unchanged_pair(json_path: Path, *, tol: float = 1e-9) -> dict[str, An
     }
 
 
-def discover_ds004505_pairs(results_dirs: list[Path]) -> list[tuple[Path, Path]]:
-    """Discover all ``(benchmark_*.json, *_ica.fif)`` pairs across ``results_dirs``."""
+def discover_pairs(results_dirs: list[Path]) -> list[tuple[Path, Path]]:
+    """Discover all ``(benchmark_sub-*.json, *_ica.fif)`` pairs across ``results_dirs``."""
     pairs: list[tuple[Path, Path]] = []
     for d in results_dirs:
         if not d.is_dir():
@@ -218,6 +294,10 @@ def discover_ds004505_pairs(results_dirs: list[Path]) -> list[tuple[Path, Path]]
     return pairs
 
 
+# Backwards-compatible alias
+discover_ds004505_pairs = discover_pairs
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
@@ -225,20 +305,31 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         action="append",
         required=True,
-        help="Directory containing ds004505 benchmark_sub-*.json and *_ica.fif files (repeatable).",
+        help="Directory containing benchmark_sub-*.json and *_ica.fif files (repeatable).",
     )
     ap.add_argument(
         "--out-csv",
         type=Path,
         required=True,
-        help="Output CSV path (e.g. .../dipolarity_recompute/ds004505_dipolarity_recomputed.csv).",
+        help="Output CSV path (e.g. .../dipolarity_recompute/realeeg_dipolarity_recomputed.csv).",
+    )
+    ap.add_argument(
+        "--datasets",
+        default=",".join(DEFAULT_DATASETS),
+        help="Comma-separated allowed dataset IDs (default: ds004505,ds004504,ds004621).",
+    )
+    ap.add_argument(
+        "--comparison-out",
+        type=Path,
+        default=None,
+        help="Optional JSON path to write per-dataset/method comparison vs archived campaign JSONs.",
     )
     ap.add_argument(
         "--verify-unchanged",
         type=Path,
         action="append",
         default=[],
-        help="Optional ds004504/ds004621 benchmark_*.json to verify exact unchanged dipolarity (repeatable).",
+        help="Optional benchmark_*.json to assert exact unchanged dipolarity (repeatable).",
     )
     ap.add_argument(
         "--verify-json-out",
@@ -250,15 +341,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--expected-count", type=int, default=None, help="Optional fail-closed expected pair count.")
     args = ap.parse_args(argv)
 
+    allowed_datasets = {d.strip() for d in str(args.datasets).split(",") if d.strip()}
     benchmark_commit = _git_head(REPO_ROOT)
-    pairs = discover_ds004505_pairs(args.results_dir)
+    pairs = discover_pairs(args.results_dir)
     if args.expected_count is not None and len(pairs) != int(args.expected_count):
         raise RuntimeError(
-            f"Expected {args.expected_count} ds004505 pairs, discovered {len(pairs)}"
+            f"Expected {args.expected_count} pairs, discovered {len(pairs)}"
         )
 
     print(
-        f"[dipolarity-recompute] fitting {len(pairs)} ds004505 recordings x methods "
+        f"[dipolarity-recompute] fitting {len(pairs)} recordings x methods across {sorted(allowed_datasets)} "
         f"with {args.workers} workers (benchmark_commit={benchmark_commit[:12]})"
     )
     t0 = time.perf_counter()
@@ -274,15 +366,14 @@ def main(argv: list[str] | None = None) -> int:
             for fut in as_completed(futs):
                 rows.append(fut.result())
                 done += 1
-                if done % 25 == 0 or done == len(tasks):
+                if done % 50 == 0 or done == len(tasks):
                     print(f"[dipolarity-recompute] completed {done}/{len(tasks)} ({time.perf_counter() - t0:.1f}s)")
 
-    # Fail closed if any row is not ds004505
-    non_target = [r["dataset"] for r in rows if r["dataset"] != "ds004505"]
-    if non_target:
-        raise ValueError(f"Refusing to write non-ds004505 rows in ds004505 overlay: {set(non_target)}")
+    unexpected = sorted({r["dataset"] for r in rows if r["dataset"] not in allowed_datasets})
+    if unexpected:
+        raise ValueError(f"Unexpected dataset(s) {unexpected}; allowed={sorted(allowed_datasets)}")
 
-    rows.sort(key=lambda r: (r["subject"], r["method"], r["json_name"]))
+    rows.sort(key=lambda r: (r["dataset"], r["subject"], r["method"], r["json_name"]))
     args.out_csv.parent.mkdir(parents=True, exist_ok=True)
     tmp_csv = args.out_csv.with_suffix(".csv.tmp")
     with tmp_csv.open("w", encoding="utf-8", newline="") as fh:
@@ -291,6 +382,18 @@ def main(argv: list[str] | None = None) -> int:
         writer.writerows(rows)
     os.replace(tmp_csv, args.out_csv)
     print(f"[dipolarity-recompute] wrote {args.out_csv} ({len(rows)} rows in {time.perf_counter() - t0:.1f}s)")
+
+    comp = summarize_original_comparison(rows)
+    for ds, info in sorted(comp["datasets"].items()):
+        print(
+            f"[dipolarity-compare] {ds}: total={info['n_total']} with_orig={info['n_with_orig']} "
+            f"nd5_changed={info['nd5_changed']} (max={info['max_abs_diff_nd5']:.4f}) "
+            f"nd10_changed={info['nd10_changed']} (max={info['max_abs_diff_nd10']:.4f})"
+        )
+    if args.comparison_out is not None:
+        args.comparison_out.parent.mkdir(parents=True, exist_ok=True)
+        args.comparison_out.write_text(json.dumps(comp, indent=2) + "\n", encoding="utf-8")
+        print(f"[dipolarity-compare] wrote {args.comparison_out}")
 
     if args.verify_unchanged:
         ver_results = []

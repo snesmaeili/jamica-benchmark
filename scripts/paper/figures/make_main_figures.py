@@ -994,10 +994,10 @@ def make_figure2_reference() -> dict:
         height_ratios=[1.05, 0.92, 1.15],
         hspace=0.42,
     )
-    top = outer[0, 0].subgridspec(1, 2, wspace=0.33)
+    top = outer[0, 0].subgridspec(1, 2, width_ratios=[1.06, 0.94], wspace=0.30)
 
     # a: two aligned logarithmic axes expose both objective and matrix agreement.
-    a_grid = top[0, 0].subgridspec(1, 2, width_ratios=[1.05, 1.0], wspace=0.22)
+    a_grid = top[0, 0].subgridspec(1, 2, width_ratios=[1.05, 1.0], wspace=0.40)
     ax_a_ll = fig.add_subplot(a_grid[0, 0])
     ax_a_w = fig.add_subplot(a_grid[0, 1], sharey=ax_a_ll)
     parity = evidence["panel_a"]
@@ -2585,15 +2585,15 @@ def make_figure5_runtime_iterations() -> dict:
             f"Missing aggregated iteration-sweep CSVs under {study_agg('iter_sweep_cpu').parent.parent}"
         )
 
-    fig = plt.figure(figsize=(7.45, 8.15))
+    fig = plt.figure(figsize=(7.45, 8.35))
     outer = fig.add_gridspec(
         2,
         1,
         left=0.225,
         right=0.98,
-        bottom=0.11,
+        bottom=0.105,
         top=0.955,
-        height_ratios=[0.70, 1.56],
+        height_ratios=[0.84, 1.56],
         hspace=0.30,
     )
     ax_a = fig.add_subplot(outer[0, 0])
@@ -2701,9 +2701,9 @@ def make_figure5_runtime_iterations() -> dict:
     ax_a.set_xlim(x_lo, x_hi)
     pubstyle.apply_plain_log_ticks(ax_a, "x", ticks=[20, 100, 1000])
     ax_a.set_yticks(range(len(methods_a)), [display_a[m] for m in methods_a], fontsize=pubstyle.DENSE_PT)
-    ax_a.set_ylim(len(methods_a) - 0.55, -0.55)
+    ax_a.set_ylim(len(methods_a) - 0.5, -0.5)
     ax_a.set_xlabel("Fit time per recording (s)", fontsize=pubstyle.DENSE_PT)
-    finish_axes(ax_a)
+    finish_axes(ax_a, "y")
 
     # Panels B-E: GPU and CPU iteration-budget runtime and ΔLL sweeps (AMICA palette)
     iter_handles = pcs.plot_iter_sweep_axes(axes_iter, cpu_iter_csv, gpu_iter_csv)

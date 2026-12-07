@@ -92,13 +92,25 @@ def test_dipolarity_overlay_applies_strictly_to_ds004505_only(tmp_path: Path) ->
     assert out.loc[2, "nd_5_percent"] == pytest.approx(7.81)
     assert out.loc[2, "nd_10_percent"] == pytest.approx(15.62)
 
-    # Overlay containing non-ds004505 rows must fail closed
+    # Overlay containing non-ds004505 rows must fail closed when restricted to ds004505
     bad_ov = tmp_path / "bad_overlay.csv"
     pd.DataFrame([
         {"dataset": "ds004504", "subject": "sub-37", "method": "AMICA-Python (JAX-GPU)", "nd_5_percent": 99.0, "nd_10_percent": 99.0},
     ]).to_csv(bad_ov, index=False)
     with pytest.raises(ValueError, match="ds004505"):
         agg.apply_dipolarity_overlay(bench_df, bad_ov, target_dataset="ds004505")
+
+    # Default 3-dataset overlay updates all three datasets (ds004505, ds004504, ds004621) consistently
+    ov3_path = tmp_path / "all3_overlay.csv"
+    pd.DataFrame([
+        {"dataset": "ds004505", "subject": "sub-01", "method": "AMICA-Python (JAX-GPU)", "run_id": "r1", "json_name": "a.json", "nd_5_percent": 3.125, "nd_10_percent": 10.9375},
+        {"dataset": "ds004504", "subject": "sub-37", "method": "AMICA-Python (JAX-GPU)", "run_id": "r2", "json_name": "b.json", "nd_5_percent": 26.67, "nd_10_percent": 53.33},
+        {"dataset": "ds004621", "subject": "sub-01", "method": "AMICA-Python (JAX-GPU)", "run_id": "r3", "json_name": "c.json", "nd_5_percent": 7.8125, "nd_10_percent": 15.625},
+    ]).to_csv(ov3_path, index=False)
+    out3 = agg.apply_dipolarity_overlay(bench_df, ov3_path)
+    assert out3.loc[0, "nd_5_percent"] == pytest.approx(3.125)
+    assert out3.loc[1, "nd_5_percent"] == pytest.approx(26.67)
+    assert out3.loc[2, "nd_10_percent"] == pytest.approx(15.625)
 
 
 # ---------------------------------------------------------------------------
