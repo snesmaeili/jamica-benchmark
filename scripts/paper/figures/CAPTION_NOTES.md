@@ -38,8 +38,8 @@ carry every detail without losing information.
 | 29 | `figS1_convergence` | A | `99% of the iteration-3,000 gain` / `median first crossing: <iter99>` |
 | 30 | `figS1_convergence` | B | `per-iteration tolerance` |
 | 31 | `figS1_convergence` | C | `<cap>/25 reached the iteration cap` / `<above>/25 medians above tolerance` |
-| 32 | `fig_chunk_time_memory` | C (panel title parenthetical) | `(64 cores)` removed from `CPU speed vs block size (64 cores)` |
-| 33 | `fig_iterations` | A, B, C, D (x-axis parenthetical) | `(block size 65,536 samples)` removed from `Iteration budget (block size 65,536 samples)` |
+| 32 | `fig4_block_size_sweep` | C (panel title parenthetical) | `(64 cores)` removed from `CPU speed vs block size (64 cores)` |
+| 33 | `fig5_runtime_iterations` | B, C, D, E (x-axis parenthetical) | `(block size 65,536 samples)` removed from `Iteration budget (block size 65,536 samples)` |
 | 34 | `figS2_gpu_memory` | C (panel title word) | `ratio` removed from `Allocator overhead ratio` -> `Allocator overhead` |
 | 35 | `figS1_convergence` | C (y-axis tick label) | `subjects` (removed; caption explains that each point represents one Table tennis recording) |
 | 36 | `fig_amica_workflow` | A, B (panel titles) | `Generative AMICA model` and `Optimisation path` (removed per Decision 29; Figure 1 uses panel letters A and B only, without panel titles) |
@@ -49,6 +49,10 @@ carry every detail without losing information.
 | 40 | `fig_amica_workflow` | Deleted `make_amica_fig1.py` Block B | `Optimization path (maximize the data log-likelihood)`, `preprocess`, `center \cdot ZCA-sphere`, `PCA, keep C ; \kappa = T / C^2`, `EM — iterate until \Delta LL converges`, `responsibilities (K GG)`, `posterior p(h|x_t) = \pi^(h) p(x_t|h) / Z`, `log-\Sigma-exp likelihood`, `density \alpha, \mu, \beta, \rho`, `W^(h): natural-grad (\psi) then quasi-Newton (near optimum)`, `weights \pi \cdot center c`, `column rescale`, `next iteration`, `optional: likelihood-based sample rejection (off by default)`, `log-likelihood`, `until \Delta LL < \varepsilon` |
 | 41 | `fig_amica_workflow` | Deleted `make_amica_fig1.py` Block C | `Software architecture`, `one API \cdot three interchangeable backends \cdot identical math`, `fit math shared across backends`, `full / chunked`, `reference`, `chunked path bounds peak memory (full = chunked numerically)`, `W \cdot maps A \cdot LL \cdot posteriors p(h|t)`, `feeds ICLabel \cdot dipole fit \cdot standard MNE-Python tooling` |
 | 42 | `fig_amica_workflow` | Deleted `make_amica_fig1.py` Block D | `Validation ladder`, `each layer checked before the next claim`, `1. Fortran AMICA 1.7 parity / matched-source |r| > 0.9999`, `2. MNE + cross-backend parity / GPU = CPU = NumPy; round-trip`, `3. Real-EEG MIR advantage / 3 datasets \cdot 96 participants (Fig. 2)`, `4. Multi-model regimes / exploratory, in-sample (Fig. 5)`, `increasing scope + confidence` |
+| 43 | `fig3_realeeg_benchmark` | D (Table tennis band) | Table tennis dipolarity is unavailable in the `0820572` campaign (dipole fits failed on Table tennis recordings, `NaN`); Panel D plots Eyes-closed rest and Eyes-open rest only, leaving Table tennis blank with no in-figure text. |
+| 44 | `fig4_block_size_sweep` | C, D (CPU `pyamica` FB point) | `pyamica` CPU `"full batch"` (`block_size=None`) silently fell back to an effective block size of **16,384 samples** (`effective_chunk_t = 16384`, peak RSS `2.74 GiB` matching `B = 16,384`), not the whole recording; the CPU `pyamica` FB point is excluded in code. On GPU, `pyamica` `"full batch"` ran whole-recording full batch (`effective_chunk_t = None`, NVML peak VRAM `29.70 GiB`). |
+| 45 | `figS1_convergence` | C (convergence count) | In the `0820572` Table tennis campaign, **25/25** recordings reached the 3,000-iteration cap and **25/25** had terminal 250-iteration median $\Delta\ell$ above the $10^{-9}$ per-iteration tolerance (updating the preprint's legacy 22/25 count). |
+| 46 | `figS3_memory_scaling` | Single panel (formerly Fig 4C) | Moved from old Fig 4C to Supplementary Figure S3 (`figS3_memory_scaling`), with dynamic y-axis ceiling showing all 6 paired recordings (including `sub-06` full-batch at `~24.6 GiB`). Old Fig 4B (fixed-workload 100-iter audit) is retired as a figure panel (data remain in Table S4); `fig_iter_curve` and `fig_mixed_precision_comparison` figures are retired (their `.tex` tables remain). |
 
 ---
 
@@ -58,7 +62,7 @@ All numbers below were computed directly from the raw `jamica @ 0820572` campaig
 (not from the preprint or synthetic fixtures) so the manuscript captions carry exact,
 reproducible speed-ups without cluttering the figure panels.
 
-### `fig4_runtime_memory` — Panel A (5 paired Table tennis `ds004505` recordings: `sub-01, sub-02, sub-04, sub-09, sub-19`)
+### `fig5_runtime_iterations` — Panel A (5 paired Table tennis `ds004505` recordings: `sub-01, sub-02, sub-04, sub-09, sub-19`)
 
 - **Quantity plotted:** fit time (`fit_runtime_s` from 64-core EPYC 9655 `realeeg_cpu_timed` on `fir`, and `amica.fit_time_s` from H100 `realeeg_f64` / `realeeg_mixed` on `tamia`; same quantity on every row).
 - **Paired speed-ups (median across the 5 recordings of `comparator fit_runtime_s / jamica GPU fit_time_s`):**
@@ -67,7 +71,7 @@ reproducible speed-ups without cluttering the figure panels.
 - **Median fit times across the 5 recordings:** `jamica JAX (GPU, mixed)` **24.1 s**, `jamica JAX (GPU, float64)` **39.1 s**, extended Infomax (CPU) **59.5 s**, FastICA (CPU) **95.8 s**, Picard (CPU) **166.6 s**, `jamica JAX (CPU, float64)` **4,204 s** (`4,204.1 s`).
 - **Stopping iterations (median across the 5 recordings):** Picard **63** (range 58–107), FastICA **195** (range 162–312), extended Infomax **82** (range 72–85), compared with `jamica`'s fixed **3,000**-iteration budget.
 
-### `fig_chunk_time_memory` — Panel C (250-iteration CPU block sweep on 64-core AMD EPYC 9655)
+### `fig4_block_size_sweep` — Panel C (250-iteration CPU block sweep on 64-core AMD EPYC 9655)
 
 - **Speed-ups computed from selected cohort medians** (`s/iter per 1M samples`, steady-state, after applying `slow_fit_selection.tsv` without modifying raw `r1` files):
   - **`jamica JAX (CPU, float64)` vs `Fortran AMICA 1.7`:** **2.8×** (`2.82×`) at block `1,024`, **3.7×** (`3.67×`) at `4,096`, **3.8×** (`3.75×`) at `16,384`, **4.7×** (`4.68×`) at `65,536`, **5.2×** (`5.17×`) at `262,144`, **6.6×** (`6.62×`) at `524,288`, **6.6×** (`6.61×`, $n = 20$) at `1,048,576`, and **5.8×** (`5.84×`) at full batch.

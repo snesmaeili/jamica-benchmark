@@ -133,7 +133,13 @@ def _plot_recording_strip(
     )
 
 
-def build_mixed_comparison(f64_df: pd.DataFrame, mix_df: pd.DataFrame, out_root: Path) -> list[dict]:
+def build_mixed_comparison(
+    f64_df: pd.DataFrame,
+    mix_df: pd.DataFrame,
+    out_root: Path,
+    *,
+    write_figure: bool = False,
+) -> list[dict]:
     f64 = _filter_jamica(f64_df).copy()
     mix = _filter_jamica(mix_df).copy()
     merged = pd.merge(
@@ -205,7 +211,10 @@ def build_mixed_comparison(f64_df: pd.DataFrame, mix_df: pd.DataFrame, out_root:
     tex_lines.extend([r"\bottomrule", r"\end{tabular}", r"\end{table}", ""])
     (out_root / "tab_mixed_precision_comparison.tex").write_text("\n".join(tex_lines), encoding="utf-8", newline="\n")
 
-    # Render per-recording grouped scatter figure (PDF + PNG) — NO lines connecting datasets
+    if not write_figure:
+        return summary_rows
+
+    # Optional per-recording grouped scatter figure (disabled in standard paper build)
     col_jamica = impl_color("jamica")
     pair_offset = 0.16
     with apply_publication_style():
@@ -278,12 +287,17 @@ def build_mixed_comparison(f64_df: pd.DataFrame, mix_df: pd.DataFrame, out_root:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     add_path_args(ap)
+    ap.add_argument(
+        "--with-figure",
+        action="store_true",
+        help="Also render optional fig_mixed_precision_comparison.{pdf,png} (off by default).",
+    )
     args, _ = ap.parse_known_args(argv)
     _, out_root = configure_paths(args.results_root, args.out)
     out_root.mkdir(parents=True, exist_ok=True)
     f64_df = _load_study_df("realeeg")
     mix_df = _load_study_df("realeeg_mixed")
-    rows = build_mixed_comparison(f64_df, mix_df, out_root)
+    rows = build_mixed_comparison(f64_df, mix_df, out_root, write_figure=bool(args.with_figure))
     print(f"wrote mixed-precision comparison outputs to {out_root} ({len(rows)} datasets)")
     return 0
 

@@ -363,11 +363,15 @@ def test_build_archive_manifest_and_study_md(tmp_path: Path) -> None:
 def test_aggregate_comparator_itercurve_extra_and_cuda_normalization(tmp_path: Path) -> None:
     comp_root = tmp_path / "comparator"
     w_eye = [[1.0, 0.0], [0.0, 1.0]]
-    # Table tennis CPU under itercurve/
+    # Table tennis CPU under itercurve/ with two distinct seeds having different ll_final
     for n_it, t_s in [(100, 14.0), (1000, 140.0)]:
         _write_json(
             comp_root / f"itercurve/itercurve_cpu/iter{n_it}/amica_python_jax_sub-01_seed0_result.json",
-            {"implementation": "amica_python_jax", "device": "cpu", "fit_time_s": t_s, "n_iter": n_it, "n_components": 64, "n_samples": 700000, "ll_final": -1.2, "peak_rss_gb": 2.1, "W": w_eye},
+            {"implementation": "amica_python_jax", "device": "cpu", "seed_used": 0, "fit_time_s": t_s, "n_iter": n_it, "n_components": 64, "n_samples": 700000, "ll_final": -1.200, "peak_rss_gb": 2.1, "W": w_eye},
+        )
+        _write_json(
+            comp_root / f"itercurve/itercurve_cpu/iter{n_it}/amica_python_jax_sub-01_seed1_result.json",
+            {"implementation": "amica_python_jax", "device": "cpu", "seed_used": 1, "fit_time_s": t_s + 0.5, "n_iter": n_it, "n_components": 64, "n_samples": 700000, "ll_final": -1.205, "peak_rss_gb": 2.1, "W": w_eye},
         )
     # ds004504 CPU under itercurve_extra/
     for n_it, t_s in [(100, 4.0), (1000, 40.0)]:
@@ -408,6 +412,10 @@ def test_aggregate_comparator_itercurve_extra_and_cuda_normalization(tmp_path: P
     assert ("ds004621", "sub-01", "gpu", "scott_huberty_torch") in keys  # cuda normalized to gpu
     gpu_row = [r for r in slopes if r["device"] == "gpu"][0]
     assert float(gpu_row["nvml_peak_vram_gb"]) == pytest.approx(3.4)
+    # Same-seed reference pairing: full-batch jamica CPU vs itself must be identically 0 / 1.0
+    tt_ref = [r for r in slopes if r["dataset"] == "ds004505" and r["implementation"] == "amica_python_jax"][0]
+    assert float(tt_ref["abs_ll_diff_vs_ref"]) == 0.0
+    assert float(tt_ref["worst_matched_corr_vs_ref"]) == pytest.approx(1.0)
 
     # Fail closed if a GPU 1000-iteration result file lacks nvml_peak_vram_gb (Decision 50)
     bad_comp = tmp_path / "comparator_missing_nvml"

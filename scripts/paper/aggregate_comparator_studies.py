@@ -74,6 +74,18 @@ def _median_or_none(vals: list[float | None]) -> float | None:
     return float(np.median(clean)) if clean else None
 
 
+def _extract_seed(path: Path, doc: dict) -> int:
+    for key in ("seed_used", "requested_seed", "seed"):
+        val = doc.get(key)
+        if val is not None:
+            try:
+                return int(val)
+            except (TypeError, ValueError):
+                pass
+    m = re.search(r"seed(\d+)", path.name)
+    return int(m.group(1)) if m else 0
+
+
 def _infer_dataset_subject(path: Path, doc: dict) -> tuple[str, str]:
     dataset = str(doc.get("dataset") or "").strip()
     subject = str(doc.get("subject") or "").strip()
@@ -125,11 +137,13 @@ def load_iter_curve_runs(roots: list[Path]) -> list[dict]:
                     f"{f}: missing required finite 'nvml_peak_vram_gb' for GPU 1000-iteration run"
                 )
             dataset, subject = _infer_dataset_subject(f, d)
+            seed = _extract_seed(f, d)
             prov = d.get("provenance") if isinstance(d.get("provenance"), dict) else {}
             rows.append({
                 "device": dev,
                 "dataset": dataset,
                 "subject": subject,
+                "seed": seed,
                 "implementation": str(d.get("implementation") or ""),
                 "dtype": str(d.get("dtype") or ("mixed" if "mixed" in str(d.get("implementation", "")) else "float64")),
                 "budget": budget,
@@ -156,11 +170,11 @@ def summarize_iter_curve(rows: list[dict], reference_impl: str = "amica_python_j
     for r in rows:
         groups[(r["device"], r["dataset"], r["subject"], r["implementation"])].append(r)
 
-    # Index reference runs by (dataset, subject, n_iter) preferring CPU reference
-    refs: dict[tuple[str, str, int], dict] = {}
+    # Index reference runs by (dataset, subject, n_iter, seed) preferring CPU reference
+    refs: dict[tuple[str, str, int, int], dict] = {}
     for r in rows:
         if r["implementation"] == reference_impl:
-            key = (r["dataset"], r["subject"], r["n_iter"])
+            key = (r["dataset"], r["subject"], r["n_iter"], int(r.get("seed", 0)))
             if key not in refs or r["device"] == "cpu":
                 refs[key] = r
 
@@ -180,15 +194,22 @@ def summarize_iter_curve(rows: list[dict], reference_impl: str = "amica_python_j
             startup_s = None
 
         max_it = int(xs[-1])
-        head_rows = by_iter[max_it]
+        head_rows = sorted(by_iter[max_it], key=lambda x: int(x.get("seed", 0)))
         head = head_rows[0]
-        ref = refs.get((dataset, subject, max_it))
-        abs_ll_diff = (
-            abs(head["ll_final"] - ref["ll_final"])
-            if (ref is not None and head["ll_final"] is not None and ref["ll_final"] is not None)
-            else None
-        )
-        worst_r = _matched_corr_worst(ref["W"], head["W"]) if ref is not None else None
+        # Pair each run with the same-seed reference so CPU jamica vs itself is identically 0
+        seed_ll_diffs: list[float] = []
+        seed_worst_rs: list[float] = []
+        for hr in head_rows:
+            ref = refs.get((dataset, subject, max_it, int(hr.get("seed", 0))))
+            if ref is None:
+                continue
+            if hr["ll_final"] is not None and ref["ll_final"] is not None:
+                seed_ll_diffs.append(abs(hr["ll_final"] - ref["ll_final"]))
+            wr = _matched_corr_worst(ref["W"], hr["W"])
+            if wr is not None:
+                seed_worst_rs.append(wr)
+        abs_ll_diff = float(np.median(seed_ll_diffs)) if seed_ll_diffs else None
+        worst_r = float(np.median(seed_worst_rs)) if seed_worst_rs else None
 
         nvml_med = _median_or_none([x["nvml_peak_vram_gb"] for x in head_rows])
         if device == "gpu" and max_it == 1000 and nvml_med is None:

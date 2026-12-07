@@ -212,9 +212,14 @@ def build_rows(
             time_cell, sort_key = "--", float("inf")
         else:
             time_cell = f"${rec['headline_fit_time_s']:.1f}$"
-            sort_key = per if per is not None else float("inf")
+            if per is not None and not np.isnan(per) and per >= 0:
+                sort_key = per
+            else:
+                sort_key = rec["headline_fit_time_s"]
         if per is None or np.isnan(per):
-            per_cell, sort_key = "--", float("inf")
+            per_cell = "--"
+        elif per < 0:
+            per_cell = r"---$^{\dagger}$"
         else:
             per_cell = f"${per:.0f}$" + (r"$^{*}$" if n_points < 4 else "")
 
@@ -370,10 +375,19 @@ def main(argv: list[str] | None = None) -> int:
     add(r"\bottomrule")
     add(r"\end{tabular}")
     thin = any("$^{*}$" in line for line in o)
+    neg_slope = any(r"$^{\dagger}$" in line for line in o)
+    notes: list[str] = []
     if thin:
+        notes.append(r"$^{*}$ fitted from fewer than four iteration budgets.")
+    if neg_slope:
+        notes.append(
+            r"$^{\dagger}$ omitted where first-use compilation variability exceeds the "
+            r"100--1{,}000-iteration runtime increment, yielding a negative OLS slope."
+        )
+    if notes:
         add(r"")
         add(r"\vspace{2pt}")
-        add(r"{\footnotesize $^{*}$ fitted from fewer than four iteration budgets.}")
+        add(r"{\footnotesize " + " ".join(notes) + r"}")
     add(r"\end{table}")
 
     dest.write_text("\n".join(o) + "\n", encoding="utf-8", newline="\n")

@@ -174,8 +174,8 @@ def synthetic_archive(tmp_path: Path) -> Path:
                     "stopping_reason": reason, "timing_valid": True,
                     "mir_kbits_s": round(mir_b + jitter, 4),
                     "remnant_pmi_percent": round(rpmi + abs(jitter), 3),
-                    "nd_5_percent": round(dip5 + jitter * 5, 2),
-                    "nd_10_percent": round(dip10 + jitter * 5, 2),
+                    "nd_5_percent": "" if ds == "ds004505" else round(dip5 + jitter * 5, 2),
+                    "nd_10_percent": "" if ds == "ds004505" else round(dip10 + jitter * 5, 2),
                     "iclabel_brain_percent": round(brain + jitter * 4, 2),
                     "iclabel_brain_pct": round(brain + jitter * 4, 2),
                     "fit_runtime_s": ft, "fit_time_s": ft, "peak_vram_gb": vr,
@@ -381,16 +381,14 @@ def synthetic_archive(tmp_path: Path) -> Path:
         dens_rows,
     )
 
-    # 3) synthetic_v2 (Fig 2 Panels C & D with ALL 32 planted maps + restored tab_synthetic_recovery)
+    # 3) synthetic_v2 (Fig 2 Panels C & D with 20 seeds + v2-only tab_synthetic_recovery)
     synth_csv_fields = [
-        "condition", "seed", "method_tag",
+        "schema_version", "jamica_commit", "condition", "seed", "method_tag",
         "gt_r_topo_median", "gt_r_source_median", "gt_amari_index", "gt_mir_vs_truth_kbits_s",
     ]
     for subdir, regime_off, bud_boost in [
-        ("amica_python_synthetic_v1", 0.0, 0.0),
-        ("amica_python_synthetic_v1_lap_amica10k", 0.0, 0.03),
-        ("amica_python_synthetic_v1_mixed", -0.02, 0.0),
-        ("amica_python_synthetic_v1_mixed_amica10k", -0.02, 0.03),
+        ("synthetic_v2_mixed", -0.02, 0.0),
+        ("synthetic_v2_mixed_amica10k", -0.02, 0.03),
     ]:
         s_rows = []
         for cond, c_pen in [("clean", 0.0), ("noise", 0.08), ("noise_eog", 0.10), ("noise_ecg", 0.09), ("full", 0.14)]:
@@ -406,6 +404,8 @@ def synthetic_archive(tmp_path: Path) -> Path:
                     r_src = min(0.999, max(0.1, base_r - 1.5 * c_pen + jit))
                     amari = max(0.005, base_amari + 0.5 * c_pen - jit)
                     s_rows.append({
+                        "schema_version": "v2",
+                        "jamica_commit": "08205729a8cddd27d8b2d010668cc8ca2bcbc769",
                         "condition": cond,
                         "seed": seed,
                         "method_tag": mtag,
@@ -512,7 +512,7 @@ def synthetic_archive(tmp_path: Path) -> Path:
     # Paired fullbatch vs chunked host RSS (sub-01..sub-06) + mem_comparison_table.csv
     mem_table_rows = []
     for s_idx, (nsamp, rss_fb, rss_ch) in enumerate(
-        [(785328, 12.4, 2.5), (890000, 14.1, 2.8), (1020000, 15.8, 3.1), (1140000, 17.2, 3.4), (1250000, 18.6, 3.7), (1360000, 19.9, 4.0)],
+        [(785328, 12.4, 2.5), (890000, 14.1, 2.8), (1020000, 16.5, 3.1), (1140000, 18.8, 3.4), (1250000, 21.4, 3.7), (1360000, 24.6, 4.0)],
         start=1,
     ):
         sub = f"sub-{s_idx:02d}"
@@ -876,9 +876,11 @@ def test_plot_chunk_sweep_emits_pdf_and_png(synthetic_archive: Path, tmp_path: P
     assert "jamica_numpy_mixed" not in mod.CPU_IMPLS
     out_dir = tmp_path / "out_sweep"
     assert mod.main(["--results-root", str(synthetic_archive), "--out", str(out_dir)]) == 0
-    for stem in ("fig_chunk_time_memory", "fig_iterations", "figS2_gpu_memory"):
+    for stem in ("fig4_block_size_sweep", "figS2_gpu_memory"):
         assert (out_dir / f"{stem}.pdf").is_file() and (out_dir / f"{stem}.pdf").stat().st_size > 0
         assert (out_dir / f"{stem}.png").is_file() and (out_dir / f"{stem}.png").stat().st_size > 0
+    assert not (out_dir / "fig_iterations.png").exists()
+    assert not (out_dir / "fig_chunk_time_memory.png").exists()
 
 
 def test_plot_iter_curve_reads_aggregated_and_emits_pdf_and_png(synthetic_archive: Path, tmp_path: Path) -> None:
@@ -919,35 +921,38 @@ def test_make_main_figures_runs_original_manuscript_functions(synthetic_archive:
         "fig_amica_workflow",
         "fig2_reference_agreement",
         "fig3_realeeg_benchmark",
-        "fig4_runtime_memory",
+        "fig5_runtime_iterations",
         "fig6_multimodel_stationarity",
         "figS1_convergence",
+        "figS3_memory_scaling",
     ):
         assert (out_dir / f"{stem}.pdf").is_file() and (out_dir / f"{stem}.pdf").stat().st_size > 0, stem
         assert (out_dir / f"{stem}.png").is_file() and (out_dir / f"{stem}.png").stat().st_size > 0, stem
+    assert not (out_dir / "fig4_runtime_memory.png").exists()
     assert not (out_dir / "figS1_dipolarity_sensitivity.png").exists()
     assert not (out_dir / "figS3_convergence.png").exists()
     stats = json.loads((out_dir / "main_figure_stats.json").read_text(encoding="utf-8"))
     assert set(stats.keys()) == {
-        "figure2", "figure3", "figure4", "figure5",
-        "supplementary_figure1",
+        "figure2", "figure3", "figure5_runtime_iterations", "figure6",
+        "supplementary_figure1", "supplementary_figure3",
     }
     assert len(stats["figure2"]["known_topography_recovery"]) == 5
     assert stats["figure2"]["known_topography_recovery"]["amica_3000"]["n_seeds"] == 20
     assert stats["figure2"]["known_topography_recovery"]["amica_3000"]["display_name"] == "jamica, 3,000 iterations"
     assert stats["figure2"]["known_topography_recovery"]["extended_infomax"]["display_name"] == "extended Infomax"
     assert stats["figure2"]["known_topography_recovery"]["amica_3000"]["median_mismatch_1_minus_r"] > 0.0
-    assert list(stats["figure4"]["deployment_runtime"].keys()) == [
-        "AMICA-Python (JAX-GPU, mixed)",
-        "AMICA-Python (JAX-GPU)",
-        "Infomax",
-        "FastICA",
-        "Picard",
-        "AMICA-Python (JAX-CPU)",
+    assert list(stats["figure5_runtime_iterations"]["paired_fit_time_medians_s"].keys()) == [
+        "jamica JAX (GPU, mixed)",
+        "jamica JAX (GPU, float64)",
+        "extended Infomax (CPU)",
+        "FastICA (CPU)",
+        "Picard (CPU)",
+        "jamica JAX (CPU, float64)",
     ]
-    assert all(v["n_subjects"] == 5 for v in stats["figure4"]["deployment_runtime"].values())
-    assert len(stats["figure5"]["main_figure_panels"]) == 5
-    assert stats["figure5"]["selected_layout"] == "five_panel"
+    assert len(stats["figure5_runtime_iterations"]["paired_recordings"]) == 5
+    assert stats["supplementary_figure3"]["paired_chunking_memory"]["max_peak_rss_gib"] >= 24.0
+    assert len(stats["figure6"]["main_figure_panels"]) == 5
+    assert stats["figure6"]["selected_layout"] == "five_panel"
 
 
 def test_make_figure4_paired_panel_a_fails_closed(synthetic_archive: Path, tmp_path: Path) -> None:
@@ -1121,7 +1126,7 @@ def test_fig1_workflow_and_empirical_densities(synthetic_archive: Path, tmp_path
     assert 'backend_boxes = (("JAX GPU", 0.250), ("JAX CPU", 0.400), ("NumPy CPU", 0.550))' in mmf_src
     assert 'Inverse squared scale' in mmf_src
     assert '"jamica\\n3,000 iterations"' in mmf_src and '"jamica\\n10,000 iterations"' in mmf_src
-    assert '"6 channels"' in mmf_src
+    assert '"6 channels, synthetic"' in mmf_src
 
     m_emp = _load_script(FIG_DIR / "extract_fig1_empirical_densities.py", "_test_extract_fig1")
     m_emp.main(["--results-root", str(synthetic_archive), "--out", str(out_dir)])
@@ -1205,7 +1210,46 @@ def test_all_rewired_table_scripts(synthetic_archive: Path, tmp_path: Path) -> N
     syn_tex = (out_dir / "tab_synthetic_recovery.tex").read_text(encoding="utf-8")
     assert r"\label{tab:synthetic-recovery}" in syn_tex
     assert "jamica@3k & jamica@10k" in syn_tex
+    assert "Laplacian" not in syn_tex and "v1" not in syn_tex
     assert "Matched topography" in syn_tex and "Amari index" in syn_tex
+
+    # Table S9 must fail closed on non-v2 schema_version or non-0820572 jamica_commit
+    syn_csv = synthetic_archive / "results/synthetic_v2/aggregated/synthetic_v2_mixed/synthetic_results.csv"
+    orig_syn = syn_csv.read_text(encoding="utf-8")
+    syn_csv.write_text(orig_syn.replace("v2,08205729a8", "v1,08205729a8", 1), encoding="utf-8")
+    m_syn = _load_script(FIG_DIR / "make_tab_synthetic_recovery.py", "_test_syn_fail_v1")
+    with pytest.raises(ValueError, match="schema_version"):
+        m_syn.main(["--results-root", str(synthetic_archive), "--out", str(tmp_path / "out_bad_syn1")])
+    syn_csv.write_text(orig_syn.replace("08205729a8cddd27d8b2d010668cc8ca2bcbc769", "deadbeef0000", 1), encoding="utf-8")
+    with pytest.raises(ValueError, match="jamica_commit"):
+        m_syn.main(["--results-root", str(synthetic_archive), "--out", str(tmp_path / "out_bad_syn2")])
+    syn_csv.write_text(orig_syn, encoding="utf-8")
+
+    # Table S4 negative OLS slope must render ---^{\dagger} with footnote
+    neg_ci = tmp_path / "neg_slope_ci"
+    _write_csv(
+        neg_ci / "results/iter_curve/aggregated/iter_curve_slopes.csv",
+        ["dataset", "subject", "device", "implementation", "n_points", "headline_iter", "headline_fit_time_s",
+         "ms_per_iter_ols", "peak_rss_gb", "nvml_peak_vram_gb", "abs_ll_diff_vs_ref", "worst_matched_corr_vs_ref"],
+        [{"dataset": "ds004504", "subject": "sub-37", "device": "gpu", "implementation": "amica_python_jax_mixed",
+          "n_points": 4, "headline_iter": 1000, "headline_fit_time_s": 4.0, "ms_per_iter_ols": -0.18,
+          "peak_rss_gb": 1.1, "nvml_peak_vram_gb": 1.5, "abs_ll_diff_vs_ref": 3e-5, "worst_matched_corr_vs_ref": 0.9999}],
+    )
+    _write_csv(
+        neg_ci / "results/iter_curve/aggregated/iter_curve_per_run.csv",
+        ["dataset", "subject", "device", "implementation", "n_components", "n_samples"],
+        [{"dataset": "ds004504", "subject": "sub-37", "device": "gpu", "implementation": "amica_python_jax_mixed",
+          "n_components": 15, "n_samples": 180000}],
+    )
+    m_ci_neg = _load_script(FIG_DIR / "make_tab_cross_implementation.py", "_test_ci_neg_slope")
+    out_neg = tmp_path / "out_neg_ci"
+    m_ci_neg.main(["--results-root", str(neg_ci), "--out", str(out_neg)])
+    neg_tex = (out_neg / "tab_cross_implementation.tex").read_text(encoding="utf-8")
+    assert r"---$^{\dagger}$" in neg_tex and "negative OLS slope" in neg_tex
+
+    # build_fig2_evidence.py must emit "limitations" directly in repository code
+    b_src = (FIG_DIR.parents[2] / "scripts/parity/build_fig2_evidence.py").read_text(encoding="utf-8")
+    assert '"limitations": list(DEFAULT_LIMITATIONS)' in b_src
 
 
 def test_fail_closed_on_missing_columns_or_empty_dataset(synthetic_archive: Path, tmp_path: Path) -> None:
@@ -1323,8 +1367,9 @@ def test_new_script_20_mixed_precision_comparison(synthetic_archive: Path, tmp_p
     out_dir = tmp_path / "out_new20"
     mod = _load_script(FIG_DIR / "make_mixed_precision_comparison.py", "_test_mixed_precision")
     mod.main(["--results-root", str(synthetic_archive), "--out", str(out_dir)])
-    assert (out_dir / "fig_mixed_precision_comparison.pdf").is_file()
-    assert (out_dir / "fig_mixed_precision_comparison.png").is_file()
+    # Standard paper build emits table + CSV only (no fig_mixed_precision_comparison figure)
+    assert not (out_dir / "fig_mixed_precision_comparison.pdf").exists()
+    assert not (out_dir / "fig_mixed_precision_comparison.png").exists()
     assert (out_dir / "mixed_precision_summary.csv").is_file()
     tex = (out_dir / "tab_mixed_precision_comparison.tex").read_text(encoding="utf-8")
     assert r"\label{tab:mixed-precision}" in tex

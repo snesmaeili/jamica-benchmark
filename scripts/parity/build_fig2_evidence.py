@@ -36,11 +36,16 @@ DENSITY_COLUMNS = [
 ]
 
 PANEL_A_CELL_SPEC = (
-    ("single_K1_newton_no-reject", "6-ch synthetic\nK=1, Newton"),
-    ("single_K3_newton_no-reject", "6-ch synthetic\nK=3, Newton"),
-    ("single_K3_natgrad_no-reject", "6-ch synthetic\nK=3, natural gradient"),
+    ("single_K1_newton_no-reject", "6 channels, synthetic\nK=1, Newton"),
+    ("single_K3_newton_no-reject", "6 channels, synthetic\nK=3, Newton"),
+    ("single_K3_natgrad_no-reject", "6 channels, synthetic\nK=3, natural gradient"),
     ("real_ds004505_sub01_pca64_newton", "ds004505 sub-01\n64 PCs, 100 iterations"),
 )
+
+DEFAULT_LIMITATIONS = [
+    "Parity comparisons apply to single-model AMICA (M=1) on the listed fixed- and free-initialisation fixtures only.",
+    "Real-EEG Fortran parity covers one Table tennis recording (sub-01, 64 PCs, 100 iterations) rather than full-cohort fits.",
+]
 
 
 def _load_cell_jsons(input_dir: Path) -> dict[str, dict]:
@@ -230,6 +235,7 @@ def build_evidence(
         "panel_a": panel_a,
         "density": density_meta,
         "free_init_summary": free_init_summary,
+        "limitations": list(DEFAULT_LIMITATIONS),
         **({"gpu_vs_fortran": gpu_row} if gpu_row is not None else {}),
         **external_sections,
     }

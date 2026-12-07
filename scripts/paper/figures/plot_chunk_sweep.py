@@ -21,9 +21,14 @@ Encodings (via :mod:`style`, never matplotlib's default cycler):
     ``_numpy_target_block(C)`` (verified across 50/50 ``cauto_i250_r1`` JSONs).
 
 Emits vector PDF + 400-dpi PNG to ``--out``:
-  * ``fig_chunk_time_memory.{pdf,png}``
-  * ``fig_iterations.{pdf,png}``
-  * ``figS2_gpu_memory.{pdf,png}`` (active, total NVML, total/active ratio; reserved panel dropped)
+  * ``fig4_block_size_sweep.{pdf,png}`` (Main Figure 4; CPU omits ``pyamica``
+    ``fullbatch`` because ``pyamica`` silently resolved CPU ``block_size=None``
+    to ``effective_chunk_t=16,384``)
+  * ``figS2_gpu_memory.{pdf,png}`` (Supplementary Figure S2: active, total NVML,
+    total/active ratio)
+
+The 4-panel iteration-sweep helper :func:`plot_iter_sweep_axes` is imported by
+``make_main_figures.py`` to assemble Main Figure 5 (``fig5_runtime_iterations``).
 """
 from __future__ import annotations
 
@@ -173,6 +178,7 @@ def _plot_block_series(
     lo_col: str | None = None,
     hi_col: str | None = None,
     logy: bool = False,
+    skip_fb_impls: set[str] | frozenset[str] = frozenset(),
 ) -> int | None:
     """Plot chunk curves + single points; returns resolved ``auto`` block if plotted."""
     auto_seen: int | None = None
@@ -208,25 +214,28 @@ def _plot_block_series(
                 if bxs:
                     ax.fill_between(bxs, bls, bhs, color=st["color"], alpha=0.14, lw=0, zorder=1)
 
-        # Full-batch single point (same SINGLE_POINT_MS; filled for float64, open for mixed)
-        fb_row = pts.get("fullbatch")
-        if fb_row is None and impl == "jamica":
-            fb_row = data.get("jamica_fullbatch", {}).get("fullbatch")
-        elif fb_row is None and impl == "jamica_mixed":
-            fb_row = data.get("jamica_mixed_fullbatch", {}).get("fullbatch")
-        if fb_row is not None and _f(fb_row.get(metric)) is not None:
-            ax.plot(
-                [X_FB],
-                [_f(fb_row.get(metric))],
-                marker="*",
-                color=st["color"],
-                markerfacecolor=st["markerfacecolor"],
-                markeredgecolor=st["markeredgecolor"],
-                markeredgewidth=st["markeredgewidth"],
-                markersize=SINGLE_POINT_MS,
-                linestyle="none",
-                zorder=4,
-            )
+        # Full-batch single point (same SINGLE_POINT_MS; filled for float64, open for mixed).
+        # Skip implementations whose "fullbatch" run actually fell back to a fixed chunk
+        # (e.g. pyamica on CPU resolved block_size=None to effective_chunk_t=16,384).
+        if impl not in skip_fb_impls:
+            fb_row = pts.get("fullbatch")
+            if fb_row is None and impl == "jamica":
+                fb_row = data.get("jamica_fullbatch", {}).get("fullbatch")
+            elif fb_row is None and impl == "jamica_mixed":
+                fb_row = data.get("jamica_mixed_fullbatch", {}).get("fullbatch")
+            if fb_row is not None and _f(fb_row.get(metric)) is not None:
+                ax.plot(
+                    [X_FB],
+                    [_f(fb_row.get(metric))],
+                    marker="*",
+                    color=st["color"],
+                    markerfacecolor=st["markerfacecolor"],
+                    markeredgecolor=st["markeredgecolor"],
+                    markeredgewidth=st["markeredgewidth"],
+                    markersize=SINGLE_POINT_MS,
+                    linestyle="none",
+                    zorder=4,
+                )
 
         # Auto block single point plotted at its true resolved block size (512 at C=64)
         auto_row = pts.get("auto")
@@ -270,13 +279,16 @@ def build_chunk_figure(cpu_csv: Path | None, gpu_csv: Path | None, out_dir: Path
             a01.axhline(gib, color=INK_MUTED, lw=0.7, ls="--", zorder=0)
         a01.set_ylabel("NVML peak VRAM (GiB)")
 
+        # pyamica on CPU silently resolved block_size=None ("fullbatch") to effective_chunk_t=16,384
+        # (not the full recording), so exclude its CPU fullbatch point (GPU ran true full batch).
         auto_a10 = _plot_block_series(
             a10, cpu, CPU_IMPLS, "s_per_iter_per_1m_median",
             "s_per_iter_per_1m_p25_r1", "s_per_iter_per_1m_p75_r1", logy=True,
+            skip_fb_impls={"pyamica"},
         )
         a10.set_ylabel("s/iter per 1M samples")
 
-        auto_a11 = _plot_block_series(a11, cpu, CPU_IMPLS, "mem_median")
+        auto_a11 = _plot_block_series(a11, cpu, CPU_IMPLS, "mem_median", skip_fb_impls={"pyamica"})
         a11.set_ylabel("Peak RSS (GiB)")
 
         _style_chunk_axis(a00, show_fb=True, auto_block=auto_a00)
@@ -318,10 +330,18 @@ def build_chunk_figure(cpu_csv: Path | None, gpu_csv: Path | None, out_dir: Path
                 [("C", "CPU speed vs block size", a10), ("D", "CPU peak memory", a11)],
             ],
         )
-        return save_figure_pair(fig, out_dir, "fig_chunk_time_memory")
+        return save_figure_pair(fig, out_dir, "fig4_block_size_sweep")
 
 
-def build_iter_figure(cpu_iter_csv: Path | None, gpu_iter_csv: Path | None, out_dir: Path) -> tuple[Path, Path]:
+def plot_iter_sweep_axes(
+    axes_2x2,
+    cpu_iter_csv: Path | None,
+    gpu_iter_csv: Path | None,
+) -> list[Line2D]:
+    """Populate a 2x2 axes grid with GPU/CPU iteration-budget runtime & ΔLL panels.
+
+    Returns the AMICA-group legend handles for placement by the caller.
+    """
     cpu = _load_iter_summary(cpu_iter_csv) if cpu_iter_csv else {}
     gpu = _load_iter_summary(gpu_iter_csv) if gpu_iter_csv else {}
 
@@ -333,69 +353,74 @@ def build_iter_figure(cpu_iter_csv: Path | None, gpu_iter_csv: Path | None, out_
                 ref[int(r["max_iter"])] = v
         return ref
 
-    with apply_publication_style():
-        fig, axes = figure_grid(2, 2, width="double", panel_height_in=2.85)
-        panels = [
-            (axes[0, 0], gpu, GPU_IMPLS, "t_subj_median", "Fit time (s)", "GPU fit time vs iterations", "A", False, "GPU"),
-            (axes[0, 1], gpu, GPU_IMPLS, "ll_median", r"$\Delta$LL vs jamica JAX (GPU)", "GPU log-likelihood diff", "B", True, "GPU"),
-            (axes[1, 0], cpu, CPU_IMPLS, "t_subj_median", "Fit time (s)", "CPU fit time vs iterations", "C", False, "CPU"),
-            (axes[1, 1], cpu, CPU_IMPLS, "ll_median", r"$\Delta$LL vs jamica JAX (CPU)", "CPU log-likelihood diff", "D", True, "CPU"),
-        ]
-        for ax, data, impls, col, ylab, _title, _letter, diff_vs_ref, dev in panels:
-            ref_ll = _ref_ll_by_budget(data) if diff_vs_ref else {}
-            if diff_vs_ref:
-                ax.axhline(0.0, color=INK_MUTED, lw=0.9, ls=":", zorder=1)
-            for im in impls:
-                rows = data.get(im, [])
-                xs: list[int] = []
-                ys: list[float] = []
-                for r in rows:
-                    v = _f(r.get(col))
-                    if v is None:
+    panels = [
+        (axes_2x2[0][0], gpu, GPU_IMPLS, "t_subj_median", "Fit time (s)", False, "GPU"),
+        (axes_2x2[0][1], gpu, GPU_IMPLS, "ll_median", r"$\Delta$LL vs jamica JAX (GPU)", True, "GPU"),
+        (axes_2x2[1][0], cpu, CPU_IMPLS, "t_subj_median", "Fit time (s)", False, "CPU"),
+        (axes_2x2[1][1], cpu, CPU_IMPLS, "ll_median", r"$\Delta$LL vs jamica JAX (CPU)", True, "CPU"),
+    ]
+    for ax, data, impls, col, ylab, diff_vs_ref, dev in panels:
+        ref_ll = _ref_ll_by_budget(data) if diff_vs_ref else {}
+        if diff_vs_ref:
+            ax.axhline(0.0, color=INK_MUTED, lw=0.9, ls=":", zorder=1)
+        for im in impls:
+            rows = data.get(im, [])
+            xs: list[int] = []
+            ys: list[float] = []
+            for r in rows:
+                v = _f(r.get(col))
+                if v is None:
+                    continue
+                mi = int(r["max_iter"])
+                if diff_vs_ref:
+                    if mi not in ref_ll:
                         continue
-                    mi = int(r["max_iter"])
-                    if diff_vs_ref:
-                        if mi not in ref_ll:
-                            continue
-                        v = v - ref_ll[mi]
-                    xs.append(mi)
-                    ys.append(v)
-                if xs:
-                    st = series_style(im, device=dev)
-                    ax.plot(
-                        xs,
-                        ys,
-                        color=st["color"],
-                        linestyle=st["linestyle"],
-                        marker=st["marker"],
-                        markerfacecolor=st["markerfacecolor"],
-                        markeredgecolor=st["markeredgecolor"],
-                        markeredgewidth=st["markeredgewidth"],
-                        markersize=4.5,
-                        label=st["label"],
-                    )
-            ax.set_xlabel("Iteration budget")
-            ax.set_ylabel(ylab)
-
-        handles = []
-        for im in CPU_IMPLS:
-            if im not in cpu and im not in gpu:
-                continue
-            dev_label = "GPU / CPU" if (im in gpu and im in cpu) else ("GPU" if im in gpu else "CPU")
-            st = series_style(im, device=dev_label)
-            handles.append(
-                Line2D(
-                    [0], [0],
+                    v = v - ref_ll[mi]
+                xs.append(mi)
+                ys.append(v)
+            if xs:
+                st = series_style(im, device=dev)
+                ax.plot(
+                    xs,
+                    ys,
                     color=st["color"],
                     linestyle=st["linestyle"],
                     marker=st["marker"],
                     markerfacecolor=st["markerfacecolor"],
                     markeredgecolor=st["markeredgecolor"],
                     markeredgewidth=st["markeredgewidth"],
-                    markersize=SINGLE_POINT_MS,
-                    label=str(st["label"]),
+                    markersize=4.5,
+                    label=st["label"],
                 )
+        ax.set_xlabel("Iteration budget")
+        ax.set_ylabel(ylab)
+
+    handles: list[Line2D] = []
+    for im in CPU_IMPLS:
+        if im not in cpu and im not in gpu:
+            continue
+        dev_label = "GPU / CPU" if (im in gpu and im in cpu) else ("GPU" if im in gpu else "CPU")
+        st = series_style(im, device=dev_label)
+        handles.append(
+            Line2D(
+                [0], [0],
+                color=st["color"],
+                linestyle=st["linestyle"],
+                marker=st["marker"],
+                markerfacecolor=st["markerfacecolor"],
+                markeredgecolor=st["markeredgecolor"],
+                markeredgewidth=st["markeredgewidth"],
+                markersize=SINGLE_POINT_MS,
+                label=str(st["label"]),
             )
+        )
+    return handles
+
+
+def build_iter_figure(cpu_iter_csv: Path | None, gpu_iter_csv: Path | None, out_dir: Path) -> tuple[Path, Path]:
+    with apply_publication_style():
+        fig, axes = figure_grid(2, 2, width="double", panel_height_in=2.85)
+        handles = plot_iter_sweep_axes(axes, cpu_iter_csv, gpu_iter_csv)
         fig.legend(handles=handles, loc="outside lower center", ncol=3, frameon=False, fontsize=8.2)
         add_panel_letters(
             fig,
@@ -492,15 +517,13 @@ def main(argv: list[str] | None = None) -> int:
     gpu_iter = _find_csv("iter_sweep_gpu", "_iter_sweep_summary.csv") or _find_csv("sweep_gpu", "_iter_sweep_summary.csv")
     gpu_decomp = _find_csv("block_sweep_gpu", "_gpumem_decomp.csv") or _find_csv("sweep_gpu", "_gpumem_decomp.csv")
 
-    if not any((cpu_block, gpu_block, cpu_iter, gpu_iter, gpu_decomp)):
+    if not any((cpu_block, gpu_block, gpu_decomp)):
         raise FileNotFoundError(
             f"No aggregated sweep CSVs found under {study_agg('block_sweep_cpu').parent.parent}"
         )
 
     if cpu_block or gpu_block:
         build_chunk_figure(cpu_block, gpu_block, out_root)
-    if cpu_iter or gpu_iter:
-        build_iter_figure(cpu_iter, gpu_iter, out_root)
     if gpu_decomp:
         build_gpu_decomp_figure(gpu_decomp, out_root)
     print(f"wrote sweep figures to {out_root}")
