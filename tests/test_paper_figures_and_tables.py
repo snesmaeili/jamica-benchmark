@@ -139,7 +139,6 @@ def synthetic_archive(tmp_path: Path) -> Path:
         "iclabel_brain_percent", "iclabel_brain_pct",
         "fit_runtime_s", "fit_time_s", "peak_vram_gb",
     ]
-    comp_fields = ["subject", "method", "component", "dipole_residual_variance_percent"]
     ds_specs = [
         ("ds004505", 25, 120, 64, 1.00, 2.6, 52.0),
         ("ds004504", 12, 19, 15, 0.45, 1.3, 13.5),
@@ -148,7 +147,6 @@ def synthetic_archive(tmp_path: Path) -> Path:
     for ds, n_subj, nch, ncomp, t_scale, v_base, dur_base_min in ds_specs:
         rows_f64 = []
         rows_mix = []
-        comp_rows = []
         for s_idx in range(1, n_subj + 1):
             sub = f"sub-{s_idx:02d}"
             dur_min = round(dur_base_min + 0.8 * s_idx, 2)
@@ -190,14 +188,7 @@ def synthetic_archive(tmp_path: Path) -> Path:
                     row_m["fit_time_s"] = row_m["fit_runtime_s"]
                     row_m["peak_vram_gb"] = round(vr * float(rng.uniform(0.62, 0.70)), 3)
                     rows_mix.append(row_m)
-                for c_idx in range(10):
-                    offset = {"AMICA-Python (JAX-GPU)": 1.5, "Picard": 4.0, "Infomax": 6.5, "FastICA": 9.0}[meth]
-                    comp_rows.append({
-                        "subject": sub, "method": meth, "component": c_idx,
-                        "dipole_residual_variance_percent": round(float(c_idx * 9.0 + offset + abs(jitter) * 5.0), 2),
-                    })
         _write_csv(results / "realeeg/aggregated" / ds / "benchmark_results.csv", realeeg_fields, rows_f64)
-        _write_csv(results / "realeeg/aggregated" / ds / "component_metrics.csv", comp_fields, comp_rows)
         _write_csv(results / "realeeg_mixed/aggregated" / ds / "benchmark_results.csv", realeeg_fields, rows_mix)
 
     # realeeg_cpu_timed (5 paired timing-valid CPU recordings for Fig 4A)
@@ -352,15 +343,24 @@ def synthetic_archive(tmp_path: Path) -> Path:
                 "transform_inverse_frobenius_relative_residual": 1.8e-15,
                 "source": "fixture/mne",
             },
+            "free_init_summary": {
+                "n_seeds": 5,
+                "seeds": [0, 1, 2, 3, 4],
+                "max_iter": 500,
+                "relative_ll_difference_pct": {
+                    "median": 1.562e-4,
+                    "min": 6.332e-5,
+                    "max": 1.268e-3,
+                },
+                "worst_row_correlation": {
+                    "median": 0.99999527,
+                    "min": 0.99906766,
+                    "max": 0.999999997,
+                },
+                "all_passed": True,
+                "sources": [f"fixture/free_init_K3_newton_seed{i}.json" for i in range(5)],
+            },
             "limitations": ["Synthetic fixture for automated figure verification."],
-        },
-    )
-    _write_json(
-        results / "parity_fortran/aggregated/nearstock_parity_v030.json",
-        {
-            "rel_ll_delta_pct": 5.2e-5,
-            "W_matched_abs_r_min": 0.9999982,
-            "config": {"max_iter": 2000},
         },
     )
     dens_rows = []
@@ -379,11 +379,6 @@ def synthetic_archive(tmp_path: Path) -> Path:
         results / "parity_fortran/aggregated/fig2_reference_density.csv",
         ["alpha_fortran", "alpha_python", "mu_fortran", "mu_python", "beta_fortran", "beta_python", "rho_fortran", "rho_python"],
         dens_rows,
-    )
-    _write_csv(
-        results / "parity_fortran/aggregated/fig2_backend_vector_audit.csv",
-        ["pair", "min_abs_r", "max_abs_diff"],
-        [{"pair": "jax_gpu_vs_numpy", "min_abs_r": 0.9999999, "max_abs_diff": 1e-10}],
     )
 
     # 3) synthetic_v2 (Fig 2 Panels C & D with ALL 32 planted maps + restored tab_synthetic_recovery)
@@ -651,31 +646,6 @@ def synthetic_archive(tmp_path: Path) -> Path:
         _write_json(mm_dir / f"synthetic/seed{seed_idx}/synthetic_summary.json", seed_doc)
         if seed_idx == 0:
             _write_json(mm_dir / "synthetic_summary.json", seed_doc)
-    # Posterior dynamics demo NPZs (600 s at 10 Hz for fast test rendering)
-    demo_dir = mm_dir / "multimodel_demo"
-    demo_dir.mkdir(parents=True, exist_ok=True)
-    sf_demo = 10.0
-    n_t = int(600 * sf_demo)
-    t_sec = np.arange(n_t) / sf_demo
-    p1 = np.where(t_sec < 240, 0.80, 0.12)
-    p2 = np.where((t_sec >= 240) & (t_sec < 440), 0.76, 0.14)
-    p3 = 1.0 - p1 - p2
-    post_demo = np.vstack([p1, p2, p3])
-    np.savez(
-        demo_dir / "mm_demo_sub-04_M3.npz",
-        model_posteriors=post_demo,
-        gm=np.array([0.38, 0.35, 0.27]),
-        sfreq=np.array(sf_demo),
-        event_onsets=np.linspace(240.0, 580.0, 40),
-        event_types=np.array(["cooperative"] * 40, dtype=object),
-        n_components=np.array(64),
-        num_models=np.array(3),
-        n_iter=np.array(2000),
-        device=np.array("gpu"),
-        n_samples=np.array(150000),
-        ll_final=np.array(-1.38),
-    )
-    np.savez(demo_dir / "mm_demo_sub-04_M1.npz", ll_final=np.array(-1.44))
 
     # Aggregated multimodel CSVs for table scripts
     _write_csv(
@@ -864,7 +834,7 @@ def test_plot_chunk_sweep_emits_pdf_and_png(synthetic_archive: Path, tmp_path: P
     assert "jamica_numpy_mixed" not in mod.CPU_IMPLS
     out_dir = tmp_path / "out_sweep"
     assert mod.main(["--results-root", str(synthetic_archive), "--out", str(out_dir)]) == 0
-    for stem in ("fig_chunk_time_memory", "fig_iterations", "fig_gpu_memory_decomp"):
+    for stem in ("fig_chunk_time_memory", "fig_iterations", "figS2_gpu_memory"):
         assert (out_dir / f"{stem}.pdf").is_file() and (out_dir / f"{stem}.pdf").stat().st_size > 0
         assert (out_dir / f"{stem}.png").is_file() and (out_dir / f"{stem}.png").stat().st_size > 0
 
@@ -909,15 +879,16 @@ def test_make_main_figures_runs_original_manuscript_functions(synthetic_archive:
         "fig3_realeeg_benchmark",
         "fig4_runtime_memory",
         "fig6_multimodel_stationarity",
-        "figS1_dipolarity_sensitivity",
-        "figS3_convergence",
+        "figS1_convergence",
     ):
         assert (out_dir / f"{stem}.pdf").is_file() and (out_dir / f"{stem}.pdf").stat().st_size > 0, stem
         assert (out_dir / f"{stem}.png").is_file() and (out_dir / f"{stem}.png").stat().st_size > 0, stem
+    assert not (out_dir / "figS1_dipolarity_sensitivity.png").exists()
+    assert not (out_dir / "figS3_convergence.png").exists()
     stats = json.loads((out_dir / "main_figure_stats.json").read_text(encoding="utf-8"))
     assert set(stats.keys()) == {
         "figure2", "figure3", "figure4", "figure5",
-        "supplementary_figure1", "supplementary_figure3",
+        "supplementary_figure1",
     }
     assert len(stats["figure2"]["known_topography_recovery"]) == 5
     assert stats["figure2"]["known_topography_recovery"]["amica_3000"]["n"] == 32
@@ -930,7 +901,8 @@ def test_make_main_figures_runs_original_manuscript_functions(synthetic_archive:
         "AMICA-Python (JAX-CPU)",
     ]
     assert all(v["n_subjects"] == 5 for v in stats["figure4"]["deployment_runtime"].values())
-    assert len(stats["figure5"]["main_figure_panels"]) == 6
+    assert len(stats["figure5"]["main_figure_panels"]) == 5
+    assert stats["figure5"]["selected_layout"] == "five_panel"
 
 
 def test_make_figure4_paired_panel_a_fails_closed(synthetic_archive: Path, tmp_path: Path) -> None:
@@ -1004,13 +976,13 @@ def test_make_main_figures_rebind_paths_all_under_results_root(tmp_path: Path) -
 
     single_data_paths = [
         "WORKSPACE", "CAMPAIGN_ROOT", "REFERENCE_EVIDENCE", "REFERENCE_DENSITY",
-        "REFERENCE_BACKEND", "FIG2_TOPOGRAPHY_ROOT", "FIG2_TOPOGRAPHY_MATCHED",
+        "FIG2_TOPOGRAPHY_ROOT", "FIG2_TOPOGRAPHY_MATCHED",
         "FIG2_TOPOGRAPHY_SUMMARY", "FIG2_TOPOGRAPHY_SELECTED", "FIG2_TOPOGRAPHY_CONFIG",
         "FIG2_TOPOGRAPHY_MAPS", "FIG2_TOPOGRAPHY_MANIFEST", "FIG1_EMPIRICAL_DENSITIES",
         "FIG1_EMPIRICAL_AUDIT", "FIG3_SYNTHETIC_AUDIT",
         "BENCH_505", "BENCH_505_MIXED", "BENCH_505_TIMED", "BENCH_504", "BENCH_621", "ITER_TRACE",
         "MEMORY_CSV", "MEMORY_JSON_ROOT", "MEMORY_MULTISUBJECT_ROOT", "MEMORY_RECHECK_ROOT",
-        "FIXED_WORKLOAD_CPU_ROOT", "SYNTHETIC_JSON", "DEMO_NPZ",
+        "FIXED_WORKLOAD_CPU_ROOT", "SYNTHETIC_JSON",
         "MM_ROOT",
     ]
     for name in single_data_paths:
@@ -1019,7 +991,7 @@ def test_make_main_figures_rebind_paths_all_under_results_root(tmp_path: Path) -
 
     for mapping_name in (
         "RUNTIME_GPU_ROOTS", "MM_ROOTS", "SURR_ROOTS",
-        "SINGLE_MODEL_SYNTHETIC_ROOTS", "COMPONENT_METRICS",
+        "SINGLE_MODEL_SYNTHETIC_ROOTS",
     ):
         mapping = getattr(mod, mapping_name)
         assert len(mapping) > 0
@@ -1035,14 +1007,18 @@ def test_make_main_figures_rebind_paths_all_under_results_root(tmp_path: Path) -
         ov = getattr(mod, out_name).resolve()
         assert ov == custom_out or custom_out in ov.parents, f"{out_name}={ov} not under {custom_out}"
 
-    # Verify typography, colour alias hygiene, and absence of deleted stubs & unused audit constants
+    # Verify typography, colour alias hygiene, and absence of deleted stubs & unused constants
     src = (FIG_DIR / "make_main_figures.py").read_text(encoding="utf-8")
     assert "_build_fig" not in src and "build_figures_from_aggregated" not in src
     for dead_const in (
         "MULTIMODEL_AUDIT_CSV", "MULTIMODEL_AUDIT_JSON", "FIG5_TWO_REGIME",
         "CONVERGENCE_AUDIT_CSV", "CONVERGENCE_AUDIT_JSON", "iteration_trace.csv.gz",
+        "REFERENCE_BACKEND", "DEMO_NPZ", "COMPONENT_METRICS",
+        "make_supplementary_figure1", "figS1_dipolarity_sensitivity",
     ):
-        assert dead_const not in src, f"Removed constant/path still present: {dead_const}"
+        assert dead_const not in src, f"Removed symbol/path still present: {dead_const}"
+    corr_src = (FIG_DIR / "make_tab_correctness.py").read_text(encoding="utf-8")
+    assert "nearstock_parity_v030.json" not in corr_src
     assert not re.search(r"\b(BLUE|LIGHT_BLUE|GREEN|ORANGE|MAGENTA)\b|#004B73", src)
     sub_75 = [
         m.group(0)
@@ -1094,10 +1070,28 @@ def test_all_rewired_table_scripts(synthetic_archive: Path, tmp_path: Path) -> N
         tex_path = out_dir / expected_tex
         assert tex_path.is_file() and r"\begin{table" in tex_path.read_text(encoding="utf-8"), script_name
 
-    # Verify restored 5bb00f3 structure & labels across all 6 restored tables
+    # Verify restored 5bb00f3 structure & labels across all 6 restored tables + Decision 20 terminology
     corr_tex = (out_dir / "tab_correctness.tex").read_text(encoding="utf-8")
     assert r"\label{tab:parity}" in corr_tex and r"\multirow{6}{=}{Fortran AMICA~1.7 parity}" in corr_tex
+    assert "5 seeds, 500 iterations" in corr_tex
+    assert "One participant; single model" in corr_tex
+    assert "One subject" not in corr_tex
     assert "PASS" not in corr_tex and "CHECK" not in corr_tex
+
+    mir_tex = (out_dir / "tab_mir_effects.tex").read_text(encoding="utf-8")
+    assert "within-participant" in mir_tex
+    assert "within-subject" not in mir_tex and "subjects" not in mir_tex
+
+    # Fail closed if free_init_summary is missing from fig2_reference_evidence.json
+    ev_p = synthetic_archive / "results/parity_fortran/aggregated/fig2_reference_evidence.json"
+    orig_ev = ev_p.read_text(encoding="utf-8")
+    ev_no_fi = json.loads(orig_ev)
+    del ev_no_fi["free_init_summary"]
+    ev_p.write_text(json.dumps(ev_no_fi), encoding="utf-8")
+    m_corr = _load_script(FIG_DIR / "make_tab_correctness.py", "_test_corr_fail_free_init")
+    with pytest.raises(KeyError, match="free_init_summary"):
+        m_corr.main(["--results-root", str(synthetic_archive), "--out", str(tmp_path / "out_bad_corr"), "--write"])
+    ev_p.write_text(orig_ev, encoding="utf-8")
 
     cross_tex = (out_dir / "tab_cross_implementation.tex").read_text(encoding="utf-8")
     assert r"\label{tab:cross-implementation}" in cross_tex

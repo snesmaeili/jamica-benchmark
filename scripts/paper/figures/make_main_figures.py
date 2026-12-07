@@ -47,7 +47,6 @@ FIG_DIR = OUT_ROOT
 WORKSPACE = DATA_ROOT
 REFERENCE_EVIDENCE = study_agg("parity_fortran", "fig2_reference_evidence.json")
 REFERENCE_DENSITY = study_agg("parity_fortran", "fig2_reference_density.csv")
-REFERENCE_BACKEND = study_agg("parity_fortran", "fig2_backend_vector_audit.csv")
 FIG2_TOPOGRAPHY_ROOT = study_agg("synthetic_v2", "fig2_topography_data")
 FIG2_TOPOGRAPHY_MATCHED = FIG2_TOPOGRAPHY_ROOT / "matched_topographies.csv"
 FIG2_TOPOGRAPHY_SUMMARY = FIG2_TOPOGRAPHY_ROOT / "topography_recovery_summary.csv"
@@ -320,12 +319,10 @@ MULTIMODEL_PROTOCOL = REPO_ROOT / "scripts/multimodel/paper_protocol"
 MULTIMODEL_RUNNER = MULTIMODEL_PROTOCOL / "run_multimodel_benchmark.py"
 MULTIMODEL_SUBMISSION = MULTIMODEL_PROTOCOL / "submit_multimodel_cohort.sh"
 MULTIMODEL_SYNTHETIC_RUNNER = MULTIMODEL_PROTOCOL / "run_synthetic_multimodel.py"
-MULTIMODEL_DEMO_SUBMISSION = MULTIMODEL_PROTOCOL / "submit_multimodel_demo.sh"
 CONVERGENCE_ROLLING_WINDOW = 25
 CONVERGENCE_TERMINAL_START = 2751
 CONVERGENCE_TERMINAL_END = 3000
 MM_ROOT = study_agg("multimodel")
-DEMO_NPZ = MM_ROOT / "multimodel_demo/mm_demo_sub-04_M3.npz"
 MM_ROOTS = {
     "ds004505 task (120 ch)": MM_ROOT / "mmbench_ds004505",
     "ds004505 task (19 ch)": MM_ROOT / "mmbench_ds004505_ch19",
@@ -341,11 +338,6 @@ SINGLE_MODEL_SYNTHETIC_ROOTS = {
     ("Homogeneous Laplacian", "10,000"): study_agg("synthetic_v2", "amica_python_synthetic_v1_lap_amica10k"),
     ("Heterogeneous mixture", "3,000"): study_agg("synthetic_v2", "amica_python_synthetic_v1_mixed"),
     ("Heterogeneous mixture", "10,000"): study_agg("synthetic_v2", "amica_python_synthetic_v1_mixed_amica10k"),
-}
-COMPONENT_METRICS = {
-    "ds004505": BENCH_505.with_name("component_metrics.csv"),
-    "ds004504": BENCH_504.with_name("component_metrics.csv"),
-    "ds004621": BENCH_621.with_name("component_metrics.csv"),
 }
 
 
@@ -1438,7 +1430,7 @@ def make_figure3_combined_archive() -> dict:
     )
     finish_axes(inset, "x")
 
-    panel_title(ax_c, "C", "Subject-level MIR advantage", y=1.04)
+    panel_title(ax_c, "C", "Participant-level MIR advantage", y=1.04)
     for y, row in zip(REAL_CONTRAST_Y, contrasts):
         color = COMPARATOR_COLORS[row["comparator"]]
         marker = COMPARATOR_MARKERS[row["comparator"]]
@@ -2984,49 +2976,6 @@ def _load_multimodel_audit() -> tuple[pd.DataFrame, dict, pd.DataFrame, pd.DataF
                 "source_file_sha256": synthetic_hash,
             }
 
-    # The displayed posterior is a predefined archived demo, not a data-driven selection.
-    demo_m1 = DEMO_NPZ.with_name("mm_demo_sub-04_M1.npz")
-    with np.load(DEMO_NPZ, allow_pickle=True) as z, np.load(demo_m1, allow_pickle=True) as z1:
-        gm = np.asarray(z["gm"], dtype=float)
-        gm = gm / gm.sum()
-        post = np.asarray(z["model_posteriors"], dtype=float)
-        sfreq = float(z["sfreq"])
-        audit.loc[len(audit)] = {
-            "source_type": "illustrative_demo",
-            "cohort_id": "ds004505_demo_sub04",
-            "dataset": "ds004505",
-            "subject": "sub-04",
-            "channel_count": 120,
-            "recorded_channel_count": 120,
-            "retained_pca_rank": int(z["n_components"]),
-            "model_order": int(z["num_models"]),
-            "iteration_budget": 2000,
-            "n_iterations": int(z["n_iter"]),
-            "stopping_status": "iteration_cap" if int(z["n_iter"]) >= 2000 else "stopped_before_cap_reason_not_archived",
-            "backend": f"jax_{str(z['device'].item()).lower()}",
-            "seed": 0,
-            "seed_source": "demo runner default; submission did not override",
-            "n_samples": int(z["n_samples"]),
-            "sfreq_hz": sfreq,
-            "final_ll_per_sample": float(z["ll_final"]),
-            "likelihood_normalisation": "nats_per_retained_component_per_sample",
-            "delta_ll_vs_m1": float(z["ll_final"] - z1["ll_final"]),
-            "model_weights": json.dumps(gm.tolist()),
-            "neff": float(np.exp(-np.sum(gm * np.log(np.clip(gm, 1e-30, None))))),
-            "switch_rate": _posterior_switch_rate(post, 1, sfreq),
-            "switch_rate_definition": "hard-posterior transitions per second on unsmoothed posterior",
-            "fit_success": True,
-            "missing_or_degenerate_flag": False,
-            "flag_reason": "",
-            "surrogate_type": "none",
-            "source_map_error": np.nan,
-            "SIR": np.nan,
-            "true_regime": "unknown_real_eeg",
-            "posterior_sum_max_abs_error": float(np.max(np.abs(post.sum(axis=0) - 1.0))),
-            "source_file": str(DEMO_NPZ.resolve()),
-            "source_file_sha256": _sha256_file(DEMO_NPZ),
-        }
-
     valid = audit[audit["fit_success"]].copy()
     real = valid[valid["source_type"] == "real_eeg"]
     phase = valid[valid["source_type"] == "phase_surrogate"]
@@ -3051,14 +3000,6 @@ def _load_multimodel_audit() -> tuple[pd.DataFrame, dict, pd.DataFrame, pd.DataF
         & ~audit["fit_success"]
     ]
     integrity = {
-        "original_figure_audit": {
-            "native_assembly": "The current draft is already native, but its predecessor and filenames still reflect two separately generated source figures.",
-            "visual_hierarchy": "Synthetic and real rows are separated, but the real likelihood panel lacks variability and panel f is cramped at manuscript width.",
-            "panel_labels": "Continuous a-f in the current draft; legacy source PDFs duplicate a-c and use H/K notation.",
-            "aggregation": "Current real curves use cohort means without uncertainty; the revision uses medians and IQRs.",
-            "posterior_context": "Current panel identifies sub-04 and task onset but omits the 64-PC configuration and calls a predefined example representative.",
-            "scientific_scope": "The rejection ablation addresses a different intervention and remains supplementary.",
-        },
         "notation_consistency": {
             "final_model_order": "M",
             "true_generating_order": "M_true",
@@ -3072,18 +3013,17 @@ def _load_multimodel_audit() -> tuple[pd.DataFrame, dict, pd.DataFrame, pd.DataF
             "ds004505_task_19ch": "19 name-matched 10-20 channels selected from ds004505, reduced to 16 PCs.",
             "ds004504_rest_19ch": "19 EEG channels, reduced to 16 PCs.",
             "ds004621_rest_127ch": "A nominal 128-channel system with 127 stored EEG channels because FCz was the online reference; reduced to 16 PCs.",
-            "posterior_demo": "ds004505 sub-04, 120 selected scalp channels reduced to 64 PCs, first 600 s.",
         },
         "surrogate_method_audit": {
             "stage": "Applied after PCA and per-component variance normalisation.",
-            "method": "One seed-0 Fourier surrogate per subject; a common random phase is applied at each positive frequency to every retained component, with DC and Nyquist unchanged and inverse rFFT preserving a real signal.",
+            "method": "One seed-0 Fourier surrogate per recording; a common random phase is applied at each positive frequency to every retained component, with DC and Nyquist unchanged and inverse rFFT preserving a real signal.",
             "preserved": "Each component amplitude spectrum and the full cross-spectral matrix are preserved exactly up to floating-point error.",
             "changed": "Fourier phase, and therefore the original temporal organisation, is randomised.",
-            "realisations": "Five ds004505 subjects and five ds004504 subjects; one surrogate realisation per subject, reused across M through the same seed/preprocessed input.",
+            "realisations": "Five ds004505 recordings and five ds004504 recordings; one surrogate realisation per recording, reused across M through the same seed/preprocessed input.",
         },
         "aggregation": {
-            "real_and_phase_curves": "median across subjects",
-            "uncertainty": "interquartile range across subjects",
+            "real_and_phase_curves": "median across recordings",
+            "uncertainty": "interquartile range across recordings",
             "synthetic": "single seed-0 simulation; no uncertainty available",
             "likelihood_normalisation": "nats per retained component per sample",
             "model_order_range": [1, 10],
@@ -3104,52 +3044,20 @@ def _load_multimodel_audit() -> tuple[pd.DataFrame, dict, pd.DataFrame, pd.DataF
             "failed_or_nonfinite_archived_fits": int(len(archived_failed)),
             "posterior_normalisation_max_error": float(real["posterior_sum_max_abs_error"].max()),
         },
-        "representative_subject_selection": {
-            "label_used": "illustrative example",
-            "rule": "sub-04 was one of the two subjects predefined in submit_multimodel_demo.sh (array 1,4), before this figure revision; it was not selected from the cohort sweep by effect size.",
-            "smoothing": "2-s centred moving mean applied after posterior normalisation; the smoothed traces are renormalised to sum to one at each sample.",
-        },
-        "model_complexity_audit": "No archived held-out or complexity-corrected likelihood result corresponds to these real-EEG model-order sweeps; panels d-e therefore retain explicitly labelled in-sample quantities.",
+        "model_complexity_audit": "No archived held-out or complexity-corrected likelihood result corresponds to these real-EEG model-order sweeps; panels D-E therefore retain explicitly labelled in-sample quantities.",
         "task_decoding_audit": "Decoding utilities exist, but no committed cohort-level, leakage-audited decoding result with uncertainty was found for these fit archives; decoding is not promoted.",
-        "layout_comparison": {
-            "candidate_A_equal_2x3": "Balanced column alignment, readable axes, and a clear synthetic-versus-real row grammar.",
-            "candidate_B_wide_panel_d": "Gives panel d more width but makes N_eff and the posterior context too narrow and breaks cross-row column alignment.",
-            "candidate_C_direct_matrices": "Not prototyped because the two-regime matrix has no archived machine-readable result object; retaining it in Supplementary Table S3 avoids presenting copied values as a regenerated panel.",
-            "selected": "candidate_A_equal_2x3",
-        },
-        "supplementary_decisions": {
-            "fig_synthetic_stationarity_contrast.pdf": "Retained as an archived legacy output but superseded by panels a-c.",
-            "fig6_multimodel.pdf": "Retained for before/after review but retired from LaTeX after the new native figure is selected.",
-            "fig_multimodel_demo_sub04.pdf": "Retired from LaTeX because panel f promotes its interpretable content and the remaining single-subject likelihood panel duplicates panel d.",
-            "fig_ablation_ds004505.pdf": "Retained supplementary as a sensitivity analysis; not promoted.",
-            "Supplementary_Table_S2": "Retained for exact cohort/model-order mean values; Figure 5 uses medians and IQRs.",
-            "Supplementary_Table_S3": "Retained as explicitly single-configuration evidence; not promoted because its result object is not archived.",
-        },
         "provenance": {
             "multimodel_generator_commit": _git_head(REPO_ROOT),
             "demo_package_release": JAMICA_RELEASE,
-            # Was _git_head(FIG_DIR.parent), which resolved to the Overleaf
-            # project root only because FIG_DIR happened to be figures/ there.
-            # The producers live here now, so record this repository instead --
-            # under a key that says which repository it actually is.
             "producer_repository_commit": _git_head(REPO_ROOT),
             "synthetic_json": {"path": str(SYNTHETIC_JSON.resolve()), "sha256": synthetic_hash},
             "runner": {"path": str(MULTIMODEL_RUNNER.resolve()), "sha256": _sha256_file(MULTIMODEL_RUNNER)},
             "submission": {"path": str(MULTIMODEL_SUBMISSION.resolve()), "sha256": _sha256_file(MULTIMODEL_SUBMISSION)},
             "synthetic_runner": {"path": str(MULTIMODEL_SYNTHETIC_RUNNER.resolve()), "sha256": _sha256_file(MULTIMODEL_SYNTHETIC_RUNNER)},
-            "demo_submission": (
-                {"path": str(MULTIMODEL_DEMO_SUBMISSION.resolve()), "sha256": _sha256_file(MULTIMODEL_DEMO_SUBMISSION)}
-                if MULTIMODEL_DEMO_SUBMISSION.exists()
-                else None
-            ),
-            "per_fit_source_hashes": "Stored row-wise in fig6_multimodel_integrity.csv.",
         },
         "unresolved_issues": [
-            "The two-model recovery values in Supplementary Table S3 are reproducible from a unit test but have no archived result object; they were not redrawn.",
             "The per-fit NPZ files do not store the random seed or exact early stopping reason; seed 0 is inferred from the unmodified runner/submission defaults, and early stops are labelled reason-not-archived.",
-            "The ds004505 19-channel archive contains 14 subjects, with sub-14 missing M=8 and M=9; no subject is silently imputed.",
-            "The synthetic sweep contains one seed, so its panels have no replication uncertainty.",
-            "Model labels are not aligned across subjects; only label-invariant cohort quantities are aggregated, and panel f is one fit.",
+            "Model labels are not aligned across recordings; only label-invariant cohort quantities are aggregated.",
         ],
     }
     return audit, integrity, stationary, nonstationary
@@ -3168,110 +3076,45 @@ def _summary_by_model(data: pd.DataFrame, metric: str) -> pd.DataFrame:
     )
 
 
-def _draw_posterior_dynamics(ax, *, letter: str | None = None,
-                             label_fontsize: float = pubstyle.DENSE_PT) -> dict:
-    """Draw the illustrative posterior model-probability time course.
-
-    Shared by the main multi-model figure and the supplementary figure so the
-    two renderings cannot drift apart. Returns the provenance of what it drew.
-    """
-    with np.load(DEMO_NPZ, allow_pickle=True) as z:
-        post = np.asarray(z["model_posteriors"], dtype=float)
-        sfreq = float(z["sfreq"])
-        onsets = np.asarray(z["event_onsets"], dtype=float)
-        event_types = np.asarray(z["event_types"], dtype=object)
-        demo_rank = int(z["n_components"])
-        demo_order = int(z["num_models"])
-    win = max(1, int(round(2.0 * sfreq)))
-    weights = np.ones(win, dtype=float)
-    denominator = np.convolve(np.ones(post.shape[1], dtype=float), weights, mode="same")
-    smooth = np.vstack([np.convolve(row, weights, mode="same") / denominator for row in post])
-    smooth /= np.clip(smooth.sum(axis=0, keepdims=True), 1e-30, None)
-    time_s = np.arange(post.shape[1]) / sfreq
-    model_styles = [
-        (pubstyle.impl_color("jamica"), "-"),
-        (INK, "--"),
-        (GREY, ":"),
-    ]
-    for model_idx, (color, ls) in enumerate(model_styles[: smooth.shape[0]]):
-        ax.plot(time_s, smooth[model_idx], color=color, linestyle=ls, linewidth=1.35, label=f"model {model_idx + 1}")
-    task_events = onsets[event_types == "cooperative"]
-    task_onset = float(task_events.min()) if task_events.size else np.nan
-    if np.isfinite(task_onset):
-        ax.axvspan(task_onset, time_s[-1], color="#E8EAEC", alpha=0.65, linewidth=0, zorder=0)
-        ax.axvline(task_onset, color="#4D5257", linestyle="--", linewidth=0.9)
-    if task_events.size:
-        idx = np.unique(np.linspace(0, task_events.size - 1, min(100, task_events.size)).astype(int))
-        ax.plot(task_events[idx], np.full(idx.size, 0.015), "|", color="#555B61", markersize=3.0, alpha=0.42)
-    ax.set_ylim(0, 1.02)
-    ax.set_xlim(time_s[0], time_s[-1])
-    ax.set_xticks([0, 150, 300, 450, 600])
-    ax.set_xlabel("Time (s)")
-    ax.set_ylabel(r"Posterior, $p(m\mid t)$")
-    ax.legend(
-        frameon=True,
-        facecolor="white",
-        edgecolor="none",
-        framealpha=0.88,
-        loc="center left",
-        bbox_to_anchor=(0.02, 0.42),
-        ncol=1,
-        fontsize=pubstyle.DENSE_PT,
-        handlelength=1.3,
-        handletextpad=0.4,
-        labelspacing=0.3,
-    )
-    finish_axes(ax, "both")
-    return {"subject": "Table tennis sub-04", "num_models": demo_order,
-            "n_components": demo_rank, "smoothing_s": 2.0,
-            "source_npz": str(DEMO_NPZ)}
-
-
 def make_figure5_multimodel_published(
     *,
-    layout: str = "equal",
+    layout: str = "five_panel",
     output_dir: Path | None = None,
     stem: str = "fig6_multimodel_stationarity",
     write_audit: bool = True,
 ) -> dict:
-    """The six-panel multi-model figure that the manuscript actually prints.
+    """Five-panel multi-model figure (Panels A--E; Panel F dropped per Decision 33).
 
     Despite the ``fig6_`` stem this is *Figure 5* in the paper -- the stem is
-    historical and is kept because ``zenodo.tex`` includes it by name. This
-    function was previously called ``_make_figure6_legacy`` and was not wired
-    into ``main()``, so a full regeneration rebuilt the unused four-panel
-    ``fig5_*`` instead and recorded its provenance as ``figure5``. See
-    ``_make_figure5_four_panel_superseded`` for that other rendering.
+    historical and is kept because ``zenodo.tex`` includes it by name.
     """
+    if layout != "five_panel":
+        raise ValueError(f"Unsupported multi-model layout {layout!r}; only 'five_panel' is supported.")
     set_style()
     audit, integrity, stationary, nonstationary = _load_multimodel_audit()
     valid = audit[audit["fit_success"]].copy()
 
-    fig = plt.figure(figsize=(7.2, 5.45))
-    if layout == "equal":
-        gs = fig.add_gridspec(2, 3, left=0.115, right=0.985, bottom=0.19, top=0.91, wspace=0.46, hspace=0.68)
-        axes = np.array([[fig.add_subplot(gs[0, j]) for j in range(3)], [fig.add_subplot(gs[1, j]) for j in range(3)]])
-    elif layout == "emphasised_real":
-        gs = fig.add_gridspec(2, 12, left=0.115, right=0.985, bottom=0.19, top=0.91, wspace=1.7, hspace=0.68)
-        axes = np.array(
-            [
-                [fig.add_subplot(gs[0, 0:4]), fig.add_subplot(gs[0, 4:8]), fig.add_subplot(gs[0, 8:12])],
-                [fig.add_subplot(gs[1, 0:5]), fig.add_subplot(gs[1, 5:8]), fig.add_subplot(gs[1, 8:12])],
-            ]
-        )
-    elif layout == "five_panel":
-        gs_top = fig.add_gridspec(1, 3, left=0.115, right=0.985,
-                                  bottom=0.61, top=0.91, wspace=0.46)
-        gs_bot = fig.add_gridspec(1, 2, left=0.115, right=0.985,
-                                  bottom=0.19, top=0.45, wspace=0.30)
-        axes = np.empty((2, 3), dtype=object)
-        for j in range(3):
-            axes[0, j] = fig.add_subplot(gs_top[0, j])
-        for j in range(2):
-            axes[1, j] = fig.add_subplot(gs_bot[0, j])
-        axes[1, 2] = None
-    else:
-        raise ValueError(f"Unknown Figure 5 layout: {layout}")
+    fig = plt.figure(figsize=(7.5, 5.45))
+    gs_top = fig.add_gridspec(
+        1,
+        3,
+        left=0.115,
+        right=0.965,
+        bottom=0.61,
+        top=0.91,
+        wspace=0.46,
+    )
+    gs_bot = fig.add_gridspec(
+        1,
+        2,
+        left=0.115,
+        right=0.965,
+        bottom=0.19,
+        top=0.46,
+        wspace=0.34,
+    )
+    axes_top = [fig.add_subplot(gs_top[0, j]) for j in range(3)]
+    axes_bot = [fig.add_subplot(gs_bot[0, j]) for j in range(2)]
 
     synthetic_specs = [
         ("delta_ll", r"$\Delta LL$ relative to $M=1$" "\n" r"(nats per component" "\n" r"per sample)", "Likelihood gain"),
@@ -3279,7 +3122,7 @@ def make_figure5_multimodel_published(
         ("model_error", "Map error, $1-|r|$", "Map recovery"),
     ]
     for idx, (key, ylabel, _title) in enumerate(synthetic_specs):
-        ax = axes[0, idx]
+        ax = axes_top[idx]
         ax.plot(
             nonstationary.M,
             nonstationary[key],
@@ -3305,7 +3148,7 @@ def make_figure5_multimodel_published(
         ax.set_xlabel(r"Number of fitted models, $M$")
         ax.set_ylabel(ylabel)
         finish_axes(ax, "both")
-    axes[0, 1].legend(
+    axes_top[1].legend(
         frameon=False,
         loc="lower right",
         fontsize=pubstyle.DENSE_PT,
@@ -3330,7 +3173,7 @@ def make_figure5_multimodel_published(
             ("neff", r"Effective models, $N_{\mathrm{eff}}$", "Effective model count"),
         ]
     ):
-        ax = axes[1, j]
+        ax = axes_bot[j]
         for cohort_id, (color, marker, linestyle, label) in real_styles.items():
             cohort = valid[(valid["cohort_id"] == cohort_id) & (valid["source_type"] == "real_eeg")]
             summary = _summary_by_model(cohort, metric)
@@ -3358,9 +3201,6 @@ def make_figure5_multimodel_published(
             ax.set_ylim(0.75, 10.35)
     legend_handles.append(Line2D([0], [0], color="#42474C", linestyle=":", linewidth=1.35, label="synthetic stationary"))
 
-    if axes.shape[1] > 2 and axes[1, 2] is not None:
-        _draw_posterior_dynamics(axes[1, 2], letter=None, label_fontsize=pubstyle.DENSE_PT)
-
     fig.legend(
         handles=legend_handles,
         title="jamica JAX (GPU)",
@@ -3375,15 +3215,16 @@ def make_figure5_multimodel_published(
         labelspacing=0.45,
     )
 
-    panel_grid: list[list[object]] = [
-        [("A", "Likelihood gain", axes[0, 0]), ("B", "Source recovery", axes[0, 1]), ("C", "Map recovery", axes[0, 2])],
-        [
-            ("D", "Likelihood gain", axes[1, 0]),
-            ("E", "Effective model count", axes[1, 1]),
-            ("F", "Posterior dynamics", axes[1, 2]) if (axes.shape[1] > 2 and axes[1, 2] is not None) else None,
-        ],
-    ]
-    pubstyle.add_panel_letters(fig, panel_grid)
+    # Top row has 3 columns and bottom row has 2 columns, so place panel letters
+    # per row to avoid aligning panel E to panel B's column x0.
+    pubstyle.add_panel_letters(
+        fig,
+        [[("A", "Likelihood gain", axes_top[0]), ("B", "Source recovery", axes_top[1]), ("C", "Map recovery", axes_top[2])]],
+    )
+    pubstyle.add_panel_letters(
+        fig,
+        [[("D", "Likelihood gain", axes_bot[0]), ("E", "Effective model count", axes_bot[1])]],
+    )
     target_dir = FIG_DIR if output_dir is None else output_dir
     pubstyle.save_figure_pair(fig, target_dir, stem)
 
@@ -3393,87 +3234,28 @@ def make_figure5_multimodel_published(
         "png": str((target_dir / f"{stem}.png").resolve()),
         "png_dpi": pubstyle.SAVEFIG_DPI,
     }
-    # Record the panels this figure actually contains, so the stats artifact
-    # describes the rendering the manuscript prints rather than a superseded one.
     integrity["main_figure_panels"] = [
         "synthetic likelihood gain",
         "synthetic source recovery",
         "synthetic ground-truth map recovery",
         "real and stationary-reference likelihood gain",
         "real and surrogate effective model count",
-    ] + ([] if layout == "five_panel" else ["illustrative posterior model dynamics"])
-    if layout == "five_panel":
-        integrity["posterior_dynamics_panel"] = (
-            "moved to the supplement (figS4_posterior_dynamics); it is an "
-            "illustrative single-subject view from a prespecified-exploratory analysis"
-        )
-    # Return the complete integrity record, not a summary: main() stores this as
-    # stats["figure5"], and a thin dict is why the published figure's provenance
-    # was previously missing from main_figure_stats.json.
+    ]
     return integrity
-
-
-def make_supplementary_figure1() -> dict:
-    """Dipolarity threshold sensitivity across all three real cohorts."""
-    set_style()
-    thresholds = np.linspace(0, 100, 201)
-    fig, axes = plt.subplots(1, 3, figsize=(7.2, 2.55), sharey=True)
-    fig.subplots_adjust(left=0.085, right=0.99, bottom=0.22, top=0.85, wspace=0.24)
-    report: dict[str, dict] = {}
-    for index, (dataset, ax) in enumerate(zip(DATASET_ORDER, axes)):
-        path = COMPONENT_METRICS[dataset]
-        data = pd.read_csv(path)
-        report[dataset] = {
-            "source": _file_record(path),
-            "n_subjects": int(data.subject.nunique()),
-            "methods": sorted(data.method.unique().tolist()),
-        }
-        for method in [AMICA_BENCHMARK_METHOD, "Picard", "Infomax", "FastICA"]:
-            subset = data[data.method == method]
-            subjects = sorted(subset.subject.unique())
-            subject_curves = []
-            for subject in subjects:
-                rv = subset.loc[subset.subject == subject, "dipole_residual_variance_percent"].dropna().to_numpy(float)
-                subject_curves.append(np.array([(rv <= threshold).mean() * 100.0 for threshold in thresholds]))
-            curves = np.vstack(subject_curves)
-            mean = curves.mean(axis=0)
-            rng = np.random.default_rng(5100 + index * 10 + [AMICA_BENCHMARK_METHOD, "Picard", "Infomax", "FastICA"].index(method))
-            samples = curves[rng.integers(0, len(curves), size=(2000, len(curves)))].mean(axis=1)
-            lo, hi = np.percentile(samples, [2.5, 97.5], axis=0)
-            label = "jamica JAX (GPU)" if method == AMICA_BENCHMARK_METHOD else COMPARATOR_LABELS.get(method, method)
-            color = pubstyle.impl_color("jamica") if method == AMICA_BENCHMARK_METHOD else COMPARATOR_COLORS[method]
-            linestyle = "-" if method != "Infomax" else "--"
-            ax.fill_between(thresholds, lo, hi, color=color, alpha=0.07, linewidth=0)
-            ax.plot(thresholds, mean, color=color, linestyle=linestyle, linewidth=1.45, label=label)
-        ax.axvline(5, color="#BFC3C7", linestyle=":", linewidth=0.8)
-        ax.axvline(10, color="#BFC3C7", linestyle=":", linewidth=0.8)
-        ax.set_xlim(0, 100)
-        ax.set_ylim(0, 100)
-        ax.set_xlabel("Residual-variance threshold (%)")
-        if index == 0:
-            ax.set_ylabel("Components below\nthreshold (%)")
-        finish_axes(ax, "both")
-    axes[0].legend(frameon=False, fontsize=pubstyle.DENSE_PT, loc="upper left")
-    pubstyle.add_panel_letters(
-        fig,
-        [[(chr(ord("A") + i), DATASET_DISPLAY[ds], axes[i]) for i, ds in enumerate(DATASET_ORDER)]],
-    )
-    save_figure(fig, "figS1_dipolarity_sensitivity", png_dpi=600)
-    return report
 
 
 def _rebind_paths(results_root: Path | None, out_root: Path | None) -> None:
     global WORKSPACE, CAMPAIGN_ROOT, FIG_DIR, REFERENCE_EVIDENCE, REFERENCE_DENSITY
-    global REFERENCE_BACKEND, FIG2_TOPOGRAPHY_ROOT, FIG2_TOPOGRAPHY_MATCHED
+    global FIG2_TOPOGRAPHY_ROOT, FIG2_TOPOGRAPHY_MATCHED
     global FIG2_TOPOGRAPHY_SUMMARY, FIG2_TOPOGRAPHY_SELECTED, FIG2_TOPOGRAPHY_CONFIG
     global FIG2_TOPOGRAPHY_MAPS, FIG2_TOPOGRAPHY_MANIFEST, FIG1_EMPIRICAL_DENSITIES
     global FIG1_EMPIRICAL_AUDIT, FIG3_SYNTHETIC_AUDIT
     global BENCH_505, BENCH_505_MIXED, BENCH_505_TIMED, BENCH_504, BENCH_621, ITER_TRACE
     global FIG4_RUNTIME_AUDIT
     global MEMORY_CSV, MEMORY_JSON_ROOT, MEMORY_MULTISUBJECT_ROOT, MEMORY_RECHECK_ROOT
-    global FIXED_WORKLOAD_CPU_ROOT, RUNTIME_GPU_ROOTS, SYNTHETIC_JSON, DEMO_NPZ
+    global FIXED_WORKLOAD_CPU_ROOT, RUNTIME_GPU_ROOTS, SYNTHETIC_JSON
     global MM_ROOT, MM_ROOTS
-    global SURR_ROOTS, SINGLE_MODEL_SYNTHETIC_ROOTS, COMPONENT_METRICS
+    global SURR_ROOTS, SINGLE_MODEL_SYNTHETIC_ROOTS
 
     data_root, out_dir = configure_paths(results_root, out_root)
     WORKSPACE = data_root
@@ -3481,7 +3263,6 @@ def _rebind_paths(results_root: Path | None, out_root: Path | None) -> None:
     FIG_DIR = out_dir
     REFERENCE_EVIDENCE = study_agg("parity_fortran", "fig2_reference_evidence.json")
     REFERENCE_DENSITY = study_agg("parity_fortran", "fig2_reference_density.csv")
-    REFERENCE_BACKEND = study_agg("parity_fortran", "fig2_backend_vector_audit.csv")
     FIG2_TOPOGRAPHY_ROOT = study_agg("synthetic_v2", "fig2_topography_data")
     FIG2_TOPOGRAPHY_MATCHED = FIG2_TOPOGRAPHY_ROOT / "matched_topographies.csv"
     FIG2_TOPOGRAPHY_SUMMARY = FIG2_TOPOGRAPHY_ROOT / "topography_recovery_summary.csv"
@@ -3507,7 +3288,6 @@ def _rebind_paths(results_root: Path | None, out_root: Path | None) -> None:
     RUNTIME_GPU_ROOTS = {100: study_agg("fixed_workload")}
     SYNTHETIC_JSON = study_agg("multimodel", "synthetic_summary.json")
     MM_ROOT = study_agg("multimodel")
-    DEMO_NPZ = MM_ROOT / "multimodel_demo/mm_demo_sub-04_M3.npz"
     MM_ROOTS = {
         "ds004505 task (120 ch)": MM_ROOT / "mmbench_ds004505",
         "ds004505 task (19 ch)": MM_ROOT / "mmbench_ds004505_ch19",
@@ -3527,11 +3307,6 @@ def _rebind_paths(results_root: Path | None, out_root: Path | None) -> None:
         ("Heterogeneous mixture", "3,000"): study_agg("synthetic_v2", "amica_python_synthetic_v1_mixed"),
         ("Heterogeneous mixture", "10,000"): study_agg("synthetic_v2", "amica_python_synthetic_v1_mixed_amica10k"),
     }
-    COMPONENT_METRICS = {
-        "ds004505": BENCH_505.with_name("component_metrics.csv"),
-        "ds004504": BENCH_504.with_name("component_metrics.csv"),
-        "ds004621": BENCH_621.with_name("component_metrics.csv"),
-    }
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -3546,7 +3321,6 @@ def main(argv: list[str] | None = None) -> None:
     required = [
         REFERENCE_EVIDENCE,
         REFERENCE_DENSITY,
-        REFERENCE_BACKEND,
         FIG2_TOPOGRAPHY_MATCHED,
         FIG2_TOPOGRAPHY_SUMMARY,
         FIG2_TOPOGRAPHY_SELECTED,
@@ -3572,11 +3346,9 @@ def main(argv: list[str] | None = None) -> None:
         MEMORY_SCOTT_RUNNER,
         MEMORY_PYAMICA_RUNNER,
         SYNTHETIC_JSON,
-        DEMO_NPZ,
         MULTIMODEL_RUNNER,
         MULTIMODEL_SUBMISSION,
         MULTIMODEL_SYNTHETIC_RUNNER,
-        *COMPONENT_METRICS.values(),
         *MM_ROOTS.values(),
         *SURR_ROOTS.values(),
     ]
@@ -3587,11 +3359,10 @@ def main(argv: list[str] | None = None) -> None:
     stats = {"figure2": make_figure2_reference()}
     stats["figure3"] = make_figure3()
     stats["figure4"] = make_figure4()
-    stats["figure5"] = make_figure5_multimodel_published()
-    stats["supplementary_figure1"] = make_supplementary_figure1()
-    stats["supplementary_figure3"] = make_figure5(
+    stats["figure5"] = make_figure5_multimodel_published(layout="five_panel")
+    stats["supplementary_figure1"] = make_figure5(
         layout="equal",
-        stem="figS3_convergence",
+        stem="figS1_convergence",
         write_audit=True,
     )
     (FIG_DIR / "main_figure_stats.json").write_text(

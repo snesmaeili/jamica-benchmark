@@ -312,7 +312,7 @@ def build_svg() -> str:
     rungs = [
         ("Fortran AMICA 1.7 parity", "matched-source |r| > 0.9999"),
         ("MNE + cross-backend parity", "GPU = CPU = NumPy; round-trip"),
-        ("Real-EEG MIR advantage", "3 datasets · 96 subjects (Fig. 2)"),
+        ("Real-EEG MIR advantage", "3 datasets · 96 participants (Fig. 2)"),
         ("Multi-model regimes", "exploratory, in-sample (Fig. 5)"),
     ]
     y_bot = 742

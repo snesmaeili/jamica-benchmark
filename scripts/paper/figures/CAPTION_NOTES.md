@@ -33,19 +33,15 @@ carry every detail without losing information.
 | 24 | `fig6_multimodel_stationarity` | A | Coloured inline annotations `non-stationary, M_true=3` and `stationary control` (replaced by an ink-only legend in Panel B) |
 | 25 | `fig6_multimodel_stationarity` | C | `lower is better` |
 | 26 | `fig6_multimodel_stationarity` | E | `phase surrogates also increase` |
-| 27 | `fig6_multimodel_stationarity` | F | `baseline` / `cooperative task` (originally `status / baseline` / `cooperative task`) |
-| 28 | `fig6_multimodel_stationarity` | F | `Table tennis sub-04 | M=<M> | <N> PCs` / `2-s moving mean; illustrative` |
-| 29 | `figS1_dipolarity_sensitivity` | Figure (suptitle) | `Dipolarity threshold sensitivity` |
-| 30 | `figS1_dipolarity_sensitivity` | A, B, C | Per-panel sample-size annotations `$n=<N>$` |
-| 31 | `figS3_convergence` | Figure (suptitle) | `Fixed-budget convergence diagnostics on Table tennis` |
-| 32 | `figS3_convergence` | A | `Newton phase begins` (with arrow pointing to `newt_start=50`) |
-| 33 | `figS3_convergence` | A | `99% of the iteration-3,000 gain` / `median first crossing: <iter99>` |
-| 34 | `figS3_convergence` | B | `per-iteration tolerance` |
-| 35 | `figS3_convergence` | C | `<cap>/25 reached the iteration cap` / `<above>/25 medians above tolerance` |
-| 36 | `fig_chunk_time_memory` | C (panel title parenthetical) | `(64 cores)` removed from `CPU speed vs block size (64 cores)` |
-| 37 | `fig_iterations` | A, B, C, D (x-axis parenthetical) | `(block size 65,536 samples)` removed from `Iteration budget (block size 65,536 samples)` |
-| 38 | `fig_gpu_memory_decomp` | C (panel title word) | `ratio` removed from `Allocator overhead ratio` -> `Allocator overhead` |
-| 39 | `figS3_convergence` | C (y-axis tick label) | `subjects` (removed; caption explains that each point represents one Table tennis recording) |
+| 27 | `figS1_convergence` | Figure (suptitle) | `Fixed-budget convergence diagnostics on Table tennis` |
+| 28 | `figS1_convergence` | A | `Newton phase begins` (with arrow pointing to `newt_start=50`) |
+| 29 | `figS1_convergence` | A | `99% of the iteration-3,000 gain` / `median first crossing: <iter99>` |
+| 30 | `figS1_convergence` | B | `per-iteration tolerance` |
+| 31 | `figS1_convergence` | C | `<cap>/25 reached the iteration cap` / `<above>/25 medians above tolerance` |
+| 32 | `fig_chunk_time_memory` | C (panel title parenthetical) | `(64 cores)` removed from `CPU speed vs block size (64 cores)` |
+| 33 | `fig_iterations` | A, B, C, D (x-axis parenthetical) | `(block size 65,536 samples)` removed from `Iteration budget (block size 65,536 samples)` |
+| 34 | `figS2_gpu_memory` | C (panel title word) | `ratio` removed from `Allocator overhead ratio` -> `Allocator overhead` |
+| 35 | `figS1_convergence` | C (y-axis tick label) | `subjects` (removed; caption explains that each point represents one Table tennis recording) |
 
 ---
 

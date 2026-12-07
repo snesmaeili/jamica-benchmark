@@ -23,7 +23,7 @@ Encodings (via :mod:`style`, never matplotlib's default cycler):
 Emits vector PDF + 400-dpi PNG to ``--out``:
   * ``fig_chunk_time_memory.{pdf,png}``
   * ``fig_iterations.{pdf,png}``
-  * ``fig_gpu_memory_decomp.{pdf,png}`` (active, total NVML, total/active ratio; reserved panel dropped)
+  * ``figS2_gpu_memory.{pdf,png}`` (active, total NVML, total/active ratio; reserved panel dropped)
 """
 from __future__ import annotations
 
@@ -476,7 +476,7 @@ def build_gpu_decomp_figure(decomp_csv: Path, out_dir: Path) -> tuple[Path, Path
             fig,
             [[("A", "Active memory", axes[0, 0]), ("B", "Total GPU memory", axes[0, 1]), ("C", "Allocator overhead", axes[0, 2])]],
         )
-        return save_figure_pair(fig, out_dir, "fig_gpu_memory_decomp")
+        return save_figure_pair(fig, out_dir, "figS2_gpu_memory")
 
 
 def main(argv: list[str] | None = None) -> int:
