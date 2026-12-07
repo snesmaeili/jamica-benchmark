@@ -1213,7 +1213,16 @@ def test_all_rewired_table_scripts(synthetic_archive: Path, tmp_path: Path) -> N
     assert "Laplacian" not in syn_tex and "v1" not in syn_tex
     assert "Matched topography" in syn_tex and "Amari index" in syn_tex
 
-    # Table S9 must fail closed on non-v2 schema_version or non-0820572 jamica_commit
+    # Table S9 accepts both "v2" and "v2-amica10k", while failing closed on non-v2 or non-0820572
+    syn_10k_csv = synthetic_archive / "results/synthetic_v2/aggregated/synthetic_v2_mixed_amica10k/synthetic_results.csv"
+    orig_syn_10k = syn_10k_csv.read_text(encoding="utf-8")
+    syn_10k_csv.write_text(orig_syn_10k.replace("v2,08205729a8", "v2-amica10k,08205729a8"), encoding="utf-8")
+    m_syn_ok = _load_script(FIG_DIR / "make_tab_synthetic_recovery.py", "_test_syn_v2_amica10k")
+    out_syn_ok = tmp_path / "out_ok_syn_10k"
+    assert m_syn_ok.main(["--results-root", str(synthetic_archive), "--out", str(out_syn_ok)]) == 0
+    assert (out_syn_ok / "tab_synthetic_recovery.tex").is_file()
+    syn_10k_csv.write_text(orig_syn_10k, encoding="utf-8")
+
     syn_csv = synthetic_archive / "results/synthetic_v2/aggregated/synthetic_v2_mixed/synthetic_results.csv"
     orig_syn = syn_csv.read_text(encoding="utf-8")
     syn_csv.write_text(orig_syn.replace("v2,08205729a8", "v1,08205729a8", 1), encoding="utf-8")

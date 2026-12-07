@@ -6,7 +6,8 @@ Every number is recomputed from the aggregated v2 per-seed CSVs written by
   * ``results/synthetic_v2/aggregated/synthetic_v2_mixed_amica10k/synthetic_results.csv``
 
 Fails closed if any required file or column is missing, or if any row has
-``schema_version != "v2"`` or a ``jamica_commit`` not starting with ``0820572``.
+``schema_version`` not equal to ``"v2"`` / ``"v2-*"`` (e.g. ``"v2-amica10k"``)
+or a ``jamica_commit`` not starting with ``0820572``.
 
 Run:  python scripts/paper/figures/make_tab_synthetic_recovery.py --results-root <root> --out <dir>
 """
@@ -83,9 +84,10 @@ def _load_tables() -> dict[str, list[dict[str, str]]]:
                 raise ValueError(f"{p}: synthetic v2 CSV has zero rows")
             for idx, row in enumerate(rows, start=2):
                 sv = str(row["schema_version"] or "").strip()
-                if sv != EXPECTED_SCHEMA_VERSION:
+                if not (sv == EXPECTED_SCHEMA_VERSION or sv.startswith(f"{EXPECTED_SCHEMA_VERSION}-")):
                     raise ValueError(
-                        f"{p}: row {idx} has schema_version={sv!r}, expected {EXPECTED_SCHEMA_VERSION!r}"
+                        f"{p}: row {idx} has schema_version={sv!r}, "
+                        f"expected {EXPECTED_SCHEMA_VERSION!r} or '{EXPECTED_SCHEMA_VERSION}-*'"
                     )
                 jc = str(row["jamica_commit"] or "").strip()
                 if not jc.startswith(EXPECTED_JAMICA_COMMIT_PREFIX):

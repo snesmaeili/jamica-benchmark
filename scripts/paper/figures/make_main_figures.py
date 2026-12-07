@@ -433,6 +433,7 @@ def _box(
         facecolor=fc,
         edgecolor=ec,
         linewidth=0.9,
+        clip_on=False,
     )
     ax.add_patch(patch)
     ax.text(
@@ -493,22 +494,22 @@ def make_figure1() -> None:
         raise ValueError(f"{FIG1_EMPIRICAL_DENSITIES}: no empirical density components found")
 
     jamica_blue = pubstyle.impl_color("jamica")
-    fig = plt.figure(figsize=(7.4, 4.15))
+    fig = plt.figure(figsize=(7.4, 4.55))
     outer = fig.add_gridspec(
         2,
         1,
         left=0.095,
         right=0.985,
-        bottom=0.125,
+        bottom=0.115,
         top=0.935,
-        height_ratios=[0.98, 1.0],
-        hspace=0.22,
+        height_ratios=[0.95, 1.05],
+        hspace=0.44,
     )
 
     # Panel A: jamica architecture diagram (box labels <= 4 words; Decision-20 notation D, m)
     ax_a = fig.add_subplot(outer[0, 0])
-    ax_a.set_xlim(0.0, 1.0)
-    ax_a.set_ylim(0.0, 1.0)
+    ax_a.set_xlim(-0.02, 1.02)
+    ax_a.set_ylim(-0.02, 1.02)
     ax_a.axis("off")
 
     # Left column: inputs
@@ -615,6 +616,10 @@ def make_figure1() -> None:
         float(empirical["empirical_density"].max()),
         1.0,
     )
+    # Consistent symmetric x-limits and x-ticks across all Panel B subplots.
+    act_abs_max = float(np.max(np.abs(empirical["activation"].to_numpy(float))))
+    x_tick_global = max(1, int(round(act_abs_max)))
+    x_bound_global = max(act_abs_max, float(x_tick_global)) * 1.04
     for idx, row in enumerate(components.itertuples(index=False)):
         ax = b_axes[idx]
         values = empirical[empirical.component == row.component].sort_values("activation")
@@ -639,10 +644,10 @@ def make_figure1() -> None:
             label=rf"IC {int(row.component)} ($\bar{{\rho}}={row.mean_rho:.2f}$)",
         )
         ax.set_yscale("log")
-        ax.set_ylim(1e-4, max(5.0, ymax_global * 6.0))
+        ax.set_ylim(1e-4, max(2.0, ymax_global * 2.5))
         ax.set_yticks([1e-4, 1e-2, 1e0])
-        x_lim = max(1, int(np.floor(min(abs(float(act.min())), abs(float(act.max()))))))
-        ax.set_xticks([-x_lim, 0, x_lim])
+        ax.set_xlim(-x_bound_global, x_bound_global)
+        ax.set_xticks([-x_tick_global, 0, x_tick_global])
         ax.minorticks_off()
         ax.set_xlabel("Activation (SD)")
         if idx == 0:
@@ -650,12 +655,13 @@ def make_figure1() -> None:
         else:
             ax.tick_params(labelleft=False)
         ax.legend(
-            loc="upper center",
+            loc="lower center",
+            bbox_to_anchor=(0.5, 1.02),
             frameon=False,
-            fontsize=pubstyle.ANNOTATION_PT,
+            fontsize=pubstyle.DENSE_PT,
             handlelength=1.2,
-            borderaxespad=0.2,
-            labelspacing=0.25,
+            borderaxespad=0.0,
+            labelspacing=0.20,
         )
         finish_axes(ax, None)
 
@@ -1715,11 +1721,11 @@ def make_figure3() -> dict:
     )
     finish_axes(ax)
 
-    # D: paired differences in near-dipolar fractions (Eyes-closed and Eyes-open rest ONLY;
-    # Table tennis dipolarity is unavailable in 0820572 and left blank with no in-figure text).
+    # D: paired differences in near-dipolar fractions (plots every dataset with finite
+    # dipolarity; if Table tennis dipolarity is unavailable it stays blank with no text).
     ax = axes[3]
     for y, row in zip(REAL_CONTRAST_Y, contrasts):
-        if row["dataset"] == "ds004505" or not row.get("has_dipolarity", False):
+        if not row.get("has_dipolarity", False):
             continue
         color = COMPARATOR_COLORS[row["comparator"]]
         rng = np.random.default_rng(900 + int(round(10 * y)))
@@ -2579,7 +2585,7 @@ def make_figure5_runtime_iterations() -> dict:
             f"Missing aggregated iteration-sweep CSVs under {study_agg('iter_sweep_cpu').parent.parent}"
         )
 
-    fig = plt.figure(figsize=(7.45, 7.55))
+    fig = plt.figure(figsize=(7.45, 8.15))
     outer = fig.add_gridspec(
         2,
         1,
@@ -2587,11 +2593,11 @@ def make_figure5_runtime_iterations() -> dict:
         right=0.98,
         bottom=0.11,
         top=0.955,
-        height_ratios=[0.74, 1.48],
-        hspace=0.34,
+        height_ratios=[0.70, 1.56],
+        hspace=0.30,
     )
     ax_a = fig.add_subplot(outer[0, 0])
-    iter_grid = outer[1, 0].subgridspec(2, 2, wspace=0.38, hspace=0.46)
+    iter_grid = outer[1, 0].subgridspec(2, 2, wspace=0.38, hspace=0.62)
     axes_iter = [
         [fig.add_subplot(iter_grid[0, 0]), fig.add_subplot(iter_grid[0, 1])],
         [fig.add_subplot(iter_grid[1, 0]), fig.add_subplot(iter_grid[1, 1])],
@@ -3203,14 +3209,14 @@ def make_figure5_multimodel_published(
     audit, integrity, stationary, nonstationary = _load_multimodel_audit()
     valid = audit[audit["fit_success"]].copy()
 
-    fig = plt.figure(figsize=(7.5, 5.45))
+    fig = plt.figure(figsize=(7.5, 5.65))
     gs_top = fig.add_gridspec(
         1,
         3,
         left=0.115,
         right=0.965,
-        bottom=0.61,
-        top=0.91,
+        bottom=0.625,
+        top=0.915,
         wspace=0.46,
     )
     gs_bot = fig.add_gridspec(
@@ -3218,13 +3224,15 @@ def make_figure5_multimodel_published(
         2,
         left=0.115,
         right=0.965,
-        bottom=0.19,
-        top=0.46,
+        bottom=0.215,
+        top=0.48,
         wspace=0.34,
     )
     axes_top = [fig.add_subplot(gs_top[0, j]) for j in range(3)]
     axes_bot = [fig.add_subplot(gs_bot[0, j]) for j in range(2)]
 
+    # Decision 38: datasets and synthetic controls are distinguished strictly by
+    # line style + neutral greys (never jamica blue #257de0).
     synthetic_specs = [
         ("delta_ll", r"$\Delta LL$ relative to $M=1$" "\n" r"(nats per component" "\n" r"per sample)", "Likelihood gain"),
         ("sir_db", "SIR (dB)", "Source recovery"),
@@ -3235,24 +3243,28 @@ def make_figure5_multimodel_published(
         ax.plot(
             nonstationary.M,
             nonstationary[key],
-            "o-",
-            color=pubstyle.impl_color("jamica"),
-            markeredgecolor=INK,
-            markeredgewidth=0.45,
-            linewidth=1.9,
+            marker="o",
+            linestyle="-",
+            color=pubstyle.INK,
+            markerfacecolor=pubstyle.INK,
+            markeredgecolor=pubstyle.INK,
+            markeredgewidth=0.5,
+            linewidth=1.85,
             label=r"non-stationary ($M_{\mathrm{true}}=3$)",
         )
         ax.plot(
             stationary.M,
             stationary[key],
-            "s--",
-            color=GREY,
-            markeredgecolor=INK,
-            markeredgewidth=0.4,
+            marker="s",
+            linestyle="--",
+            color=pubstyle.INK_SECONDARY,
+            markerfacecolor=pubstyle.SURFACE,
+            markeredgecolor=pubstyle.INK_SECONDARY,
+            markeredgewidth=0.95,
             linewidth=1.45,
             label="stationary",
         )
-        ax.axvline(3, color="#666B70", linestyle=":", linewidth=0.95)
+        ax.axvline(3, color=pubstyle.INK_MUTED, linestyle=":", linewidth=0.95)
         ax.set_xticks([1, 3, 5, 7, 10])
         ax.set_xlabel(r"Number of fitted models, $M$")
         ax.set_ylabel(ylabel)
@@ -3261,19 +3273,19 @@ def make_figure5_multimodel_published(
         frameon=False,
         loc="lower right",
         fontsize=pubstyle.DENSE_PT,
-        handlelength=1.4,
+        handlelength=1.6,
         labelspacing=0.3,
     )
 
     real_styles = {
-        "ds004505_task_120ch": (pubstyle.impl_color("jamica"), "o", "-", "Table tennis — 120 ch"),
-        "ds004505_task_19ch": (INK, "s", "-", "Table tennis — 19 ch"),
-        "ds004504_rest_19ch": (GREY, "^", "-", "Eyes-closed rest — 19 ch"),
-        "ds004621_rest_127ch": (LIGHT_GREY, "D", "-", "Eyes-open rest — 127 ch"),
+        "ds004505_task_120ch": (pubstyle.INK, "o", "-", pubstyle.INK, "Table tennis — 120 channels"),
+        "ds004505_task_19ch": (pubstyle.INK, "s", "--", pubstyle.SURFACE, "Table tennis — 19 channels"),
+        "ds004504_rest_19ch": (pubstyle.INK_SECONDARY, "^", "-.", pubstyle.INK_SECONDARY, "Eyes-closed rest — 19 channels"),
+        "ds004621_rest_127ch": (pubstyle.INK_MUTED, "D", ":", pubstyle.SURFACE, "Eyes-open rest — 127 channels"),
     }
     phase_styles = {
-        "ds004505_phase_surrogate": (GREY, "--", "Table tennis phase surrogate"),
-        "ds004504_phase_surrogate": (LIGHT_GREY, "-.", "Eyes-closed rest phase surrogate"),
+        "ds004505_phase_surrogate": (pubstyle.INK_SECONDARY, (0, (4, 2)), "Table tennis phase surrogate"),
+        "ds004504_phase_surrogate": (pubstyle.INK_MUTED, (0, (3, 1.5, 1, 1.5)), "Eyes-closed rest phase surrogate"),
     }
     legend_handles: list[Line2D] = []
     for j, (metric, ylabel, _title) in enumerate(
@@ -3283,22 +3295,47 @@ def make_figure5_multimodel_published(
         ]
     ):
         ax = axes_bot[j]
-        for cohort_id, (color, marker, linestyle, label) in real_styles.items():
+        for cohort_id, (color, marker, linestyle, mfc, label) in real_styles.items():
             cohort = valid[(valid["cohort_id"] == cohort_id) & (valid["source_type"] == "real_eeg")]
             summary = _summary_by_model(cohort, metric)
             ax.fill_between(summary.M, summary.q1, summary.q3, color=color, alpha=0.10, linewidth=0)
-            ax.plot(summary.M, summary["median"], color=color, marker=marker, linestyle=linestyle, linewidth=1.75, markersize=3.9, markeredgecolor=INK, markeredgewidth=0.35)
+            ax.plot(
+                summary.M,
+                summary["median"],
+                color=color,
+                marker=marker,
+                linestyle=linestyle,
+                linewidth=1.7,
+                markersize=4.0,
+                markerfacecolor=mfc,
+                markeredgecolor=color,
+                markeredgewidth=0.9,
+            )
             if j == 0:
-                legend_handles.append(Line2D([0], [0], color=color, marker=marker, linewidth=1.75, label=label, markeredgecolor=INK, markeredgewidth=0.35))
+                legend_handles.append(
+                    Line2D(
+                        [0],
+                        [0],
+                        color=color,
+                        linestyle=linestyle,
+                        marker=marker,
+                        markerfacecolor=mfc,
+                        markeredgecolor=color,
+                        markeredgewidth=0.9,
+                        linewidth=1.7,
+                        markersize=4.0,
+                        label=label,
+                    )
+                )
         for cohort_id, (color, linestyle, label) in phase_styles.items():
             cohort = valid[(valid["cohort_id"] == cohort_id) & (valid["source_type"] == "phase_surrogate")]
             summary = _summary_by_model(cohort, metric)
-            ax.fill_between(summary.M, summary.q1, summary.q3, color=color, alpha=0.12, linewidth=0)
-            ax.plot(summary.M, summary["median"], color=color, linestyle=linestyle, linewidth=1.35)
+            ax.fill_between(summary.M, summary.q1, summary.q3, color=color, alpha=0.10, linewidth=0)
+            ax.plot(summary.M, summary["median"], color=color, linestyle=linestyle, linewidth=1.3)
             if j == 0:
-                legend_handles.append(Line2D([0], [0], color=color, linestyle=linestyle, linewidth=1.35, label=label))
+                legend_handles.append(Line2D([0], [0], color=color, linestyle=linestyle, linewidth=1.3, label=label))
         stationary_metric = "delta_ll" if metric == "delta_ll_vs_m1" else "n_eff"
-        ax.plot(stationary.M, stationary[stationary_metric], color="#42474C", linestyle=":", linewidth=1.35)
+        ax.plot(stationary.M, stationary[stationary_metric], color=pubstyle.INK_SECONDARY, linestyle=(0, (1, 1.5)), linewidth=1.35)
         ax.set_xticks([1, 3, 5, 7, 10])
         ax.set_xlabel(r"Number of fitted models, $M$")
         ax.set_ylabel(ylabel)
@@ -3308,20 +3345,22 @@ def make_figure5_multimodel_published(
         else:
             ax.plot([1, 10], [1, 10], color="#D4D7DA", linestyle=":", linewidth=0.9, zorder=0)
             ax.set_ylim(0.75, 10.35)
-    legend_handles.append(Line2D([0], [0], color="#42474C", linestyle=":", linewidth=1.35, label="synthetic stationary"))
+    legend_handles.append(
+        Line2D([0], [0], color=pubstyle.INK_SECONDARY, linestyle=(0, (1, 1.5)), linewidth=1.35, label="Synthetic stationary")
+    )
 
     fig.legend(
         handles=legend_handles,
         title="jamica JAX (GPU)",
         title_fontsize=pubstyle.DENSE_PT,
         loc="lower center",
-        bbox_to_anchor=(0.53, 0.01),
-        ncol=4,
+        bbox_to_anchor=(0.54, 0.008),
+        ncol=3,
         frameon=False,
         fontsize=pubstyle.DENSE_PT,
-        handlelength=1.9,
-        columnspacing=0.9,
-        labelspacing=0.45,
+        handlelength=2.1,
+        columnspacing=1.1,
+        labelspacing=0.42,
     )
 
     # Top row has 3 columns and bottom row has 2 columns, so place panel letters

@@ -259,9 +259,30 @@ def _plot_block_series(
     return auto_seen
 
 
+def _cpu_skip_fb_impls(cpu: dict[str, dict[object, dict]]) -> set[str]:
+    """Return CPU impls whose ``fullbatch`` row actually fell back to a small chunk.
+
+    In the initial 0820572 sweep, ``pyamica`` CPU ``block_size=None`` silently
+    resolved to ``effective_chunk_t=16,384`` (peak RSS ~2.74 GiB vs ~17.37 GiB
+    at 524,288). After the verified ``chunk_t=n_samples`` rerun (peak RSS
+    ~28 GiB >= 524,288), ``pyamica`` full-batch is automatically plotted.
+    """
+    pts = cpu.get("pyamica", {})
+    fb_row = pts.get("fullbatch")
+    if fb_row is None:
+        return set()
+    mem_fb = _f(fb_row.get("mem_median"))
+    ref_row = pts.get(524288) or pts.get(1048576) or pts.get(262144)
+    mem_ref = _f(ref_row.get("mem_median")) if ref_row else None
+    if mem_fb is not None and mem_ref is not None and mem_ref > 0 and mem_fb < 0.75 * mem_ref:
+        return {"pyamica"}
+    return set()
+
+
 def build_chunk_figure(cpu_csv: Path | None, gpu_csv: Path | None, out_dir: Path) -> tuple[Path, Path]:
     cpu = _load_summary_by_impl_chunk(cpu_csv) if cpu_csv else {}
     gpu = _load_summary_by_impl_chunk(gpu_csv) if gpu_csv else {}
+    cpu_skip_fb = _cpu_skip_fb_impls(cpu)
 
     with apply_publication_style():
         fig, axes = figure_grid(2, 2, width="double", panel_height_in=2.85)
@@ -275,20 +296,25 @@ def build_chunk_figure(cpu_csv: Path | None, gpu_csv: Path | None, out_dir: Path
         a00.set_ylabel("s/iter per 1M samples")
 
         auto_a01 = _plot_block_series(a01, gpu, GPU_IMPLS, "mem_median")
-        for gib in (24, 40, 80):
-            a01.axhline(gib, color=INK_MUTED, lw=0.7, ls="--", zorder=0)
+        # Decision 43: no 24/40/80 GiB horizontal reference lines; fit y-limit cleanly to data.
+        gpu_mems = [
+            _f(row.get("mem_median"))
+            for im in (*GPU_IMPLS, "jamica_fullbatch", "jamica_mixed_fullbatch")
+            for row in gpu.get(im, {}).values()
+            if _f(row.get("mem_median")) is not None
+        ]
+        if gpu_mems:
+            a01.set_ylim(0.0, max(gpu_mems) * 1.08)
         a01.set_ylabel("NVML peak VRAM (GiB)")
 
-        # pyamica on CPU silently resolved block_size=None ("fullbatch") to effective_chunk_t=16,384
-        # (not the full recording), so exclude its CPU fullbatch point (GPU ran true full batch).
         auto_a10 = _plot_block_series(
             a10, cpu, CPU_IMPLS, "s_per_iter_per_1m_median",
             "s_per_iter_per_1m_p25_r1", "s_per_iter_per_1m_p75_r1", logy=True,
-            skip_fb_impls={"pyamica"},
+            skip_fb_impls=cpu_skip_fb,
         )
         a10.set_ylabel("s/iter per 1M samples")
 
-        auto_a11 = _plot_block_series(a11, cpu, CPU_IMPLS, "mem_median", skip_fb_impls={"pyamica"})
+        auto_a11 = _plot_block_series(a11, cpu, CPU_IMPLS, "mem_median", skip_fb_impls=cpu_skip_fb)
         a11.set_ylabel("Peak RSS (GiB)")
 
         _style_chunk_axis(a00, show_fb=True, auto_block=auto_a00)
@@ -363,6 +389,7 @@ def plot_iter_sweep_axes(
         ref_ll = _ref_ll_by_budget(data) if diff_vs_ref else {}
         if diff_vs_ref:
             ax.axhline(0.0, color=INK_MUTED, lw=0.9, ls=":", zorder=1)
+        plotted_series: list[tuple[dict[str, object], list[int], list[float]]] = []
         for im in impls:
             rows = data.get(im, [])
             xs: list[int] = []
@@ -392,6 +419,54 @@ def plot_iter_sweep_axes(
                     markersize=4.5,
                     label=st["label"],
                 )
+                plotted_series.append((st, xs, ys))
+        # CPU ΔLL panel: set y-limits from 100 iterations upward so the pAMICA 50-iter
+        # outlier does not compress 100..500 curves, and mark off-scale points at the edge.
+        if diff_vs_ref and dev == "CPU" and plotted_series:
+            ge100_vals = [
+                y
+                for _, xs, ys in plotted_series
+                for x, y in zip(xs, ys)
+                if x >= 100
+            ]
+            if ge100_vals:
+                lo_100 = min(min(ge100_vals), 0.0)
+                hi_100 = max(max(ge100_vals), 0.0)
+                span = hi_100 - lo_100
+                pad = max(5e-4, 0.28 * span)
+                y_lo = lo_100 - pad
+                y_hi = hi_100 + pad
+                ax.set_ylim(y_lo, y_hi)
+                for st, xs, ys in plotted_series:
+                    for x, y in zip(xs, ys):
+                        if y > y_hi:
+                            ax.plot(
+                                [x],
+                                [y_hi],
+                                marker="^",
+                                markersize=6.2,
+                                color=st["color"],
+                                markerfacecolor=st["markerfacecolor"],
+                                markeredgecolor=INK,
+                                markeredgewidth=0.75,
+                                linestyle="none",
+                                clip_on=False,
+                                zorder=6,
+                            )
+                        elif y < y_lo:
+                            ax.plot(
+                                [x],
+                                [y_lo],
+                                marker="v",
+                                markersize=6.2,
+                                color=st["color"],
+                                markerfacecolor=st["markerfacecolor"],
+                                markeredgecolor=INK,
+                                markeredgewidth=0.75,
+                                linestyle="none",
+                                clip_on=False,
+                                zorder=6,
+                            )
         ax.set_xlabel("Iteration budget")
         ax.set_ylabel(ylab)
 

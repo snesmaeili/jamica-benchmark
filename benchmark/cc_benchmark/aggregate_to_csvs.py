@@ -137,15 +137,102 @@ def filter_timing_valid_rows(bench_df: pd.DataFrame) -> pd.DataFrame:
     return bench_df.loc[mask].reset_index(drop=True)
 
 
+def apply_dipolarity_overlay(
+    bench_df: pd.DataFrame,
+    overlay_csv: Path,
+    *,
+    target_dataset: str = "ds004505",
+) -> pd.DataFrame:
+    """Overlay recomputed ``nd_5_percent`` / ``nd_10_percent`` strictly for ``target_dataset`` ONLY.
+
+    Never mutates raw JSONs and never alters rows from any dataset other than
+    ``target_dataset`` (e.g. ``ds004504`` and ``ds004621`` are guaranteed untouched).
+    Fails closed if the overlay contains rows for another dataset or if any
+    ``target_dataset`` row in ``bench_df`` lacks a finite overlay match.
+    """
+    if not overlay_csv.is_file():
+        raise FileNotFoundError(f"Dipolarity overlay CSV not found: {overlay_csv}")
+    ov = pd.read_csv(overlay_csv)
+    req = {"dataset", "subject", "method", "nd_5_percent", "nd_10_percent"}
+    missing = sorted(req - set(ov.columns))
+    if missing:
+        raise KeyError(f"{overlay_csv}: missing required overlay column(s) {missing}")
+    bad_ds = sorted({str(d) for d in ov["dataset"].dropna().unique() if str(d) != target_dataset})
+    if bad_ds:
+        raise ValueError(
+            f"{overlay_csv}: overlay restricted strictly to {target_dataset!r}, found {bad_ds}"
+        )
+    if ov.empty:
+        raise ValueError(f"{overlay_csv}: dipolarity overlay has zero rows")
+
+    # Build lookup by json_name (most specific) and by (dataset, subject, run_id) / (dataset, subject, method)
+    by_json: dict[str, dict] = {}
+    by_run_id: dict[str, dict] = {}
+    by_key: dict[tuple[str, str, str], dict] = {}
+    for row in ov.to_dict("records"):
+        nd5 = float(row["nd_5_percent"])
+        nd10 = float(row["nd_10_percent"])
+        if not (np.isfinite(nd5) and np.isfinite(nd10)):
+            raise ValueError(f"{overlay_csv}: non-finite dipolarity value in row {row}")
+        if row.get("json_name"):
+            by_json[str(row["json_name"])] = row
+        elif row.get("source_path"):
+            by_json[Path(str(row["source_path"])).name] = row
+        if row.get("run_id"):
+            by_run_id[str(row["run_id"])] = row
+        key = (str(row["dataset"]), str(row["subject"]), str(row["method"]))
+        by_key[key] = row
+
+    out = bench_df.copy()
+    if out.empty or "dataset" not in out.columns:
+        return out
+
+    target_mask = out["dataset"].astype(str) == target_dataset
+    if not bool(target_mask.any()):
+        return out
+
+    unmatched: list[str] = []
+    for idx in out.index[target_mask]:
+        rec = None
+        if "result_path" in out.columns and pd.notna(out.at[idx, "result_path"]):
+            rec = by_json.get(Path(str(out.at[idx, "result_path"])).name)
+        if rec is None and "run_id" in out.columns and pd.notna(out.at[idx, "run_id"]):
+            rec = by_run_id.get(str(out.at[idx, "run_id"]))
+        if rec is None:
+            rec = by_key.get(
+                (str(out.at[idx, "dataset"]), str(out.at[idx, "subject"]), str(out.at[idx, "method"]))
+            )
+        if rec is None:
+            unmatched.append(
+                f"{out.at[idx, 'subject']}/{out.at[idx, 'method']}/{out.at[idx, 'run_id'] if 'run_id' in out.columns else ''}"
+            )
+            continue
+        out.at[idx, "nd_5_percent"] = float(rec["nd_5_percent"])
+        out.at[idx, "nd_10_percent"] = float(rec["nd_10_percent"])
+    if unmatched:
+        raise ValueError(
+            f"{overlay_csv}: {len(unmatched)} {target_dataset} row(s) had no overlay match: {unmatched[:10]}"
+        )
+    return out
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--results-dir", required=True, type=Path)
     parser.add_argument("--output-dir", required=True, type=Path)
+    parser.add_argument(
+        "--dipolarity-overlay",
+        type=Path,
+        default=None,
+        help="Optional recomputed dipolarity CSV overlaid strictly on ds004505 rows.",
+    )
     args = parser.parse_args()
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
     agg_meta = _base_agg.aggregator_meta()
     bench_df, comp_df, iter_df = aggregate_runs(_base_agg.discover_runs(args.results_dir), agg_meta=agg_meta)
+    if args.dipolarity_overlay is not None:
+        bench_df = apply_dipolarity_overlay(bench_df, args.dipolarity_overlay, target_dataset="ds004505")
     timing_df = filter_timing_valid_rows(bench_df)
 
     bench_path = args.output_dir / "benchmark_results.csv"
