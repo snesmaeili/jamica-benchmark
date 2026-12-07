@@ -1773,7 +1773,7 @@ def make_figure3() -> dict:
         fig,
         [[
             ("A", "MIR advantage", axes[0]),
-            ("B", "Standardised effect", axes[1]),
+            ("B", "Standardized effect", axes[1]),
             ("C", "Pairwise dependence", axes[2]),
             ("D", "Dipolarity", axes[3]),
         ]],

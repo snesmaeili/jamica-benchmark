@@ -46,7 +46,6 @@ METRICS = [
     ("gt_r_topo_median", r"Matched topography $|r|$ (higher is better)", 3),
     ("gt_r_source_median", r"Matched-source time-course $|r|$ (higher is better)", 3),
     ("gt_amari_index", r"Amari index (lower is better)", 3),
-    ("gt_mir_vs_truth_kbits_s", r"Planted-source MIR, kbits/s (higher is better)", 1),
 ]
 REQUIRED_COLUMNS = (
     "schema_version",
@@ -56,7 +55,6 @@ REQUIRED_COLUMNS = (
     "gt_r_topo_median",
     "gt_r_source_median",
     "gt_amari_index",
-    "gt_mir_vs_truth_kbits_s",
 )
 
 
@@ -154,7 +152,6 @@ def main(argv: list[str] | None = None) -> int:
     add(r"\label{tab:synthetic-recovery}")
     add(r"\scriptsize")
     add(r"\setlength{\tabcolsep}{3.5pt}")
-    add(r"\resizebox{\textwidth}{!}{%")
     add(r"\begin{tabular}{lccccc}")
     add(r"\toprule")
     add("Condition & " + " & ".join(c[0] for c in COLUMNS) + r" \\")
@@ -172,7 +169,7 @@ def main(argv: list[str] | None = None) -> int:
             add(f"{clabel} & " + " & ".join(cells) + r" \\")
 
     add(r"\bottomrule")
-    add(r"\end{tabular}}")
+    add(r"\end{tabular}")
     add(r"\end{table}")
 
     dest.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")

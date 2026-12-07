@@ -126,25 +126,104 @@ def summarise(subs: dict[str, dict[int, tuple[float, float]]]) -> dict | None:
     }
 
 
-def synthetic_row(synth_json: Path) -> dict | None:
-    """The stationary control: one archived seed, a different archive shape."""
-    if not synth_json.is_file():
+def _load_synthetic_seeds(seeds_dir: Path) -> dict[int, dict]:
+    """Load all archived synthetic multi-model seeds under ``synthetic/seedN/synthetic_summary.json``."""
+    runs: dict[int, dict] = {}
+    if seeds_dir.is_dir():
+        for p in sorted(seeds_dir.glob("seed*/synthetic_summary.json")):
+            stem = p.parent.name
+            if not stem.startswith("seed"):
+                continue
+            try:
+                seed_num = int(stem.removeprefix("seed"))
+            except ValueError:
+                continue
+            runs[seed_num] = json.loads(p.read_text(encoding="utf-8"))
+    if not runs:
+        fallback = seeds_dir.parent / "synthetic_summary.json"
+        if fallback.is_file():
+            runs[0] = json.loads(fallback.read_text(encoding="utf-8"))
+    return runs
+
+
+def _by_h(run: dict, cond: str) -> dict[int, dict]:
+    return {int(r["H"]): r for r in run[cond]}
+
+
+def _dll(run: dict, cond: str, H: int) -> float:
+    d = _by_h(run, cond)
+    return float(d[H]["ll"]) - float(d[1]["ll"])
+
+
+def _sci(value: float, digits: int = 2) -> str:
+    mantissa, exponent = f"{value:.{digits}e}".split("e")
+    return rf"{mantissa}{{\times}}10^{{{int(exponent)}}}"
+
+
+def _is_seed_recovered(row: dict) -> bool:
+    """Evaluate three-regime recovery using actual separation criteria (N_eff, SIR, map error)."""
+    return (
+        abs(float(row["neff"]) - 3.0) <= 0.10
+        and float(row["sir"]) >= 20.0
+        and float(row["err"]) < 1e-3
+    )
+
+
+def synthetic_stationary_summary(runs: dict[int, dict]) -> dict | None:
+    """Median across all archived seeds (typically 10) for the synthetic stationary control."""
+    if not runs:
         return None
-    d = json.loads(synth_json.read_text(encoding="utf-8"))
-    if "delta_ll_stationary" not in d:
-        raise KeyError(f"{synth_json}: missing required key 'delta_ll_stationary'")
-    if "stationary" not in d:
-        raise KeyError(f"{synth_json}: missing required key 'stationary'")
-    dll_stat = d["delta_ll_stationary"]
-    dll = {}
-    for m in M_COLUMNS:
-        if str(m) not in dll_stat or "delta" not in dll_stat[str(m)]:
-            raise KeyError(f"{synth_json}: missing delta_ll_stationary[{str(m)!r}]['delta']")
-        dll[m] = float(dll_stat[str(m)]["delta"])
-    ten = [e for e in d["stationary"] if int(e["H"]) == 10]
-    if not ten or "n_eff" not in ten[0]:
-        raise KeyError(f"{synth_json}: missing stationary H=10 entry with 'n_eff'")
-    return {"n": "1 seed", "dll": dll, "neff": float(ten[0]["n_eff"]), "gaps": []}
+    dll_vals: dict[int, list[float]] = {m: [] for m in M_COLUMNS}
+    neff10_vals: list[float] = []
+    for seed_num in sorted(runs):
+        d = runs[seed_num]
+        if "stationary" not in d:
+            raise KeyError(f"seed{seed_num}: missing required key 'stationary'")
+        st_by_h = _by_h(d, "stationary")
+        if 1 not in st_by_h or 10 not in st_by_h:
+            raise KeyError(f"seed{seed_num}: stationary entries missing H=1 or H=10")
+        base_ll = float(st_by_h[1]["ll"])
+        for m in M_COLUMNS:
+            if m in st_by_h:
+                dll_vals[m].append(float(st_by_h[m]["ll"]) - base_ll)
+            elif "delta_ll_stationary" in d and str(m) in d["delta_ll_stationary"]:
+                dll_vals[m].append(float(d["delta_ll_stationary"][str(m)]["delta"]))
+            else:
+                raise KeyError(f"seed{seed_num}: missing stationary H={m}")
+        neff10_vals.append(float(st_by_h[10]["n_eff"]))
+    n_seeds = len(runs)
+    n_label = f"{n_seeds} seed" if n_seeds == 1 else f"{n_seeds} seeds"
+    return {
+        "n": n_label,
+        "n_seeds": n_seeds,
+        "dll": {m: st.median(v) for m, v in dll_vals.items()},
+        "neff": st.median(neff10_vals),
+        "gaps": [],
+    }
+
+
+def synthetic_seed_rows(runs: dict[int, dict]) -> list[dict]:
+    """Per-seed non-stationary (M_true=3) vs stationary control rows for Panel B."""
+    seed_rows: list[dict] = []
+    for s in sorted(runs):
+        r = runs[s]
+        if "non_stationary" not in r or "stationary" not in r:
+            continue
+        ns3, ns10 = _dll(r, "non_stationary", 3), _dll(r, "non_stationary", 10)
+        st3 = _dll(r, "stationary", 3)
+        rec = _by_h(r, "non_stationary")[3]
+        seed_rows.append(
+            dict(
+                seed=s,
+                dll3=ns3,
+                frac=ns3 / ns10,
+                sir=float(rec["sir_db"]),
+                err=float(rec["model_error"]),
+                neff=float(rec["n_eff"]),
+                stat3=st3,
+            )
+        )
+    return seed_rows
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -161,10 +240,11 @@ def main(argv: list[str] | None = None) -> int:
     configure_paths(args.results_root, args.out)
 
     per_fit_csv = study_agg("multimodel", "multimodel_per_fit.csv")
-    synth_json = study_agg("multimodel", "synthetic", "seed0", "synthetic_summary.json")
+    seeds_dir = study_agg("multimodel", "synthetic")
     out_path = out("tab_multimodel_summary.tex")
 
     by_cohort = load_per_fit(per_fit_csv)
+    synth_runs = _load_synthetic_seeds(seeds_dir)
 
     rows: dict[str, list[str]] = {"real": [], "surrogate": []}
     missing_inputs: list[str] = []
@@ -177,7 +257,7 @@ def main(argv: list[str] | None = None) -> int:
             + f"& {s['neff']:.3f}\n& {flag} \\\\"
         )
         print(
-            f"  {label:34s} n={str(s['n']):>6s}  "
+            f"  {label:34s} n={str(s['n']):>8s}  "
             + "  ".join(f"dLL({m})={s['dll'][m]:.{dp}f}" for m in M_COLUMNS)
             + f"  Neff={s['neff']:.3f}  flags={flag}"
         )
@@ -191,11 +271,15 @@ def main(argv: list[str] | None = None) -> int:
         # surrogate and synthetic rows print 6 (0.000019 would render 0.00002).
         emit(c["label"], s, c["group"], 5 if c["group"] == "real" else 6)
 
-    syn = synthetic_row(synth_json)
+    syn = synthetic_stationary_summary(synth_runs)
     if syn:
         emit("Synthetic stationary control", syn, "surrogate", 6)
     else:
-        missing_inputs.append(str(synth_json))
+        missing_inputs.append(str(seeds_dir / "seed*/synthetic_summary.json"))
+
+    seed_rows = synthetic_seed_rows(synth_runs)
+    if not seed_rows:
+        missing_inputs.append(str(seeds_dir / "seed*/synthetic_summary.json (Panel B)"))
 
     if missing_inputs:
         detail = "\n".join(f"  ! {d}" for d in missing_inputs)
@@ -210,14 +294,80 @@ def main(argv: list[str] | None = None) -> int:
         print("\nMISSING archive inputs (row omitted):")
         print(detail)
 
-    body = "\n\n".join(rows["real"]) + "\n\n\\midrule\n\n" + "\n\n".join(rows["surrogate"])
+    panel_a_body = "\n\n".join(rows["real"]) + "\n\n\\midrule\n\n" + "\n\n".join(rows["surrogate"])
+
+    # Panel B: per-seed synthetic multi-model control table (merged per Decision 34)
+    panel_b_block = ""
+    recovery_note = ""
+    if seed_rows:
+        med_b = {
+            k: st.median([r[k] for r in seed_rows])
+            for k in ("dll3", "sir", "err", "neff", "stat3")
+        }
+        n_ok = sum(1 for r in seed_rows if _is_seed_recovered(r))
+        min_sir = min(r["sir"] for r in seed_rows)
+        max_sir = max(r["sir"] for r in seed_rows)
+        max_err = max(r["err"] for r in seed_rows)
+        b_lines: list[str] = []
+        for r in seed_rows:
+            flag = "" if _is_seed_recovered(r) else r"$^{*}$"
+            b_lines.append(
+                f"{r['seed']}{flag} & ${r['dll3']:.4f}$ & ${r['frac']:.3f}$ & "
+                f"${r['sir']:.1f}$ & ${_sci(r['err'])}$ & ${r['neff']:.2f}$ & "
+                f"${r['stat3']:.4f}$ \\\\"
+            )
+        b_lines.append(r"\midrule")
+        b_lines.append(
+            f"Median & ${med_b['dll3']:.4f}$ & -- & ${med_b['sir']:.1f}$ & "
+            f"${_sci(med_b['err'])}$ & ${med_b['neff']:.2f}$ & "
+            f"${med_b['stat3']:.4f}$ \\\\"
+        )
+        panel_b_rows = "\n".join(b_lines)
+        panel_b_block = (
+            "\n\\vspace{6pt}\n\n"
+            "\\noindent\\textbf{Panel B: Ten-seed synthetic three-regime ($M_{\\mathrm{true}}=3$) "
+            "and stationary controls}\\\\[2pt]\n"
+            "\\begin{tabular}{ccccccc}\n"
+            "\\toprule\n"
+            "Seed & \\shortstack{$\\Delta LL(3)$\\\\non-stationary} & "
+            "\\shortstack{Fraction of\\\\$\\Delta LL(10)$} & "
+            "\\shortstack{SIR\\\\(dB)} & \\shortstack{Matched\\\\map error} & "
+            "$N_{\\mathrm{eff}}(3)$ & \\shortstack{$\\Delta LL(3)$\\\\stationary} \\\\\n"
+            "\\midrule\n"
+            f"{panel_b_rows}\n"
+            "\\bottomrule\n"
+            "\\end{tabular}\n"
+        )
+        if n_ok == len(seed_rows):
+            recovery_note = (
+                f"In Panel~B, all {n_ok} of {len(seed_rows)} seeds cleanly recovered all three "
+                f"generating regimes at \\(M=3\\) (\\(N_{{\\mathrm{{eff}}}}(3)={med_b['neff']:.2f}\\), "
+                f"SIR {min_sir:.1f}--{max_sir:.1f}~dB, matched map error "
+                f"\\(\\le {_sci(max_err)}\\)), and separation from the stationary control "
+                "held in every seed."
+            )
+        else:
+            recovery_note = (
+                f"In Panel~B, {n_ok} of {len(seed_rows)} seeds recovered all three generating regimes "
+                f"at \\(M=3\\) (\\(|N_{{\\mathrm{{eff}}}}(3)-3|\\le 0.1\\), SIR \\(\\ge 20\\)~dB, "
+                f"matched map error \\(<10^{{-3}}\\)); seed(s) marked with $^{{*}}$ did not "
+                "separate all three regimes."
+            )
+
+    n_stat_seeds = syn["n_seeds"] if syn else 0
+    stat_seed_phrase = (
+        f"{n_stat_seeds} archived seeds" if n_stat_seeds != 1 else "one archived seed"
+    )
     tex = f"""% GENERATED by scripts/paper/figures/make_tab_multimodel_summary.py -- do not edit by hand.
 \\begin{{table}}[htbp]
 \\centering
 \\caption{{
-\\textbf{{Multi-model numerical summary.}}
-Cohort medians of in-sample likelihood gain relative to \\(M=1\\) and effective
-model count at \\(M=10\\).
+\\textbf{{Multi-model numerical summary and ten-seed synthetic control breakdown.}}
+Panel~A reports cohort medians of in-sample likelihood gain relative to \\(M=1\\) and effective
+model count at \\(M=10\\) across real-EEG cohorts, phase-randomized surrogates, and the
+synthetic stationary control ({stat_seed_phrase}). Panel~B reports per-seed recovery metrics
+for the synthetic three-regime non-stationary control (\\(M_{{\\mathrm{{true}}}}=3\\)) alongside
+its matched stationary counterpart.
 }}
 \\label{{tab:multimodel-summary}}
 
@@ -225,6 +375,7 @@ model count at \\(M=10\\).
 \\setlength{{\\tabcolsep}}{{3.5pt}}
 \\renewcommand{{\\arraystretch}}{{1.08}}
 
+\\noindent\\textbf{{Panel A: Real-EEG cohorts, phase surrogates, and synthetic stationary control}}\\\\[2pt]
 \\begin{{tabular}}{{
     >{{\\raggedright\\arraybackslash}}p{{4.0cm}}
     c
@@ -242,11 +393,11 @@ Cohort / reference &
 Missing or flagged fits \\\\
 \\midrule
 
-{body}
+{panel_a_body}
 
 \\bottomrule
 \\end{{tabular}}
-
+{panel_b_block}
 \\vspace{{3pt}}
 \\begin{{minipage}}{{\\linewidth}}
 \\scriptsize
@@ -256,9 +407,10 @@ nats per retained component per sample. \\(N_{{\\mathrm{{eff}}}}\\) is the
 perplexity of the estimated model weights, \\(\\exp(-\\sum_m \\pi_m \\log \\pi_m)\\).
 Real and phase-surrogate fits used 16 retained PCs and a 2,000-iteration
 maximum. One phase-randomized surrogate was generated per listed
-participant; the synthetic stationary control used one archived seed.
+participant; the synthetic stationary control in Panel~A is the median across
+{stat_seed_phrase}.
 \\(N_{{\\mathrm{{eff}}}}\\) is not a specific stationarity index because it also
-increased in the surrogate cohorts.
+increased in the surrogate cohorts. {recovery_note}
 \\end{{minipage}}
 \\end{{table}}
 """

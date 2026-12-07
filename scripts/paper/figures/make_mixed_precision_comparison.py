@@ -43,6 +43,13 @@ from style import (
     save_figure_pair,
 )
 
+DATASET_DISPLAY = {
+    "ds004505": "Table tennis",
+    "ds004504": "Eyes-closed rest",
+    "ds004621": "Eyes-open rest",
+}
+DATASET_ORDER = ("ds004505", "ds004504", "ds004621")
+
 JAMICA_GPU_LABELS = (
     "AMICA-Python (JAX-GPU)",
     "jamica (JAX-GPU)",
@@ -133,12 +140,22 @@ def _plot_recording_strip(
     )
 
 
+def _load_matched_r_df() -> pd.DataFrame | None:
+    p = study_agg("realeeg_mixed", "mixed_precision_matched_r.csv")
+    if p.is_file():
+        df = pd.read_csv(p)
+        if {"dataset", "subject", "matched_corr_vs_f64"}.issubset(df.columns):
+            return df[["dataset", "subject", "matched_corr_vs_f64"]].copy()
+    return None
+
+
 def build_mixed_comparison(
     f64_df: pd.DataFrame,
     mix_df: pd.DataFrame,
     out_root: Path,
     *,
     write_figure: bool = False,
+    matched_r_df: pd.DataFrame | None = None,
 ) -> list[dict]:
     f64 = _filter_jamica(f64_df).copy()
     mix = _filter_jamica(mix_df).copy()
@@ -148,11 +165,25 @@ def build_mixed_comparison(
     if merged.empty:
         raise ValueError("No paired (dataset, subject) recordings matched between realeeg and realeeg_mixed")
 
-    datasets = sorted(merged["dataset"].astype(str).unique().tolist())
+    if matched_r_df is not None and not matched_r_df.empty:
+        # Avoid column clash if benchmark_results already carried matched_corr_vs_f64
+        for col_drop in ("matched_corr_vs_f64", "matched_corr_vs_f64_f64", "matched_corr_vs_f64_mixed"):
+            if col_drop in merged.columns:
+                merged = merged.drop(columns=[col_drop])
+        merged = pd.merge(merged, matched_r_df, on=["dataset", "subject"], how="left")
+
+    raw_datasets = set(merged["dataset"].astype(str).unique().tolist())
+    datasets = [ds for ds in DATASET_ORDER if ds in raw_datasets] + sorted(
+        raw_datasets - set(DATASET_ORDER)
+    )
     summary_rows: list[dict] = []
     for ds in datasets:
         grp = merged[merged["dataset"].astype(str) == ds]
-        row: dict[str, object] = {"dataset": ds, "n_recordings": int(len(grp))}
+        row: dict[str, object] = {
+            "dataset": ds,
+            "cohort_label": DATASET_DISPLAY.get(ds, ds),
+            "n_recordings": int(len(grp)),
+        }
         for col, _ in METRICS:
             c1, c2 = f"{col}_f64", f"{col}_mixed"
             if c1 in grp.columns and c2 in grp.columns:
@@ -162,14 +193,19 @@ def build_mixed_comparison(
                 row[f"{col}_f64_median"] = float(a.median()) if a.notna().any() else None
                 row[f"{col}_mixed_median"] = float(b.median()) if b.notna().any() else None
                 row[f"{col}_diff_median"] = float(diff.median()) if not diff.empty else None
+        mc = pd.Series(dtype=float)
         if "matched_corr_vs_f64" in grp.columns:
             mc = pd.to_numeric(grp["matched_corr_vs_f64"], errors="coerce").dropna()
-            row["matched_corr_median"] = float(mc.median()) if not mc.empty else None
         elif "matched_corr_vs_f64_mixed" in grp.columns:
             mc = pd.to_numeric(grp["matched_corr_vs_f64_mixed"], errors="coerce").dropna()
-            row["matched_corr_median"] = float(mc.median()) if not mc.empty else None
+        if not mc.empty:
+            row["matched_corr_median"] = float(mc.median())
+            row["matched_corr_q25"] = float(np.percentile(mc, 25))
+            row["matched_corr_q75"] = float(np.percentile(mc, 75))
         else:
             row["matched_corr_median"] = None
+            row["matched_corr_q25"] = None
+            row["matched_corr_q75"] = None
         summary_rows.append(row)
 
     # Write CSV
@@ -187,9 +223,12 @@ def build_mixed_comparison(
         r"\begin{table}[htbp]",
         r"\centering",
         r"\caption{\textbf{Mixed-precision vs float64 \texttt{jamica} on GPU across all recordings.} "
-        r"Paired within-recording differences ($\mathrm{mixed} - \mathrm{float64}$), stopped iteration, speedup, and matched component $|r|$.}",
+        r"Paired within-recording differences ($\mathrm{mixed} - \mathrm{float64}$), stopped iteration, speedup, and "
+        r"matched component $|r|$ (across-recording median [IQR] of per-recording median Hungarian-matched "
+        r"sensor-space unmixing row correlation $|r|$ between paired float64 and mixed-precision ICA fits).}",
         r"\label{tab:mixed-precision}",
         r"\footnotesize",
+        r"\setlength{\tabcolsep}{3.5pt}",
         r"\begin{tabular}{lccccccc}",
         r"\toprule",
         r"Dataset & $N$ & $\Delta$MIR (kbits/s) & $\Delta$Remnant PMI & $\Delta$ND-5\% & $\Delta$Stop iter & Speedup ($\times$) & Matched $|r|$ \\",
@@ -206,8 +245,16 @@ def build_mixed_comparison(
         if diter_val is None:
             diter_val = r.get("n_iter_diff_median")
         diter = f"${diter_val:+.1f}$" if diter_val is not None else "--"
-        mc = f"${r['matched_corr_median']:.4f}$" if r.get("matched_corr_median") is not None else "--"
-        tex_lines.append(f"{r['dataset']} & ${r['n_recordings']}$ & {dmir} & {dpmi} & {dnd} & {diter} & {spd} & {mc} \\\\")
+        if r.get("matched_corr_median") is not None:
+            q25, q75 = r.get("matched_corr_q25"), r.get("matched_corr_q75")
+            if q25 is not None and q75 is not None and int(r["n_recordings"]) >= 4:
+                mc = f"${r['matched_corr_median']:.4f}$ [${q25:.4f}$, ${q75:.4f}$]"
+            else:
+                mc = f"${r['matched_corr_median']:.4f}$"
+        else:
+            mc = "--"
+        ds_label = str(r.get("cohort_label") or r["dataset"])
+        tex_lines.append(f"{ds_label} & ${r['n_recordings']}$ & {dmir} & {dpmi} & {dnd} & {diter} & {spd} & {mc} \\\\")
     tex_lines.extend([r"\bottomrule", r"\end{tabular}", r"\end{table}", ""])
     (out_root / "tab_mixed_precision_comparison.tex").write_text("\n".join(tex_lines), encoding="utf-8", newline="\n")
 
@@ -297,7 +344,10 @@ def main(argv: list[str] | None = None) -> int:
     out_root.mkdir(parents=True, exist_ok=True)
     f64_df = _load_study_df("realeeg")
     mix_df = _load_study_df("realeeg_mixed")
-    rows = build_mixed_comparison(f64_df, mix_df, out_root, write_figure=bool(args.with_figure))
+    matched_r_df = _load_matched_r_df()
+    rows = build_mixed_comparison(
+        f64_df, mix_df, out_root, write_figure=bool(args.with_figure), matched_r_df=matched_r_df
+    )
     print(f"wrote mixed-precision comparison outputs to {out_root} ({len(rows)} datasets)")
     return 0
 

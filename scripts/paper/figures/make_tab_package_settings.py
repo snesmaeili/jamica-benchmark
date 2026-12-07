@@ -7,12 +7,39 @@ Parses ``## Settings`` bullet lines (``- `key`: value``) across every study's
 from __future__ import annotations
 
 import argparse
+import json
 import re
 from pathlib import Path
 
 from _paths import add_path_args, configure_paths
 
 SETTING_RE = re.compile(r"^\s*-\s*`([^`]+)`\s*:\s*(.+?)\s*$")
+CHUNKED_PAREN_RE = re.compile(r"chunked\s*\([^)]*\)", re.IGNORECASE)
+
+
+def _memory_pairs_chunk_size(study_dir: Path) -> int | None:
+    """Read actual ``effective_chunk_size`` / ``block_size`` from archived memory_pairs JSONs."""
+    agg_dir = study_dir / "aggregated"
+    if not agg_dir.is_dir():
+        return None
+    blocks: set[int] = set()
+    for fp in sorted(agg_dir.glob("sub-*/*jax_chunked*_result.json")):
+        try:
+            doc = json.loads(fp.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        ec = doc.get("effective_config") if isinstance(doc.get("effective_config"), dict) else {}
+        val = ec.get("effective_chunk_size") or doc.get("block_size")
+        if val is not None:
+            try:
+                ival = int(val)
+                if ival > 0:
+                    blocks.add(ival)
+            except (TypeError, ValueError):
+                pass
+    if len(blocks) == 1:
+        return next(iter(blocks))
+    return sorted(blocks)[0] if blocks else None
 
 
 def parse_study_settings(md_path: Path) -> dict[str, str]:
@@ -28,6 +55,15 @@ def parse_study_settings(md_path: Path) -> dict[str, str]:
             m = SETTING_RE.match(raw)
             if m:
                 settings[m.group(1).strip()] = m.group(2).strip()
+    if md_path.parent.name == "memory_pairs":
+        actual_block = _memory_pairs_chunk_size(md_path.parent)
+        if actual_block is not None:
+            replacement = f"chunked ({actual_block:,})"
+            for k, v in list(settings.items()):
+                if CHUNKED_PAREN_RE.search(v):
+                    settings[k] = CHUNKED_PAREN_RE.sub(replacement, v)
+                elif k == "paired_recheck" and "chunked" in v.lower():
+                    settings[k] = re.sub(r"chunked", replacement, v, count=1, flags=re.IGNORECASE)
     return settings
 
 

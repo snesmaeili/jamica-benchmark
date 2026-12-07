@@ -9,9 +9,12 @@ Reads strictly from:
   * ``results/{block_sweep_gpu,sweep_gpu}/aggregated/*_gpumem_decomp.csv``
 
 Encodings (via :mod:`style`, never matplotlib's default cycler):
-  * Colour = AMICA group (``jamica``, ``pAMICA``, ``pyamica``, ``AMICA-Python``)
-    + ``Fortran AMICA`` as an ``INK`` (``#0b0b0b``) reference line outside the
-    categorical palette.
+  * Colour = AMICA group (``jamica``, ``pAMICA``, ``pyamica``, ``AMICA-Python``).
+    Fortran AMICA is excluded from the 64-core CPU block-size and iteration
+    sweeps because ``sweep_cpu_fortran`` ran single-threaded
+    (``threads_requested=1``) vs 64 cores for the Python packages; matched
+    8-thread CPU Fortran performance is reported in Table S4
+    (``make_tab_cross_implementation.py``).
   * Precision = ``float64`` solid line + **filled** marker; ``mixed`` dashed
     line + **open** (white-filled, coloured-edge) marker, using identical
     marker size across all single points.
@@ -21,9 +24,9 @@ Encodings (via :mod:`style`, never matplotlib's default cycler):
     ``_numpy_target_block(C)`` (verified across 50/50 ``cauto_i250_r1`` JSONs).
 
 Emits vector PDF + 400-dpi PNG to ``--out``:
-  * ``fig4_block_size_sweep.{pdf,png}`` (Main Figure 4; CPU omits ``pyamica``
-    ``fullbatch`` because ``pyamica`` silently resolved CPU ``block_size=None``
-    to ``effective_chunk_t=16,384``)
+  * ``fig4_block_size_sweep.{pdf,png}`` (Main Figure 4; includes verified true
+    full-batch ``pyamica`` CPU fits when present, automatically skipping
+    fallback ``chunk_t=16,384`` rows)
   * ``figS2_gpu_memory.{pdf,png}`` (Supplementary Figure S2: active, total NVML,
     total/active ratio)
 
@@ -77,13 +80,15 @@ X_FB = math.log2(1048576) + 1.5
 GPU_IMPLS = ["jamica", "jamica_mixed", "amica_python", "pamica", "pyamica"]
 # NumPy CPU backend is reported in the dedicated supplementary table
 # (make_tab_numpy_cpu.py) rather than plotted on the JAX/comparator sweep curves.
+# Fortran AMICA is excluded from the 64-core CPU sweeps because sweep_cpu_fortran
+# ran single-threaded (threads_requested=1); matched 8-thread CPU Fortran timing
+# is reported in Table S4 (make_tab_cross_implementation.py).
 CPU_IMPLS = [
     "jamica",
     "jamica_mixed",
     "amica_python",
     "pamica",
     "pyamica",
-    "fortran",
 ]
 
 _PLAIN_LOG_CANDIDATES = (

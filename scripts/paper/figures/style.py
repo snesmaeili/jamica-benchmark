@@ -10,8 +10,9 @@ colours, precision-encoded line/marker styles, and backend-encoded markers.
          ``jamica`` (``#257de0``), ``pAMICA`` (``#d97706``),
          ``pyamica`` (``#008f7a``), ``AMICA-Python`` (``#9e1b32``).
       2. **Fortran AMICA reference line (outside categorical palette):**
-         rendered in ``INK`` (``#0b0b0b``), matching ``meg-tokens``' pooled
-         ``"all"`` reference line.
+         rendered in ``INK`` (``#0b0b0b``), reserved for reference parity and
+         matched-thread comparisons (e.g., Table S4 at 8 threads; excluded from
+         the 64-core CPU block-size sweep where Fortran ran single-threaded).
       3. **Comparator group** (real-EEG / synthetic ICA figures):
          ``jamica`` (``#257de0``), ``Picard`` (``#6b21a8``),
          ``extended Infomax`` (``#15803d``), ``FastICA`` (``#d9468f``).

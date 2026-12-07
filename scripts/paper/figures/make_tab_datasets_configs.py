@@ -195,7 +195,7 @@ $\\kappa_{{\\mathrm{{eff}}}}$ \\\\
 \\scriptsize
 \\textit{{Notes.}}
 \\(\\kappa_{{\\mathrm{{channels}}}}=T/C^2\\) uses the analysed channel count,
-whereas \\(\\kappa_{{\\mathrm{{eff}}}}=T/N^2\\) uses the retained PCA rank.
+whereas \\(\\kappa_{{\\mathrm{{eff}}}}=T/D^2\\) uses the retained PCA rank.
 Ratios are reported as median with the full across-participant range in
 parentheses, so the least favourable participant is visible.
 All cohorts used raw OpenNeuro data, 1--100~Hz filtering, 250-Hz sampling,

@@ -45,6 +45,21 @@ def _extract_job_id(doc: dict, path: Path) -> str:
     return m.group(1) if m else ""
 
 
+def _fallback_dir_job_ids(root: Path) -> set[str]:
+    """Infer Slurm job ID(s) from sibling Slurm log filenames when JSON provenance lacks one."""
+    found: set[str] = set()
+    for base in (root, root.parent):
+        if not base.is_dir():
+            continue
+        for log_p in sorted(base.glob("*.out")):
+            m = re.search(r"-(\d{6,8})\.out$", log_p.name)
+            if m:
+                found.add(m.group(1))
+        if found:
+            break
+    return found
+
+
 def consolidate_node_sharing(entries: list[tuple[str, str, Path]]) -> list[dict]:
     """Consolidate ``(cluster, layout, results_dir)`` entries into summary rows."""
     out: list[dict] = []
@@ -53,6 +68,7 @@ def consolidate_node_sharing(entries: list[tuple[str, str, Path]]) -> list[dict]
             continue
         grouped: dict[str, dict[str, list[float]]] = defaultdict(lambda: {"alone": [], "packed": []})
         job_ids: dict[str, set[str]] = defaultdict(set)
+        all_root_jids: set[str] = set()
         metric_name: dict[str, str] = {}
 
         for fp in sorted(root.rglob("*_target.json")):
@@ -74,13 +90,16 @@ def consolidate_node_sharing(entries: list[tuple[str, str, Path]]) -> list[dict]
             jid = _extract_job_id(d, fp)
             if jid:
                 job_ids[impl].add(jid)
+                all_root_jids.add(jid)
 
+        dir_fallback_jids = all_root_jids or _fallback_dir_job_ids(root)
         for impl in sorted(grouped):
             alone = grouped[impl]["alone"]
             packed = grouped[impl]["packed"]
             a_med = float(np.median(alone)) if alone else None
             p_med = float(np.median(packed)) if packed else None
             ratio = (p_med / a_med) if (a_med and p_med and a_med > 0) else None
+            row_jids = job_ids[impl] or dir_fallback_jids
             out.append({
                 "cluster": cluster,
                 "layout": layout,
@@ -91,7 +110,7 @@ def consolidate_node_sharing(entries: list[tuple[str, str, Path]]) -> list[dict]
                 "alone_median_s": a_med,
                 "packed_median_s": p_med,
                 "slowdown_ratio": ratio,
-                "job_ids": ",".join(sorted(job_ids[impl])),
+                "job_ids": ",".join(sorted(row_jids)),
             })
     return out
 

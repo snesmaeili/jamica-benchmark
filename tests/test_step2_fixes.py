@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import csv
 import importlib.util
 import json
 import sys
@@ -256,4 +257,173 @@ def test_fig5_cpu_dll_ylim_from_100_and_offscale_marker(tmp_path: Path) -> None:
     assert list(tri_lines[0].get_xdata()) == [50]
     assert list(tri_lines[0].get_ydata())[0] == pytest.approx(yhi)
     plt.close(fig)
+
+
+# ---------------------------------------------------------------------------
+# 6. Pre-approval audit fixes (Items 1, 2, 3)
+# ---------------------------------------------------------------------------
+def test_fortran_removed_from_cpu_block_and_iter_sweeps_and_caption_notes() -> None:
+    pcs = _load_mod(REPO_ROOT / "scripts/paper/figures/plot_chunk_sweep.py", "_test_pcs_nofortran")
+    assert "fortran" not in pcs.CPU_IMPLS
+    assert "fortran" not in pcs.GPU_IMPLS
+    cn = (REPO_ROOT / "scripts/paper/figures/CAPTION_NOTES.md").read_text(encoding="utf-8")
+    assert "dipolarity is unavailable" not in cn
+    assert "1.087" not in cn
+    assert "vs `Fortran AMICA 1.7`" not in cn
+    assert "4.156" in cn and "9049687" in cn and "9042638" in cn
+
+
+def test_multimodel_unified_two_panel_10seeds_and_actual_recovery_criteria(tmp_path: Path) -> None:
+    mm_agg = tmp_path / "results/multimodel/aggregated"
+    mm_agg.mkdir(parents=True)
+    # Minimal real/surrogate per-fit CSV
+    with (mm_agg / "multimodel_per_fit.csv").open("w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=["cohort", "subject", "M", "ll_final", "effective_models"])
+        w.writeheader()
+        for cohort in (
+            "mmbench_ds004505", "mmbench_ds004505_ch19", "mmbench_ds004504",
+            "mmbench_ds004621", "mmbench_ds004505_surr", "mmbench_ds004504_surr",
+        ):
+            for m in range(1, 11):
+                w.writerow({
+                    "cohort": cohort, "subject": "sub-01", "M": m,
+                    "ll_final": -1.2 + 0.005 * (m - 1), "effective_models": min(float(m), 8.0),
+                })
+
+    # 10 synthetic seeds where 4 seeds have frac=0.988 (<0.99!) YET recover all 3 regimes cleanly
+    for s in range(10):
+        stat = [{"H": h, "ll": -1.25 + (0.0004 + 0.00002 * s) * (h - 1), "n_eff": 1.0 + 0.1 * (h - 1),
+                 "sir_db": 20.0, "model_error": 0.03} for h in range(1, 11)]
+        ns_dll3 = 0.310
+        ns_dll10 = ns_dll3 / (0.988 if s in (0, 4, 8, 9) else 1.005)
+        nonstat = []
+        for h in range(1, 11):
+            gain = 0.0 if h == 1 else (0.18 if h == 2 else (ns_dll3 if h < 10 else ns_dll10))
+            nonstat.append({
+                "H": h, "ll": -1.45 + gain, "n_eff": 3.00 if h >= 3 else float(h),
+                "sir_db": 33.8 if h >= 3 else 12.0, "model_error": 2.2e-4 if h >= 3 else 0.1,
+            })
+        p = mm_agg / f"synthetic/seed{s}/synthetic_summary.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"stationary": stat, "non_stationary": nonstat}), encoding="utf-8")
+
+    mod = _load_mod(REPO_ROOT / "scripts/paper/figures/make_tab_multimodel_summary.py", "_test_mm_unified")
+    out_dir = tmp_path / "out"
+    assert mod.main(["--results-root", str(tmp_path), "--out", str(out_dir), "--write"]) == 0
+    tex = (out_dir / "tab_multimodel_summary.tex").read_text(encoding="utf-8")
+    assert "Panel A:" in tex and "Panel B:" in tex
+    assert "10 seeds" in tex and "1 seed" not in tex
+    assert "all 10 of 10 seeds cleanly recovered" in tex
+    assert "$^{*}$" not in tex
+    assert "did not separate the three regimes" not in tex
+
+
+def test_node_sharing_distinct_labels_metric_col_and_log_job_id_fallback(tmp_path: Path) -> None:
+    # Build mock interference root with blank job_ids in jamica JSON + Slurm log in parent
+    exp = tmp_path / "item3_val"
+    res = exp / "results"
+    res.mkdir(parents=True)
+    (exp / "amica_interf_64c-8663170.out").write_text("ok\n", encoding="utf-8")
+    for impl, metric_k, val_a, val_p in [
+        ("amica_python_jax_chunked", "steady_iter_s", 0.80, 0.81),
+        ("amica_python_numpy", "steady_iter_s", 2.40, 2.44),
+        ("pamica_torch", "fit_time_s", 110.0, 120.0),
+    ]:
+        for mode, val in (("alone", val_a), ("packed", val_p)):
+            doc = {"implementation": impl, metric_k: val}
+            (res / f"{impl}_{mode}_r0_slot0_target.json").write_text(json.dumps(doc), encoding="utf-8")
+
+    agg_mod = _load_mod(REPO_ROOT / "scripts/paper/aggregate_node_sharing.py", "_test_agg_ns")
+    agg_out = tmp_path / "results/node_sharing_check/aggregated"
+    assert agg_mod.main(["--entry", f"fir:socket_isolated_2x64c_n3:{res}", "--out-dir", str(agg_out)]) == 0
+
+    tab_mod = _load_mod(REPO_ROOT / "scripts/paper/figures/make_tab_node_sharing.py", "_test_tab_ns")
+    tab_out = tmp_path / "tables"
+    assert tab_mod.main(["--results-root", str(tmp_path), "--out", str(tab_out)]) == 0
+    tex = (tab_out / "tab_node_sharing.tex").read_text(encoding="utf-8")
+    assert r"\texttt{jamica} JAX (CPU)" in tex
+    assert r"\texttt{jamica} NumPy (CPU)" in tex
+    assert "Metric & Alone & Packed" in tex
+    assert "s/iter" in tex and "fit time (s)" in tex
+    assert tex.count("8663170") == 3
+
+
+def test_package_settings_reads_memory_pairs_actual_block_size(tmp_path: Path) -> None:
+    mp = tmp_path / "results/memory_pairs"
+    (mp / "aggregated/sub-01").mkdir(parents=True)
+    (mp / "STUDY.md").write_text(
+        "# Study: memory_pairs\n\n## Settings\n\n"
+        "- `paired_recheck`: ds004505 sub-01..sub-06, 64 PCs, 60 iterations, full-batch vs chunked (65,536)\n",
+        encoding="utf-8",
+    )
+    (mp / "aggregated/sub-01/amica_python_jax_chunked_sub-01_seed0_result.json").write_text(
+        json.dumps({"block_size": 4096, "effective_config": {"effective_chunk_size": 4096}}),
+        encoding="utf-8",
+    )
+    mod = _load_mod(REPO_ROOT / "scripts/paper/figures/make_tab_package_settings.py", "_test_pkg_set")
+    out_dir = tmp_path / "out"
+    assert mod.main(["--results-root", str(tmp_path), "--out", str(out_dir)]) == 0
+    tex = (out_dir / "tab_package_settings.tex").read_text(encoding="utf-8")
+    assert "chunked (4,096)" in tex
+    assert "65,536" not in tex
+
+
+def test_compute_mixed_precision_matched_r_and_table_cohort_names(tmp_path: Path) -> None:
+    mne = pytest.importorskip("mne")
+    rng = np.random.default_rng(7)
+    n_ch, n_comp = 8, 6
+    info = mne.create_info([f"EEG{i:02d}" for i in range(n_ch)], 250.0, ch_types="eeg")
+    X = rng.standard_normal((n_ch, 1000))
+    raw = mne.io.RawArray(X, info, verbose="ERROR")
+    ica_a = mne.preprocessing.ICA(n_components=n_comp, random_state=0, max_iter=50, verbose="ERROR")
+    ica_a.fit(raw, verbose="ERROR")
+    ica_b = ica_a.copy()
+    # Permute & sign-flip components in ica_b -> exact Hungarian match must be 1.0
+    perm = np.array([3, 0, 5, 1, 4, 2])
+    signs = np.array([1.0, -1.0, 1.0, -1.0, -1.0, 1.0])
+    ica_b.unmixing_matrix_ = (ica_a.unmixing_matrix_[perm] * signs[:, None]).copy()
+    ica_b.mixing_matrix_ = (ica_a.mixing_matrix_[:, perm] * signs[None, :]).copy()
+
+    f64_dir = tmp_path / "f64/ds004505"
+    mix_dir = tmp_path / "mix/ds004505"
+    f64_dir.mkdir(parents=True)
+    mix_dir.mkdir(parents=True)
+    ica_a.save(f64_dir / "benchmark_sub-01_f64_jax_gpu_ica.fif", overwrite=True, verbose="ERROR")
+    ica_b.save(mix_dir / "benchmark_sub-01_mixed_jax_gpu_ica.fif", overwrite=True, verbose="ERROR")
+
+    cmr = _load_mod(REPO_ROOT / "scripts/paper/compute_mixed_precision_matched_r.py", "_test_cmr")
+    out_csv = tmp_path / "results/realeeg_mixed/aggregated/mixed_precision_matched_r.csv"
+    rows = cmr.compute_all_pairs(tmp_path / "f64", tmp_path / "mix", out_csv, datasets=("ds004505",))
+    assert len(rows) == 1
+    assert rows[0]["matched_corr_vs_f64"] == pytest.approx(1.0, abs=1e-6)
+    assert rows[0]["matched_r_topo_median"] == pytest.approx(1.0, abs=1e-6)
+
+    # Verify make_mixed_precision_comparison reads mixed_precision_matched_r.csv and displays cohort names
+    mmp = _load_mod(REPO_ROOT / "scripts/paper/figures/make_mixed_precision_comparison.py", "_test_mmp")
+    f64_df = pd.DataFrame([{"dataset": "ds004505", "subject": "sub-01", "method": "AMICA-Python (JAX-GPU)",
+                            "mir_kbits_s": 10.0, "remnant_pmi_percent": 1.0, "nd_5_percent": 5.0,
+                            "fit_runtime_s": 40.0, "n_iter_actual": 3000}])
+    mix_df = pd.DataFrame([{"dataset": "ds004505", "subject": "sub-01", "method": "AMICA-Python (JAX-GPU)",
+                            "mir_kbits_s": 10.0, "remnant_pmi_percent": 1.0, "nd_5_percent": 5.0,
+                            "fit_runtime_s": 24.0, "n_iter_actual": 3000}])
+    out_tab = tmp_path / "tables"
+    out_tab.mkdir(parents=True)
+    mmp.build_mixed_comparison(f64_df, mix_df, out_tab, matched_r_df=pd.read_csv(out_csv))
+    tex = (out_tab / "tab_mixed_precision_comparison.tex").read_text(encoding="utf-8")
+    assert "Table tennis" in tex and "ds004505" not in tex
+    assert "$1.0000$" in tex
+
+
+def test_audit_text_fixes_in_scripts() -> None:
+    mmf = (REPO_ROOT / "scripts/paper/figures/make_main_figures.py").read_text(encoding="utf-8")
+    assert '"Standardized effect"' in mmf and '"Standardised effect"' not in mmf
+    tci = (REPO_ROOT / "scripts/paper/figures/make_tab_cross_implementation.py").read_text(encoding="utf-8")
+    assert "order of a thousand iterations" not in tci
+    tdc = (REPO_ROOT / "scripts/paper/figures/make_tab_datasets_configs.py").read_text(encoding="utf-8")
+    assert "T/D^2" in tdc and "T/N^2" not in tdc
+    tsr = (REPO_ROOT / "scripts/paper/figures/make_tab_synthetic_recovery.py").read_text(encoding="utf-8")
+    assert "resizebox" not in tsr and "Planted-source MIR" not in tsr
+    tss = (REPO_ROOT / "scripts/paper/figures/make_tab_stopping_status.py").read_text(encoding="utf-8")
+    assert "reached its cap in most runs" not in tss
+
 
