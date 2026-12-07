@@ -62,23 +62,36 @@ def test_style_publication_constants_rcparams_and_encodings(tmp_path: Path) -> N
     assert st.INK_MUTED == "#9a9992"
     assert st.SURFACE == "#ffffff"
 
-    # Exactly 8 distinct implementation colours
+    # Figure-group-scoped palettes + Fortran INK reference line outside palette
+    assert len(st.AMICA_GROUP_COLORS) == 4
+    assert st.FORTRAN_REFERENCE_COLOR == "#0b0b0b"
+    assert len(st.COMPARATOR_GROUP_COLORS) == 4
+    assert st.COMPARATOR_GROUP_COLORS["picard"] == "#6b21a8"
     assert len(st.IMPL_ORDER) == 8
     assert len(st.IMPL_COLORS) == 8
     assert len(set(st.IMPL_COLORS.values())) == 8
 
-    # Precision = solid / dashed; backend = JAX o / NumPy s
+    # Precision = solid/filled vs dashed/open; backend = JAX o / NumPy s
     assert st.precision_linestyle("jamica") == "-"
     assert st.precision_linestyle("jamica_mixed") == "--"
     assert st.precision_linestyle("jamica", dtype="mixed") == "--"
+    assert st.marker_face_kwargs("jamica")["markerfacecolor"] == st.IMPL_COLORS["jamica"]
+    assert st.marker_face_kwargs("jamica_mixed")["markerfacecolor"] == "#ffffff"
+    assert st.marker_face_kwargs("jamica_mixed")["markeredgecolor"] == st.IMPL_COLORS["jamica"]
     assert st.backend_marker("amica_python_jax_chunked") == "o"
     assert st.backend_marker("amica_python_numpy_mixed") == "s"
     assert st.backend_marker("jamica", backend="numpy") == "s"
+    assert st.format_plain_decimal(0.03) == "0.03"
+    assert st.format_plain_decimal(0.06) == "0.06"
+    assert st.format_plain_decimal(0.1) == "0.1"
+    assert st.format_plain_decimal(1.0) == "1"
+    assert st.format_plain_decimal(2.0) == "2"
 
     s_np_m = st.series_style("jamica_numpy_mixed")
     assert s_np_m["color"] == st.IMPL_COLORS["jamica"]
     assert s_np_m["linestyle"] == "--"
     assert s_np_m["marker"] == "s"
+    assert s_np_m["markerfacecolor"] == "#ffffff"
 
     # Scoped rcParams do not leak
     orig_dpi = plt.rcParams["savefig.dpi"]
@@ -121,11 +134,15 @@ def synthetic_archive(tmp_path: Path) -> Path:
     ]
     comp_fields = ["subject", "method", "component", "dipole_residual_variance_percent"]
     rng = np.random.default_rng(7)
-    for ds, nch, ncomp in [("ds004505", 120, 64), ("ds004504", 19, 19), ("ds004621", 127, 64)]:
+    for ds, nch, ncomp, t_scale, v_base in [
+        ("ds004505", 120, 64, 1.00, 2.6),
+        ("ds004504", 19, 19, 0.45, 1.3),
+        ("ds004621", 127, 64, 1.18, 2.9),
+    ]:
         rows_f64 = []
         rows_mix = []
         comp_rows = []
-        for s_idx in range(1, 5):
+        for s_idx in range(1, 13):
             sub = f"sub-{s_idx:02d}"
             for meth, mir_b, rpmi, dip5, dip10, brain, t_s, n_it, conv, reason in [
                 ("AMICA-Python (JAX-GPU)", 10.5, 4.2, 42.0, 58.0, 35.0, 48.0, 620, True, "converged"),
@@ -134,7 +151,8 @@ def synthetic_archive(tmp_path: Path) -> Path:
                 ("FastICA", 9.1, 6.3, 34.0, 49.0, 28.0, 9.0, 200, True, "converged"),
             ]:
                 jitter = float(rng.normal(0.0, 0.08))
-                ft = round(t_s * (1.0 + 0.05 * s_idx), 3)
+                ft = round(t_s * t_scale * (0.85 + 0.03 * s_idx + abs(jitter) * 0.4), 3)
+                vr = round(v_base * (0.92 + 0.015 * s_idx + abs(jitter) * 0.2), 3)
                 row = {
                     "subject": sub, "method": meth,
                     "mir_kbits_s": round(mir_b + jitter, 4),
@@ -142,7 +160,7 @@ def synthetic_archive(tmp_path: Path) -> Path:
                     "nd_5_percent": round(dip5 + jitter * 5, 2),
                     "nd_10_percent": round(dip10 + jitter * 5, 2),
                     "iclabel_brain_pct": round(brain + jitter * 4, 2),
-                    "fit_runtime_s": ft, "fit_time_s": ft, "peak_vram_gb": 2.4,
+                    "fit_runtime_s": ft, "fit_time_s": ft, "peak_vram_gb": vr,
                     "n_iter": n_it, "converged": conv, "stopping_reason": reason,
                     "timing_valid": True, "n_channels": nch, "n_samples": 120000,
                     "n_components": ncomp, "sfreq": 250.0,
@@ -150,10 +168,10 @@ def synthetic_archive(tmp_path: Path) -> Path:
                 rows_f64.append(row)
                 if meth == "AMICA-Python (JAX-GPU)":
                     row_m = dict(row)
-                    row_m["mir_kbits_s"] = round(row["mir_kbits_s"] - 0.002, 4)
-                    row_m["fit_runtime_s"] = round(ft * 0.62, 3)
-                    row_m["fit_time_s"] = round(ft * 0.62, 3)
-                    row_m["peak_vram_gb"] = 1.6
+                    row_m["mir_kbits_s"] = round(row["mir_kbits_s"] + float(rng.normal(-0.001, 0.0025)), 4)
+                    row_m["fit_runtime_s"] = round(ft * float(rng.uniform(0.58, 0.66)), 3)
+                    row_m["fit_time_s"] = row_m["fit_runtime_s"]
+                    row_m["peak_vram_gb"] = round(vr * float(rng.uniform(0.62, 0.70)), 3)
                     rows_mix.append(row_m)
                 for c_idx in range(5):
                     comp_rows.append({
@@ -396,6 +414,10 @@ def synthetic_archive(tmp_path: Path) -> Path:
 # ---------------------------------------------------------------------------
 def test_plot_chunk_sweep_emits_pdf_and_png(synthetic_archive: Path, tmp_path: Path) -> None:
     mod = _load_script(FIG_DIR / "plot_chunk_sweep.py", "_test_plot_chunk_sweep")
+    assert mod.CLAB[262144] == "256K"
+    assert mod.CLAB[524288] == "512K"
+    assert mod.CLAB[1048576] == "1M"
+    assert mod.AUTO_BLOCK_DEFAULT == 512
     out_dir = tmp_path / "out_sweep"
     assert mod.main(["--results-root", str(synthetic_archive), "--out", str(out_dir)]) == 0
     for stem in ("fig_chunk_time_memory", "fig_iterations", "fig_gpu_memory_decomp"):

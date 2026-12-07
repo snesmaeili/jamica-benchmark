@@ -3974,10 +3974,10 @@ def _build_fig5_from_agg(out_dir: Path) -> dict:
             mm = pd.read_csv(mm_csv)
             cohorts = list(mm["cohort"].unique())
             palette = [
-                pubstyle.impl_color("jamica"),
-                pubstyle.impl_color("pyamica"),
-                pubstyle.impl_color("pamica"),
-                pubstyle.impl_color("picard"),
+                pubstyle.AMICA_GROUP_COLORS["jamica"],
+                pubstyle.AMICA_GROUP_COLORS["pyamica"],
+                pubstyle.AMICA_GROUP_COLORS["pamica"],
+                pubstyle.AMICA_GROUP_COLORS["amica_python"],
                 pubstyle.INK_SECONDARY,
                 pubstyle.INK_MUTED,
             ]

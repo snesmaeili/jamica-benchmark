@@ -86,7 +86,17 @@ def render_iter_curve(panels: list[tuple[str, dict[str, dict[int, float]]]], out
                 xs = sorted(pts)
                 ys = [pts[x] for x in xs]
                 st = series_style(impl)
-                (line,) = ax.plot(xs, ys, color=st["color"], linestyle=st["linestyle"], marker=st["marker"], label=st["label"])
+                (line,) = ax.plot(
+                    xs,
+                    ys,
+                    color=st["color"],
+                    linestyle=st["linestyle"],
+                    marker=st["marker"],
+                    markerfacecolor=st["markerfacecolor"],
+                    markeredgecolor=st["markeredgecolor"],
+                    markeredgewidth=st["markeredgewidth"],
+                    label=st["label"],
+                )
                 seen_labels.setdefault(str(st["label"]), line)
             ax.set_title(title)
             ax.set_xlabel("Iterations")

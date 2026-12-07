@@ -2,17 +2,23 @@
 """Generate publication runtime & memory figures from ``results/<study>/aggregated/``.
 
 Reads strictly from:
-  * ``results/block_sweep_cpu/aggregated/*_block_sweep_summary.csv``
-  * ``results/block_sweep_gpu/aggregated/*_block_sweep_summary.csv``
-  * ``results/iter_sweep_cpu/aggregated/*_iter_sweep_summary.csv``
-  * ``results/iter_sweep_gpu/aggregated/*_iter_sweep_summary.csv``
-  * ``results/block_sweep_gpu/aggregated/*_gpumem_decomp.csv``
+  * ``results/{block_sweep_cpu,sweep_cpu}/aggregated/*_block_sweep_summary.csv``
+  * ``results/{block_sweep_gpu,sweep_gpu}/aggregated/*_block_sweep_summary.csv``
+  * ``results/{iter_sweep_cpu,sweep_cpu}/aggregated/*_iter_sweep_summary.csv``
+  * ``results/{iter_sweep_gpu,sweep_gpu}/aggregated/*_iter_sweep_summary.csv``
+  * ``results/{block_sweep_gpu,sweep_gpu}/aggregated/*_gpumem_decomp.csv``
 
 Encodings (via :mod:`style`, never matplotlib's default cycler):
-  * Colour = implementation (8-implementation validated palette)
-  * Line style = precision (float64 solid, mixed dashed)
-  * Marker = backend (JAX ``o``, NumPy ``s``)
+  * Colour = AMICA group (``jamica``, ``pAMICA``, ``pyamica``, ``AMICA-Python``)
+    + ``Fortran AMICA`` as an ``INK`` (``#0b0b0b``) reference line outside the
+    categorical palette.
+  * Precision = ``float64`` solid line + **filled** marker; ``mixed`` dashed
+    line + **open** (white-filled, coloured-edge) marker, using identical
+    marker size across all single points.
+  * Backend = ``JAX`` circle (``o``), ``NumPy`` square (``s``).
   * CPU/GPU rate bands show post-selection median with unselected ``r1`` Q25--Q75 IQR.
+  * ``auto`` resolves to ``512`` samples at ``C = 64`` per ``jamica @ 0820572``
+    ``_numpy_target_block(C)`` (verified across 50/50 ``cauto_i250_r1`` JSONs).
 
 Emits vector PDF + 400-dpi PNG to ``--out``:
   * ``fig_chunk_time_memory.{pdf,png}``
@@ -36,6 +42,9 @@ from style import (
     INK,
     INK_MUTED,
     INK_SECONDARY,
+    SINGLE_POINT_MS,
+    SURFACE,
+    apply_plain_log_ticks,
     apply_publication_style,
     figure_grid,
     panel_label,
@@ -43,21 +52,39 @@ from style import (
     series_style,
 )
 
+# True auto block size resolved by jamica @ 0820572 _numpy_target_block(C=64):
+# clamp(largest power of 2 <= 32768 // 64, 512, 4096) == 512.
+AUTO_BLOCK_DEFAULT = 512
+
 CHUNKS = [1024, 4096, 16384, 65536, 262144, 524288, 1048576]
 CLAB = {
     1024: "1K",
     4096: "4K",
     16384: "16K",
     65536: "64K",
-    262144: "262K",
+    262144: "256K",
     524288: "512K",
     1048576: "1M",
 }
 X_POS = {c: math.log2(c) for c in CHUNKS}
-X_FB = math.log2(1048576) + 1.2
+X_FB = math.log2(1048576) + 1.5
 
 GPU_IMPLS = ["jamica", "jamica_mixed", "amica_python", "pamica", "pyamica"]
-CPU_IMPLS = ["jamica", "jamica_mixed", "jamica_numpy", "jamica_numpy_mixed", "amica_python", "pamica", "pyamica", "fortran"]
+CPU_IMPLS = [
+    "jamica",
+    "jamica_mixed",
+    "jamica_numpy",
+    "jamica_numpy_mixed",
+    "amica_python",
+    "pamica",
+    "pyamica",
+    "fortran",
+]
+
+_PLAIN_LOG_CANDIDATES = (
+    0.005, 0.01, 0.02, 0.03, 0.05, 0.1, 0.2, 0.3, 0.5,
+    1.0, 2.0, 3.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0,
+)
 
 
 def _f(val) -> float | None:
@@ -65,6 +92,14 @@ def _f(val) -> float | None:
         return None if val in (None, "", "nan") else float(val)
     except (TypeError, ValueError):
         return None
+
+
+def _auto_block_size(row: dict) -> int:
+    for key in ("effective_chunk_size", "block_size"):
+        v = _f(row.get(key))
+        if v is not None and v >= 1:
+            return int(round(v))
+    return AUTO_BLOCK_DEFAULT
 
 
 def _find_csv(study: str, suffix: str) -> Path | None:
@@ -92,53 +127,127 @@ def _load_iter_summary(path: Path) -> dict[str, list[dict]]:
         for r in csv.DictReader(fh):
             out.setdefault(r["impl"], []).append(r)
     for impl in out:
-        out[impl].sort(key=lambda r: int(r["max_iter"]))
+        out[impl].sort(key=lambda row: int(row["max_iter"]))
     return out
 
 
-def _style_chunk_axis(ax, show_fb: bool = True) -> None:
-    ticks = [X_POS[c] for c in CHUNKS] + ([X_FB] if show_fb else [])
-    labels = [CLAB[c] for c in CHUNKS] + (["FB"] if show_fb else [])
+def _nice_plain_log_ticks(ax) -> list[float]:
+    ylo, yhi = ax.get_ylim()
+    in_range = [t for t in _PLAIN_LOG_CANDIDATES if ylo * 0.99 <= t <= yhi * 1.01]
+    if len(in_range) >= 6:
+        # Thin densely packed decades (prefer 1-2-5 or 3-6-10 cadence)
+        preferred = [t for t in in_range if any(abs(t / (10.0 ** math.floor(math.log10(t))) - m) < 1e-6 for m in (1.0, 2.0, 3.0, 5.0, 6.0))]
+        if len(preferred) > 6:
+            preferred = [t for t in in_range if any(abs(t / (10.0 ** math.floor(math.log10(t))) - m) < 1e-6 for m in (1.0, 2.0, 5.0))]
+        if len(preferred) >= 3:
+            return preferred
+    return in_range if len(in_range) >= 2 else [ylo, yhi]
+
+
+def _style_chunk_axis(ax, *, show_fb: bool = True, auto_block: int | None = None) -> None:
+    ticks: list[float] = []
+    labels: list[str] = []
+    if auto_block is not None:
+        ticks.append(math.log2(auto_block))
+        labels.append(f"auto={auto_block}")
+    ticks.extend(X_POS[c] for c in CHUNKS)
+    labels.extend(CLAB[c] for c in CHUNKS)
+    if show_fb:
+        ticks.append(X_FB)
+        labels.append("FB")
     ax.set_xticks(ticks)
-    ax.set_xticklabels(labels, rotation=30, ha="right")
+    ax.set_xticklabels(labels, rotation=42, ha="right", fontsize=7.8)
     ax.set_xlabel("Block size (samples)")
+    x_left = (math.log2(auto_block) - 0.7) if auto_block is not None else (X_POS[1024] - 0.6)
+    x_right = (X_FB + 0.7) if show_fb else (X_POS[1048576] + 0.6)
+    ax.set_xlim(x_left, x_right)
     if show_fb:
         ax.axvline((X_POS[1048576] + X_FB) / 2.0, color=INK_MUTED, lw=0.7, ls=":", zorder=0)
 
 
-def _plot_block_series(ax, data: dict[str, dict[object, dict]], impls: list[str], metric: str,
-                       lo_col: str | None = None, hi_col: str | None = None, logy: bool = False) -> None:
+def _plot_block_series(
+    ax,
+    data: dict[str, dict[object, dict]],
+    impls: list[str],
+    metric: str,
+    lo_col: str | None = None,
+    hi_col: str | None = None,
+    logy: bool = False,
+) -> int | None:
+    """Plot chunk curves + single points; returns resolved ``auto`` block if plotted."""
+    auto_seen: int | None = None
     for impl in impls:
         pts = data.get(impl, {})
         if not pts:
             continue
         st = series_style(impl)
+        marker_kw = {
+            "marker": st["marker"],
+            "markerfacecolor": st["markerfacecolor"],
+            "markeredgecolor": st["markeredgecolor"],
+            "markeredgewidth": st["markeredgewidth"],
+        }
         xs = [X_POS[c] for c in CHUNKS if c in pts and _f(pts[c].get(metric)) is not None]
         ys = [_f(pts[c].get(metric)) for c in CHUNKS if c in pts and _f(pts[c].get(metric)) is not None]
         if xs:
-            ax.plot(xs, ys, color=st["color"], linestyle=st["linestyle"], marker=st["marker"],
-                    label=st["label"], zorder=3)
-            if lo_col and hi_col:
+            is_single = len(xs) == 1
+            ax.plot(
+                xs,
+                ys,
+                color=st["color"],
+                linestyle="none" if is_single else st["linestyle"],
+                markersize=SINGLE_POINT_MS if is_single else 4.5,
+                label=st["label"],
+                zorder=3,
+                **marker_kw,
+            )
+            if not is_single and lo_col and hi_col:
                 bxs = [X_POS[c] for c in CHUNKS if c in pts and _f(pts[c].get(lo_col)) is not None and _f(pts[c].get(hi_col)) is not None]
                 bls = [_f(pts[c].get(lo_col)) for c in CHUNKS if c in pts and _f(pts[c].get(lo_col)) is not None and _f(pts[c].get(hi_col)) is not None]
                 bhs = [_f(pts[c].get(hi_col)) for c in CHUNKS if c in pts and _f(pts[c].get(lo_col)) is not None and _f(pts[c].get(hi_col)) is not None]
                 if bxs:
                     ax.fill_between(bxs, bls, bhs, color=st["color"], alpha=0.14, lw=0, zorder=1)
-        # Full-batch marker (including jamica_fullbatch / jamica_mixed_fullbatch mapped onto jamica)
+
+        # Full-batch single point (same SINGLE_POINT_MS; filled for float64, open for mixed)
         fb_row = pts.get("fullbatch")
         if fb_row is None and impl == "jamica":
             fb_row = data.get("jamica_fullbatch", {}).get("fullbatch")
         elif fb_row is None and impl == "jamica_mixed":
             fb_row = data.get("jamica_mixed_fullbatch", {}).get("fullbatch")
         if fb_row is not None and _f(fb_row.get(metric)) is not None:
-            ax.plot([X_FB], [_f(fb_row.get(metric))], marker="*", color=st["color"], ms=8, lw=0, zorder=4)
-        # Auto block point (e.g. jamica_numpy at auto)
+            ax.plot(
+                [X_FB],
+                [_f(fb_row.get(metric))],
+                marker="*",
+                color=st["color"],
+                markerfacecolor=st["markerfacecolor"],
+                markeredgecolor=st["markeredgecolor"],
+                markeredgewidth=st["markeredgewidth"],
+                markersize=SINGLE_POINT_MS,
+                linestyle="none",
+                zorder=4,
+            )
+
+        # Auto block single point plotted at its true resolved block size (512 at C=64)
         auto_row = pts.get("auto")
         if auto_row is not None and _f(auto_row.get(metric)) is not None:
-            ax.plot([X_POS[4096]], [_f(auto_row.get(metric))], marker=st["marker"], color=st["color"],
-                    ms=6, lw=0, zorder=4, label=f"{st['label']} (auto)")
+            ab = _auto_block_size(auto_row)
+            auto_seen = ab
+            ax.plot(
+                [math.log2(ab)],
+                [_f(auto_row.get(metric))],
+                color=st["color"],
+                markersize=SINGLE_POINT_MS,
+                linestyle="none",
+                zorder=4,
+                label=f"{st['label']} (auto = {ab})",
+                **marker_kw,
+            )
+
     if logy:
         ax.set_yscale("log")
+        apply_plain_log_ticks(ax, "y", ticks=_nice_plain_log_ticks(ax))
+    return auto_seen
 
 
 def build_chunk_figure(cpu_csv: Path | None, gpu_csv: Path | None, out_dir: Path) -> tuple[Path, Path]:
@@ -150,40 +259,68 @@ def build_chunk_figure(cpu_csv: Path | None, gpu_csv: Path | None, out_dir: Path
         a00, a01 = axes[0, 0], axes[0, 1]
         a10, a11 = axes[1, 0], axes[1, 1]
 
-        _plot_block_series(a00, gpu, GPU_IMPLS, "s_per_iter_per_1m_median",
-                           "s_per_iter_per_1m_p25_r1", "s_per_iter_per_1m_p75_r1", logy=True)
+        auto_a00 = _plot_block_series(
+            a00, gpu, GPU_IMPLS, "s_per_iter_per_1m_median",
+            "s_per_iter_per_1m_p25_r1", "s_per_iter_per_1m_p75_r1", logy=True,
+        )
         a00.set_title("GPU speed vs block size")
-        a00.set_ylabel("s/iter per 1M samples (log)")
+        a00.set_ylabel("s/iter per 1M samples")
         panel_label(a00, "A")
 
-        _plot_block_series(a01, gpu, GPU_IMPLS, "mem_median")
+        auto_a01 = _plot_block_series(a01, gpu, GPU_IMPLS, "mem_median")
         for gib in (24, 40, 80):
             a01.axhline(gib, color=INK_MUTED, lw=0.7, ls="--", zorder=0)
         a01.set_title("GPU peak memory vs block size")
         a01.set_ylabel("NVML peak VRAM (GiB)")
         panel_label(a01, "B")
 
-        _plot_block_series(a10, cpu, CPU_IMPLS, "s_per_iter_per_1m_median",
-                           "s_per_iter_per_1m_p25_r1", "s_per_iter_per_1m_p75_r1", logy=True)
+        auto_a10 = _plot_block_series(
+            a10, cpu, CPU_IMPLS, "s_per_iter_per_1m_median",
+            "s_per_iter_per_1m_p25_r1", "s_per_iter_per_1m_p75_r1", logy=True,
+        )
         a10.set_title("CPU speed vs block size (64 cores)")
-        a10.set_ylabel("s/iter per 1M samples (log)")
+        a10.set_ylabel("s/iter per 1M samples")
         panel_label(a10, "C")
 
-        _plot_block_series(a11, cpu, CPU_IMPLS, "mem_median")
+        auto_a11 = _plot_block_series(a11, cpu, CPU_IMPLS, "mem_median")
         a11.set_title("CPU peak memory vs block size")
         a11.set_ylabel("Peak RSS (GiB)")
         panel_label(a11, "D")
 
-        for ax in (a00, a01, a10, a11):
-            _style_chunk_axis(ax, show_fb=True)
+        _style_chunk_axis(a00, show_fb=True, auto_block=auto_a00)
+        _style_chunk_axis(a01, show_fb=True, auto_block=auto_a01)
+        _style_chunk_axis(a10, show_fb=True, auto_block=auto_a10)
+        _style_chunk_axis(a11, show_fb=True, auto_block=auto_a11)
 
-        handles = [
-            Line2D([0], [0], color=series_style(im)["color"], linestyle=series_style(im)["linestyle"],
-                   marker=series_style(im)["marker"], label=series_style(im)["label"])
-            for im in CPU_IMPLS if im in cpu or im in gpu
-        ]
-        handles.append(Line2D([0], [0], color=INK_SECONDARY, marker="*", ms=8, lw=0, label="Full batch (FB)"))
-        fig.legend(handles=handles, loc="outside lower center", ncol=4, frameon=False)
+        handles: list[Line2D] = []
+        for im in CPU_IMPLS:
+            if im not in cpu and im not in gpu:
+                continue
+            st = series_style(im)
+            lbl = str(st["label"])
+            if im == "jamica_numpy" and auto_a10 is not None:
+                lbl = f"{lbl}, auto = {auto_a10}"
+            handles.append(
+                Line2D(
+                    [0], [0],
+                    color=st["color"],
+                    linestyle=st["linestyle"],
+                    marker=st["marker"],
+                    markerfacecolor=st["markerfacecolor"],
+                    markeredgecolor=st["markeredgecolor"],
+                    markeredgewidth=st["markeredgewidth"],
+                    markersize=SINGLE_POINT_MS,
+                    label=lbl,
+                )
+            )
+        handles.append(
+            Line2D(
+                [0], [0], color=INK_SECONDARY, marker="*",
+                markerfacecolor=INK_SECONDARY, markeredgecolor=INK_SECONDARY,
+                markersize=SINGLE_POINT_MS, linestyle="none", label="Full batch (FB)",
+            )
+        )
+        fig.legend(handles=handles, loc="outside lower center", ncol=3, frameon=False, fontsize=8.2)
         return save_figure_pair(fig, out_dir, "fig_chunk_time_memory")
 
 
@@ -201,39 +338,59 @@ def build_iter_figure(cpu_iter_csv: Path | None, gpu_iter_csv: Path | None, out_
         ]
         for ax, data, impls, col, ylab, title, letter in panels:
             for im in impls:
-                rs = data.get(im, [])
-                xs = [int(r["max_iter"]) for r in rs if _f(r.get(col)) is not None]
-                ys = [_f(r.get(col)) for r in rs if _f(r.get(col)) is not None]
+                rows = data.get(im, [])
+                xs = [int(r["max_iter"]) for r in rows if _f(r.get(col)) is not None]
+                ys = [_f(r.get(col)) for r in rows if _f(r.get(col)) is not None]
                 if xs:
                     st = series_style(im)
-                    ax.plot(xs, ys, color=st["color"], linestyle=st["linestyle"], marker=st["marker"], label=st["label"])
-            ax.set_xlabel("Iterations (block size 65,536)")
+                    ax.plot(
+                        xs,
+                        ys,
+                        color=st["color"],
+                        linestyle=st["linestyle"],
+                        marker=st["marker"],
+                        markerfacecolor=st["markerfacecolor"],
+                        markeredgecolor=st["markeredgecolor"],
+                        markeredgewidth=st["markeredgewidth"],
+                        markersize=4.5,
+                        label=st["label"],
+                    )
+            ax.set_xlabel("Iteration budget (B = 64K)")
             ax.set_ylabel(ylab)
             ax.set_title(title)
             panel_label(ax, letter)
 
         handles = [
-            Line2D([0], [0], color=series_style(im)["color"], linestyle=series_style(im)["linestyle"],
-                   marker=series_style(im)["marker"], label=series_style(im)["label"])
+            Line2D(
+                [0], [0],
+                color=series_style(im)["color"],
+                linestyle=series_style(im)["linestyle"],
+                marker=series_style(im)["marker"],
+                markerfacecolor=series_style(im)["markerfacecolor"],
+                markeredgecolor=series_style(im)["markeredgecolor"],
+                markeredgewidth=series_style(im)["markeredgewidth"],
+                markersize=SINGLE_POINT_MS,
+                label=series_style(im)["label"],
+            )
             for im in CPU_IMPLS if im in cpu or im in gpu
         ]
-        fig.legend(handles=handles, loc="outside lower center", ncol=4, frameon=False)
+        fig.legend(handles=handles, loc="outside lower center", ncol=3, frameon=False, fontsize=8.2)
         return save_figure_pair(fig, out_dir, "fig_iterations")
 
 
 def build_gpu_decomp_figure(decomp_csv: Path, out_dir: Path) -> tuple[Path, Path]:
-    """3-panel GPU memory decomposition (active, total NVML, ratio; reserved dropped)."""
+    """3-panel GPU memory decomposition: active, total NVML, and total/active ratio."""
     by_impl: dict[str, dict[int, tuple[float | None, float | None, float | None]]] = {}
     with decomp_csv.open("r", encoding="utf-8", newline="") as fh:
         for r in csv.DictReader(fh):
-            try:
-                ch = int(r["chunk"])
-            except ValueError:
+            ch_raw = r["chunk"]
+            if ch_raw in ("fullbatch", "auto"):
                 continue
-            active = _f(r.get("live_alloc_gb") or r.get("active_gib"))
-            total = _f(r.get("nvml_total_gb") or r.get("total_gib"))
-            ratio = (total / active) if (active and total and active > 0) else _f(r.get("ratio_total_over_active"))
-            by_impl.setdefault(r["impl"], {})[ch] = (active, total, ratio)
+            by_impl.setdefault(r["impl"], {})[int(ch_raw)] = (
+                _f(r.get("active_gb_median") or r.get("alloc_gb")),
+                _f(r.get("total_nvml_gb_median") or r.get("nvml_gb")),
+                _f(r.get("total_over_active")),
+            )
 
     with apply_publication_style():
         fig, axes = figure_grid(1, 3, width="double", panel_height_in=2.85)
@@ -249,18 +406,38 @@ def build_gpu_decomp_figure(decomp_csv: Path, out_dir: Path) -> tuple[Path, Path
                 ys = [pts[c][idx] for c in CHUNKS if c in pts and pts[c][idx] is not None]
                 if xs:
                     st = series_style(im)
-                    ax.plot(xs, ys, color=st["color"], linestyle=st["linestyle"], marker=st["marker"], label=st["label"])
+                    ax.plot(
+                        xs,
+                        ys,
+                        color=st["color"],
+                        linestyle=st["linestyle"],
+                        marker=st["marker"],
+                        markerfacecolor=st["markerfacecolor"],
+                        markeredgecolor=st["markeredgecolor"],
+                        markeredgewidth=st["markeredgewidth"],
+                        markersize=4.5,
+                        label=st["label"],
+                    )
             _style_chunk_axis(ax, show_fb=False)
             ax.set_ylabel(ylab)
             ax.set_title(title)
             panel_label(ax, letter)
 
         handles = [
-            Line2D([0], [0], color=series_style(im)["color"], linestyle=series_style(im)["linestyle"],
-                   marker=series_style(im)["marker"], label=series_style(im)["label"])
+            Line2D(
+                [0], [0],
+                color=series_style(im)["color"],
+                linestyle=series_style(im)["linestyle"],
+                marker=series_style(im)["marker"],
+                markerfacecolor=series_style(im)["markerfacecolor"],
+                markeredgecolor=series_style(im)["markeredgecolor"],
+                markeredgewidth=series_style(im)["markeredgewidth"],
+                markersize=SINGLE_POINT_MS,
+                label=series_style(im)["label"],
+            )
             for im in GPU_IMPLS if im in by_impl
         ]
-        fig.legend(handles=handles, loc="outside lower center", ncol=len(handles) or 1, frameon=False)
+        fig.legend(handles=handles, loc="outside lower center", ncol=len(handles) or 1, frameon=False, fontsize=8.2)
         return save_figure_pair(fig, out_dir, "fig_gpu_memory_decomp")
 
 

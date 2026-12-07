@@ -1,25 +1,50 @@
 """Shared palette, rcParams, and panel geometry for jamica manuscript figures.
 
-Ported from ``meg-tokens/meg_tokens/reports/style.py`` with implementation-scoped
-colours, precision-encoded line styles, and backend-encoded markers.
+Ported from ``meg-tokens/meg_tokens/reports/style.py`` with figure-group-scoped
+colours, precision-encoded line/marker styles, and backend-encoded markers.
 
 **Encoding rules (never rely on matplotlib's default cycler):**
-  * **Colour = implementation** (8 implementations: ``jamica``, ``pAMICA``,
-    ``pyamica``, ``AMICA-Python``, ``Fortran AMICA``, ``Picard``,
-    ``extended Infomax``, ``FastICA``). Every series MUST request its colour
-    explicitly via :func:`impl_color` or :func:`series_style`.
-  * **Line style = precision** (``float64`` solid ``"-"``, ``mixed`` dashed ``"--"``).
-  * **Marker = backend** (``JAX`` ``"o"``, ``NumPy`` ``"s"``).
+  * **Colour = implementation**, validated **per figure group** (never mixing
+    groups in the same panel):
+      1. **AMICA group** (sweep / iteration-curve / fixed-workload figures):
+         ``jamica`` (``#257de0``), ``pAMICA`` (``#d97706``),
+         ``pyamica`` (``#008f7a``), ``AMICA-Python`` (``#9e1b32``).
+      2. **Fortran AMICA reference line (outside categorical palette):**
+         rendered in ``INK`` (``#0b0b0b``), matching ``meg-tokens``' pooled
+         ``"all"`` reference line.
+      3. **Comparator group** (real-EEG / synthetic ICA figures):
+         ``jamica`` (``#257de0``), ``Picard`` (``#6b21a8``),
+         ``extended Infomax`` (``#15803d``), ``FastICA`` (``#d9468f``).
+  * **Precision encoding:** ``float64`` = solid line (``"-"``) & **filled**
+    marker; ``mixed`` = dashed line (``"--"``) & **open** marker
+    (``markerfacecolor="#ffffff"``, coloured edge), using identical marker size.
+  * **Backend encoding:** ``JAX`` = circle (``"o"``), ``NumPy`` = square (``"s"``).
 
-Palette verification (light mode ``#ffffff``, ``--pairs all``, CIEDE2000 +
-Machado 2009 protan/deutan/tritan CVD + WCAG 2.1 contrast):
-  * All 8 implementations pass ``>= 3.0:1`` WCAG contrast on white (min ``3.19:1``).
-  * Co-occurring AMICA-5 sweep/iter panel: min normal ``dE00 = 33.52``,
-    protan ``17.52``, deutan ``21.85``, tritan ``9.43``.
-  * Co-occurring ICA-4 real-EEG/synthetic panel: min normal ``dE00 = 32.23``,
-    protan ``15.02``, deutan ``21.09``, tritan ``14.47``.
-  * All-8 ``--pairs all``: min normal ``dE00 = 14.59``, protan ``9.66``,
-    deutan ``5.60``, tritan ``7.58``.
+Verbatim ``validate_palette.js`` output (``--mode light --pairs all``)::
+
+    --- AMICA GROUP: node scripts/validate_palette.js "#257de0,#d97706,#008f7a,#9e1b32" --mode light --pairs all ---
+
+    Palette (light, surface #ffffff, categorical): 4 slots
+      [PASS] Lightness band         all 4 inside L 0.43–0.78
+      [PASS] Chroma floor           all 4 >= 0.1
+      [PASS] CVD separation         worst all-pairs #008f7a↔#d97706 ΔE 10.8 (protan) · tritan 4.0
+      [PASS] Normal-vision floor    worst all-pairs #008f7a↔#257de0 ΔE 18.1 (normal)
+      [PASS] Contrast vs surface    all 4 >= 3:1
+
+      → ALL CHECKS PASS  (CVD in the 6–8 floor band is legal ONLY with secondary encoding: direct labels, gaps, or texture)
+      scope: categorical palettes only. For a lone status/text color check text contrast with this script's apca() or contrast(); for a sequential ramp, lightness monotonicity.
+
+    --- COMPARATOR GROUP: node scripts/validate_palette.js "#257de0,#6b21a8,#15803d,#d9468f" --mode light --pairs all ---
+
+    Palette (light, surface #ffffff, categorical): 4 slots
+      [PASS] Lightness band         all 4 inside L 0.43–0.78
+      [PASS] Chroma floor           all 4 >= 0.1
+      [PASS] CVD separation         worst all-pairs #d9468f↔#15803d ΔE 12.0 (deutan) · tritan 9.2
+      [PASS] Normal-vision floor    worst all-pairs #6b21a8↔#257de0 ΔE 21.8 (normal)
+      [PASS] Contrast vs surface    all 4 >= 3:1
+
+      → ALL CHECKS PASS  (CVD in the 6–8 floor band is legal ONLY with secondary encoding: direct labels, gaps, or texture)
+      scope: categorical palettes only. For a lone status/text color check text contrast with this script's apca() or contrast(); for a sequential ramp, lightness monotonicity.
 """
 from __future__ import annotations
 
@@ -31,6 +56,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
+from matplotlib.ticker import FuncFormatter, NullFormatter
 
 # ---------------------------------------------------------------------------
 # Ink, surface, and geometry constants (87 / 180 mm, 2.85 in panels, 400 dpi)
@@ -53,10 +79,29 @@ SIGNIFICANCE_PT: Final[float] = 10.0
 ANNOTATION_PT: Final[float] = 9.0
 DENSE_PT: Final[float] = 7.5
 PANEL_LETTER_PT: Final[float] = 12.0
+SINGLE_POINT_MS: Final[float] = 5.5
 
 # ---------------------------------------------------------------------------
-# Scoped implementation palette + precision/backend orthogonal encodings
+# Figure-group-scoped palettes + Fortran INK reference line outside palette
 # ---------------------------------------------------------------------------
+AMICA_GROUP_COLORS: Final[Mapping[str, str]] = {
+    "jamica": "#257de0",        # royal blue
+    "pamica": "#d97706",        # amber-orange
+    "pyamica": "#008f7a",       # teal
+    "amica_python": "#9e1b32",  # crimson
+}
+
+# Fortran AMICA is drawn as an INK reference line outside the categorical
+# palette (matching meg-tokens' pooled "all" reference line).
+FORTRAN_REFERENCE_COLOR: Final[str] = INK
+
+COMPARATOR_GROUP_COLORS: Final[Mapping[str, str]] = {
+    "jamica": "#257de0",   # royal blue
+    "picard": "#6b21a8",   # deep royal purple (5/5 PASS, zero warnings)
+    "infomax": "#15803d",  # forest green
+    "fastica": "#d9468f",  # magenta-rose
+}
+
 IMPL_ORDER: Final[tuple[str, ...]] = (
     "jamica",
     "pamica",
@@ -69,14 +114,11 @@ IMPL_ORDER: Final[tuple[str, ...]] = (
 )
 
 IMPL_COLORS: Final[Mapping[str, str]] = {
-    "jamica": "#257de0",        # royal blue (CR 4.13:1)
-    "pamica": "#d97706",        # vivid amber-orange (CR 3.19:1)
-    "pyamica": "#008f7a",       # teal-aqua (CR 4.03:1)
-    "amica_python": "#9e1b32",  # deep crimson (CR 7.90:1)
-    "fortran": "#0b0b0b",       # ink reference (CR 19.68:1)
-    "picard": "#4c1d95",        # deep indigo-violet (CR 10.95:1)
-    "infomax": "#15803d",       # forest green (CR 5.02:1)
-    "fastica": "#d9468f",       # bright magenta-rose (CR 4.02:1)
+    **AMICA_GROUP_COLORS,
+    "fortran": FORTRAN_REFERENCE_COLOR,
+    "picard": COMPARATOR_GROUP_COLORS["picard"],
+    "infomax": COMPARATOR_GROUP_COLORS["infomax"],
+    "fastica": COMPARATOR_GROUP_COLORS["fastica"],
 }
 
 IMPL_LABELS: Final[Mapping[str, str]] = {
@@ -169,12 +211,15 @@ def impl_label(key: str) -> str:
     return IMPL_LABELS[canonical_impl(key)]
 
 
+def is_mixed_precision(key: str, *, dtype: str | None = None) -> bool:
+    """Return True when the series represents mixed-precision compute."""
+    d = (dtype or "").strip().lower()
+    return d == "mixed" or "mixed" in key.strip().lower()
+
+
 def precision_linestyle(key: str, *, dtype: str | None = None) -> str:
     """Solid ``'-'`` for float64, dashed ``'--'`` for mixed precision."""
-    d = (dtype or "").strip().lower()
-    if d == "mixed" or "mixed" in key.strip().lower():
-        return PRECISION_LINESTYLES["mixed"]
-    return PRECISION_LINESTYLES["float64"]
+    return PRECISION_LINESTYLES["mixed"] if is_mixed_precision(key, dtype=dtype) else PRECISION_LINESTYLES["float64"]
 
 
 def backend_marker(key: str, *, backend: str | None = None) -> str:
@@ -186,13 +231,29 @@ def backend_marker(key: str, *, backend: str | None = None) -> str:
     return BACKEND_MARKERS["jax"]
 
 
+def marker_face_kwargs(key: str, *, dtype: str | None = None) -> dict[str, object]:
+    """Filled marker for float64; open white-filled marker with coloured edge for mixed."""
+    col = impl_color(key)
+    if is_mixed_precision(key, dtype=dtype):
+        return {
+            "markerfacecolor": SURFACE,
+            "markeredgecolor": col,
+            "markeredgewidth": 1.35,
+        }
+    return {
+        "markerfacecolor": col,
+        "markeredgecolor": col,
+        "markeredgewidth": 0.9,
+    }
+
+
 def series_style(
     key: str,
     *,
     dtype: str | None = None,
     backend: str | None = None,
 ) -> dict[str, object]:
-    """Return explicit ``{color, linestyle, marker, label}`` kwargs for matplotlib."""
+    """Return explicit ``{color, linestyle, marker, markerfacecolor, markeredgecolor, markeredgewidth, label}`` kwargs."""
     base_label = impl_label(key)
     k = key.strip().lower()
     suffix_parts: list[str] = []
@@ -200,15 +261,38 @@ def series_style(
         suffix_parts.append("NumPy")
     elif canonical_impl(key) == "jamica" and ("jax" in k or (backend or "").strip().lower() == "jax"):
         suffix_parts.append("JAX")
-    if (dtype or "").strip().lower() == "mixed" or "mixed" in k:
+    if is_mixed_precision(key, dtype=dtype):
         suffix_parts.append("mixed")
     label = f"{base_label} ({', '.join(suffix_parts)})" if suffix_parts else base_label
     return {
         "color": impl_color(key),
         "linestyle": precision_linestyle(key, dtype=dtype),
         "marker": backend_marker(key, backend=backend),
+        **marker_face_kwargs(key, dtype=dtype),
         "label": label,
     }
+
+
+def format_plain_decimal(val: float, _pos: int | None = None) -> str:
+    """Format positive log-axis ticks as plain decimals (``0.03``, ``0.1``, ``1``, ``2``)."""
+    if val <= 0 or not np.isfinite(val):
+        return ""
+    if val >= 100:
+        return f"{val:.0f}"
+    if val >= 1:
+        return f"{val:g}"
+    s = f"{val:.4f}".rstrip("0").rstrip(".")
+    return s
+
+
+def apply_plain_log_ticks(ax: Axes, axis: Literal["x", "y"] = "y", *, ticks: Sequence[float] | None = None) -> None:
+    """Set plain-decimal tick labels on a log axis (never ``6 x 10^-2``)."""
+    ax_obj = ax.yaxis if axis == "y" else ax.xaxis
+    if ticks is not None:
+        ax_obj.set_ticks(list(ticks))
+    ax_obj.set_major_formatter(FuncFormatter(format_plain_decimal))
+    ax_obj.set_minor_formatter(NullFormatter())
+    ax.tick_params(axis=axis, which="both", length=0)
 
 
 _PUBLICATION_RC: Final[dict[str, object]] = {
@@ -229,7 +313,7 @@ _PUBLICATION_RC: Final[dict[str, object]] = {
     "xtick.color": INK,
     "ytick.color": INK,
     "lines.linewidth": 1.6,
-    "lines.markersize": 4,
+    "lines.markersize": 4.5,
     "xtick.major.width": 0.8,
     "ytick.major.width": 0.8,
     "xtick.major.size": 0,
