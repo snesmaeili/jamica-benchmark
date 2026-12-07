@@ -58,7 +58,6 @@ FIG2_TOPOGRAPHY_MANIFEST = FIG2_TOPOGRAPHY_ROOT / "figure2_topography_manifest.j
 FIG1_EMPIRICAL_DENSITIES = study_agg("realeeg", "fig1_empirical_densities.csv")
 FIG1_EMPIRICAL_AUDIT = study_agg("realeeg", "fig1_empirical_densities_audit.json")
 FIG3_SYNTHETIC_AUDIT = study_agg("synthetic_v2", "fig3_synthetic_recovery_audit.csv")
-FIG5_TWO_REGIME = study_agg("multimodel", "fig5_two_regime_alignment.csv")
 
 CAMPAIGN_ROOT = WORKSPACE
 BENCH_505 = study_agg("realeeg", "ds004505", "benchmark_results.csv")
@@ -67,9 +66,7 @@ BENCH_505_TIMED = study_agg("realeeg_cpu_timed", "benchmark_timing_results.csv")
 BENCH_504 = study_agg("realeeg", "ds004504", "benchmark_results.csv")
 BENCH_621 = study_agg("realeeg", "ds004621", "benchmark_results.csv")
 FIG4A_PAIRED_SUBJECTS = ("sub-01", "sub-02", "sub-04", "sub-09", "sub-19")
-ITER_TRACE = BENCH_505.with_name("iteration_trace.csv.gz")
-CONVERGENCE_AUDIT_CSV = study_agg("realeeg", "fig5_convergence_subject_audit.csv")
-CONVERGENCE_AUDIT_JSON = study_agg("realeeg", "fig5_convergence_integrity.json")
+ITER_TRACE = BENCH_505.with_name("iteration_trace.csv")
 def _resolve_jamica_src() -> Path | None:
     """Locate the installed ``jamica`` package directory without importing JAX."""
     spec = importlib.util.find_spec("jamica")
@@ -319,8 +316,6 @@ MEMORY_AMICA_RUNNER = REPO_ROOT / "benchmark/comparator/runners/run_amica_python
 MEMORY_SCOTT_RUNNER = REPO_ROOT / "benchmark/comparator/runners/run_scott_huberty.py"
 MEMORY_PYAMICA_RUNNER = REPO_ROOT / "benchmark/comparator/runners/run_pyamica.py"
 SYNTHETIC_JSON = study_agg("multimodel", "synthetic_summary.json")
-MULTIMODEL_AUDIT_CSV = study_agg("multimodel", "fig6_multimodel_integrity.csv")
-MULTIMODEL_AUDIT_JSON = study_agg("multimodel", "fig6_multimodel_integrity.json")
 MULTIMODEL_PROTOCOL = REPO_ROOT / "scripts/multimodel/paper_protocol"
 MULTIMODEL_RUNNER = MULTIMODEL_PROTOCOL / "run_multimodel_benchmark.py"
 MULTIMODEL_SUBMISSION = MULTIMODEL_PROTOCOL / "submit_multimodel_cohort.sh"
@@ -2254,19 +2249,12 @@ def _load_convergence_audit(*, write_outputs: bool) -> dict:
             "nonpositive_display": "retained without clipping or absolute value on symmetric-log axes",
         },
         "cohort": cohort,
-        "audit_csv": _rel_path(CONVERGENCE_AUDIT_CSV),
         "archive_limitations": [
             "The iteration archive contains likelihood and timing only; step size, gradient norm, Newton-use flags, learning rates, and the live convergence counter are not retained.",
             "The benchmark summary does not contain an explicit stopping_reason field; max_iter status is derived from n_iter_actual, max_iter, and converged_before_cap.",
         ],
     }
 
-    if write_outputs:
-        CONVERGENCE_AUDIT_CSV.parent.mkdir(parents=True, exist_ok=True)
-        audit.to_csv(CONVERGENCE_AUDIT_CSV, index=False, float_format="%.17g")
-        CONVERGENCE_AUDIT_JSON.write_text(
-            json.dumps(integrity, indent=2) + "\n", encoding="utf-8"
-        )
     return {
         "pivot": pivot,
         "cumulative": cumulative,
@@ -2461,10 +2449,6 @@ def make_figure5(
         "png": str((target_dir / f"{stem}.png").resolve()),
         "png_dpi": pubstyle.SAVEFIG_DPI,
     }
-    if write_audit:
-        CONVERGENCE_AUDIT_JSON.write_text(
-            json.dumps(integrity, indent=2) + "\n", encoding="utf-8"
-        )
     return integrity
 
 
@@ -2551,11 +2535,11 @@ def make_figure4() -> dict:
             "markersize": 4.9,
         },
         "AMICA-Python (JAX-CPU)": {
-            "marker": "^",
+            "marker": "o",
             "markerfacecolor": jamica_col,
             "markeredgecolor": INK,
             "markeredgewidth": 0.55,
-            "markersize": 5.1,
+            "markersize": 4.9,
         },
     }
 
@@ -2587,7 +2571,7 @@ def make_figure4() -> dict:
     x_lo = min(14.0, min(all_vals_a) * 0.72)
     x_hi = max(6500.0, max(all_vals_a) * 1.45)
     ax_a.set_xlim(x_lo, x_hi)
-    pubstyle.apply_plain_log_ticks(ax_a, "x", ticks=[20, 100, 1000, 5000])
+    pubstyle.apply_plain_log_ticks(ax_a, "x", ticks=[20, 100, 1000])
     ax_a.set_yticks(range(len(methods_a)), [display_a[m] for m in methods_a], fontsize=pubstyle.DENSE_PT)
     ax_a.set_ylim(len(methods_a) - 0.55, -0.55)
     ax_a.set_xlabel("Fit time per recording (s)", fontsize=pubstyle.DENSE_PT)
@@ -2612,7 +2596,7 @@ def make_figure4() -> dict:
     }
     marker_b = {
         "amica_python_jax_chunked": "o",
-        "amica_python_jax": "s",
+        "amica_python_jax": "o",
         "scott_huberty_torch": "D",
         "fortran_amica17": "^",
         "pyamica_torch": "v",
@@ -2622,9 +2606,10 @@ def make_figure4() -> dict:
     fixed = fixed_workload.set_index("implementation")
     for y, impl in enumerate(order_b):
         value = float(fixed.loc[impl, "fit_time_s"])
-        is_open = impl in {"fortran_amica17", "amica_python_jax"}
+        # style.py rule: jamica JAX float64 = filled circle in jamica blue
+        is_open = impl == "fortran_amica17"
         face = pubstyle.SURFACE if is_open else color_b[impl]
-        edge = pubstyle.impl_color("jamica") if impl == "amica_python_jax" else INK
+        edge = INK
         ax_b.plot(
             value,
             y,
@@ -2650,12 +2635,15 @@ def make_figure4() -> dict:
     finish_axes(ax_b)
 
     # Panel C: directly paired full/chunked process peaks across six recordings.
+    # Both series are jamica JAX (CPU, float64) -> jamica blue filled circles,
+    # distinguished by line style (solid = full batch, dashed = chunked).
     x = paired_memory.n_samples.to_numpy(float) / 1e6
     ax_c.plot(
         x,
         paired_memory.full_peak_rss_gib,
         "o-",
-        color=GREY,
+        color=jamica_col,
+        markerfacecolor=jamica_col,
         markeredgecolor=INK,
         markeredgewidth=0.45,
         linewidth=1.8,
@@ -2664,8 +2652,9 @@ def make_figure4() -> dict:
     ax_c.plot(
         x,
         paired_memory.chunked_peak_rss_gib,
-        "s-",
-        color=pubstyle.impl_color("jamica"),
+        "o--",
+        color=jamica_col,
+        markerfacecolor=jamica_col,
         markeredgecolor=INK,
         markeredgewidth=0.45,
         linewidth=1.8,
@@ -2683,7 +2672,7 @@ def make_figure4() -> dict:
         fontsize=pubstyle.DENSE_PT,
         loc="center left",
         bbox_to_anchor=(0.02, 0.44),
-        handlelength=1.1,
+        handlelength=2.0,
         handletextpad=0.45,
     )
     finish_axes(ax_c, "both")
@@ -3418,171 +3407,9 @@ def make_figure5_multimodel_published(
             "moved to the supplement (figS4_posterior_dynamics); it is an "
             "illustrative single-subject view from a prespecified-exploratory analysis"
         )
-    integrity["audit_csv"] = str(MULTIMODEL_AUDIT_CSV.resolve())
-    integrity["audit_json"] = str(MULTIMODEL_AUDIT_JSON.resolve())
-    if write_audit:
-        MULTIMODEL_AUDIT_CSV.parent.mkdir(parents=True, exist_ok=True)
-        audit.to_csv(MULTIMODEL_AUDIT_CSV, index=False)
-        MULTIMODEL_AUDIT_JSON.write_text(json.dumps(integrity, indent=2) + "\n", encoding="utf-8")
     # Return the complete integrity record, not a summary: main() stores this as
     # stats["figure5"], and a thin dict is why the published figure's provenance
     # was previously missing from main_figure_stats.json.
-    return integrity
-
-
-def _make_figure5_four_panel_superseded() -> dict:
-    """Four-panel multi-model rendering with two-regime alignment. NOT PUBLISHED.
-
-    Writes ``fig5_multimodel_stationarity.*``, which ``zenodo.tex`` does not
-    include. Kept for before/after comparison only. Do not wire this into
-    ``main()``: it overwrites the shared multi-model audit JSON with a panel
-    list describing a figure the manuscript does not print.
-    """
-    set_style()
-    audit, integrity, stationary, nonstationary = _load_multimodel_audit()
-    valid = audit[audit["fit_success"]].copy()
-    alignment = pd.read_csv(FIG5_TWO_REGIME)
-
-    fig = plt.figure(figsize=(7.2, 5.35))
-    gs = fig.add_gridspec(
-        2,
-        2,
-        left=0.09,
-        right=0.985,
-        bottom=0.19,
-        top=0.86,
-        wspace=0.50,
-        hspace=0.62,
-    )
-    ax_a = fig.add_subplot(gs[0, 0])
-    ax_b = fig.add_subplot(gs[0, 1])
-    ax_c = fig.add_subplot(gs[1, 0])
-    ax_d = fig.add_subplot(gs[1, 1])
-    fig.suptitle("Multi-model regime recovery and stationarity signatures", fontsize=10.4, fontweight="bold", y=0.985)
-    fig.text(0.09, 0.91, "SYNTHETIC CONTROLS: KNOWN GROUND TRUTH", fontsize=pubstyle.DENSE_PT, color=GREY, fontweight="bold")
-    fig.text(0.55, 0.49, "REAL EEG: EXPLORATORY IN-SAMPLE SIGNATURES", fontsize=pubstyle.DENSE_PT, color=GREY, fontweight="bold")
-
-    ax_a.axis("off")
-    panel_title(ax_a, "A", "Regime-posterior alignment", y=1.05)
-    matrices = []
-    for metric in ["matched_source_correlation", "mean_posterior"]:
-        matrices.append(
-            alignment.pivot(index="learned_model", columns="true_regime", values=metric)
-            .sort_index()
-            .sort_index(axis=1)
-            .to_numpy(float)
-        )
-    for index, (matrix, title) in enumerate(zip(matrices, ["matched source |r|", r"mean $p(m\mid t)$"])):
-        inset = ax_a.inset_axes([0.03 + 0.50 * index, 0.08, 0.43, 0.75])
-        inset.imshow(matrix, vmin=0, vmax=1, cmap="Blues", aspect="equal")
-        for i in range(2):
-            for j in range(2):
-                inset.text(j, i, f"{matrix[i, j]:.3f}", ha="center", va="center", fontsize=pubstyle.DENSE_PT, color="white" if matrix[i, j] > 0.65 else INK, fontweight="bold" if i == j else "normal")
-        inset.add_patch(Rectangle((-0.48, -0.48), 0.96, 0.96, fill=False, edgecolor=INK, linewidth=1.0))
-        inset.add_patch(Rectangle((0.52, 0.52), 0.96, 0.96, fill=False, edgecolor=INK, linewidth=1.0))
-        inset.set_xticks([0, 1], ["regime 1", "regime 2"], fontsize=pubstyle.DENSE_PT)
-        inset.set_yticks([0, 1], ["model 1", "model 2"] if index == 0 else ["", ""], fontsize=pubstyle.DENSE_PT)
-        inset.set_title(title, fontsize=pubstyle.DENSE_PT, fontweight="bold", pad=4)
-        inset.tick_params(length=0)
-        for spine in inset.spines.values():
-            spine.set_visible(False)
-
-    panel_title(ax_b, "B", "Likelihood gain versus model order", y=1.05)
-    ax_b.plot(nonstationary.M, nonstationary.delta_ll, "o-", color=pubstyle.impl_color("jamica"), markeredgecolor=INK, markeredgewidth=0.4, linewidth=1.9, label=r"three regimes, $M_{\mathrm{true}}=3$")
-    ax_b.plot(stationary.M, stationary.delta_ll, "s--", color=GREY, markeredgecolor=INK, markeredgewidth=0.35, linewidth=1.35, label="stationary control")
-    ax_b.axvline(3, color="#666B70", linestyle=":", linewidth=0.9)
-    ax_b.set_xticks([1, 3, 5, 7, 10])
-    ax_b.set_xlabel(r"Number of fitted models, $M$")
-    ax_b.set_ylabel(r"$\Delta LL$ relative to $M=1$" "\n" r"(nats component$^{-1}$ sample$^{-1}$)")
-    ax_b.text(
-        0.97,
-        0.76,
-        r"three regimes, $M_{\mathrm{true}}=3$",
-        transform=ax_b.transAxes,
-        ha="right",
-        va="top",
-        fontsize=pubstyle.DENSE_PT,
-        color=pubstyle.impl_color("jamica"),
-        bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.86, "pad": 0.45},
-    )
-    ax_b.text(
-        0.97,
-        0.12,
-        "stationary control",
-        transform=ax_b.transAxes,
-        ha="right",
-        va="bottom",
-        fontsize=pubstyle.DENSE_PT,
-        color=GREY,
-        bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.86, "pad": 0.45},
-    )
-    finish_axes(ax_b, "both")
-
-    ax_c.axis("off")
-    panel_title(ax_c, "C", "Synthetic source and map recovery", y=1.05)
-    sir_ax = ax_c.inset_axes([0.02, 0.57, 0.96, 0.33])
-    sir_ax.plot(nonstationary.M, nonstationary.sir_db, "o-", color=pubstyle.impl_color("jamica"), linewidth=1.7, markeredgecolor=INK, markeredgewidth=0.4)
-    sir_ax.axvline(3, color=GREY, linestyle=":", linewidth=0.85)
-    sir_ax.set_ylabel("SIR (dB)", color=INK, fontsize=pubstyle.DENSE_PT)
-    sir_ax.tick_params(axis="y", labelcolor=INK, labelsize=pubstyle.DENSE_PT)
-    sir_ax.tick_params(axis="x", labelbottom=False)
-    finish_axes(sir_ax, "both")
-    map_ax = ax_c.inset_axes([0.02, 0.09, 0.96, 0.33])
-    map_ax.plot(nonstationary.M, nonstationary.model_error, "s--", color=INK, linewidth=1.45, markerfacecolor=pubstyle.SURFACE, markeredgecolor=INK, markeredgewidth=0.8)
-    map_ax.axvline(3, color=GREY, linestyle=":", linewidth=0.85)
-    map_ax.set_ylabel(r"Map error, $1-|r|$", color=INK, fontsize=pubstyle.DENSE_PT)
-    map_ax.tick_params(axis="y", labelcolor=INK, labelsize=pubstyle.DENSE_PT)
-    map_ax.set_xticks([1, 3, 5, 7, 10])
-    map_ax.set_xlabel(r"Number of fitted models, $M$", color=INK, fontsize=pubstyle.DENSE_PT)
-    finish_axes(map_ax, "both")
-
-    panel_title(ax_d, "D", "Real EEG versus stationary references", y=1.05)
-    real_styles = {
-        "ds004505_task_120ch": (pubstyle.impl_color("jamica"), "o", "-", "Table tennis, 120 ch"),
-        "ds004505_task_19ch": (INK, "s", "-", "Table tennis, 19 ch"),
-        "ds004504_rest_19ch": (GREY, "^", "-", "Eyes-closed rest, 19 ch"),
-        "ds004621_rest_127ch": (LIGHT_GREY, "D", "-", "Eyes-open rest, 127 ch"),
-    }
-    phase_styles = {
-        "ds004505_phase_surrogate": (GREY, "--", "Table tennis phase surrogate"),
-        "ds004504_phase_surrogate": (LIGHT_GREY, "-.", "Eyes-closed rest phase surrogate"),
-    }
-    legend_handles: list[Line2D] = []
-    for cohort_id, (color, marker, linestyle, label) in real_styles.items():
-        cohort = valid[(valid.cohort_id == cohort_id) & (valid.source_type == "real_eeg")]
-        summary = _summary_by_model(cohort, "delta_ll_vs_m1")
-        ax_d.fill_between(summary.M, summary.q1, summary.q3, color=color, alpha=0.10, linewidth=0)
-        ax_d.plot(summary.M, summary["median"], color=color, marker=marker, linestyle=linestyle, linewidth=1.65, markersize=3.6, markeredgecolor=INK, markeredgewidth=0.3)
-        legend_handles.append(Line2D([0], [0], color=color, marker=marker, linewidth=1.6, label=label, markersize=3.5))
-    for cohort_id, (color, linestyle, label) in phase_styles.items():
-        cohort = valid[(valid.cohort_id == cohort_id) & (valid.source_type == "phase_surrogate")]
-        summary = _summary_by_model(cohort, "delta_ll_vs_m1")
-        ax_d.fill_between(summary.M, summary.q1, summary.q3, color=color, alpha=0.10, linewidth=0)
-        ax_d.plot(summary.M, summary["median"], color=color, linestyle=linestyle, linewidth=1.25)
-        legend_handles.append(Line2D([0], [0], color=color, linestyle=linestyle, linewidth=1.25, label=label))
-    ax_d.plot(stationary.M, stationary.delta_ll, color="#42474C", linestyle=":", linewidth=1.25)
-    legend_handles.append(Line2D([0], [0], color="#42474C", linestyle=":", linewidth=1.25, label="synthetic stationary"))
-    ax_d.axhline(0, color="#BFC3C7", linewidth=0.7)
-    ax_d.set_xticks([1, 3, 5, 7, 10])
-    ax_d.set_xlabel(r"Number of fitted models, $M$")
-    ax_d.set_ylabel(r"In-sample $\Delta LL$ vs $M=1$" "\n" r"(nats component$^{-1}$ sample$^{-1}$)")
-    finish_axes(ax_d, "both")
-
-    fig.legend(handles=legend_handles, loc="lower center", bbox_to_anchor=(0.52, 0.025), ncol=4, frameon=False, fontsize=pubstyle.DENSE_PT, handlelength=1.8, columnspacing=0.8)
-    save_figure(fig, "fig5_multimodel_stationarity", png_dpi=600)
-    integrity["two_regime_alignment"] = {
-        "source": str(FIG5_TWO_REGIME.resolve()),
-        "scope": "regime-averaged legacy numerical audit; full posterior time course was not archived",
-    }
-    integrity["main_figure_panels"] = [
-        "two-regime source/posterior alignment",
-        "synthetic likelihood gain",
-        "synthetic source and map recovery",
-        "real and stationary-reference likelihood gain",
-    ]
-    MULTIMODEL_AUDIT_CSV.parent.mkdir(parents=True, exist_ok=True)
-    audit.to_csv(MULTIMODEL_AUDIT_CSV, index=False)
-    MULTIMODEL_AUDIT_JSON.write_text(json.dumps(integrity, indent=2) + "\n", encoding="utf-8")
     return integrity
 
 
@@ -3640,12 +3467,12 @@ def _rebind_paths(results_root: Path | None, out_root: Path | None) -> None:
     global REFERENCE_BACKEND, FIG2_TOPOGRAPHY_ROOT, FIG2_TOPOGRAPHY_MATCHED
     global FIG2_TOPOGRAPHY_SUMMARY, FIG2_TOPOGRAPHY_SELECTED, FIG2_TOPOGRAPHY_CONFIG
     global FIG2_TOPOGRAPHY_MAPS, FIG2_TOPOGRAPHY_MANIFEST, FIG1_EMPIRICAL_DENSITIES
-    global FIG1_EMPIRICAL_AUDIT, FIG3_SYNTHETIC_AUDIT, FIG5_TWO_REGIME
+    global FIG1_EMPIRICAL_AUDIT, FIG3_SYNTHETIC_AUDIT
     global BENCH_505, BENCH_505_MIXED, BENCH_505_TIMED, BENCH_504, BENCH_621, ITER_TRACE
-    global CONVERGENCE_AUDIT_CSV, CONVERGENCE_AUDIT_JSON, FIG4_RUNTIME_AUDIT
+    global FIG4_RUNTIME_AUDIT
     global MEMORY_CSV, MEMORY_JSON_ROOT, MEMORY_MULTISUBJECT_ROOT, MEMORY_RECHECK_ROOT
     global FIXED_WORKLOAD_CPU_ROOT, RUNTIME_GPU_ROOTS, SYNTHETIC_JSON, DEMO_NPZ
-    global MULTIMODEL_AUDIT_CSV, MULTIMODEL_AUDIT_JSON, MM_ROOT, MM_ROOTS
+    global MM_ROOT, MM_ROOTS
     global SURR_ROOTS, SINGLE_MODEL_SYNTHETIC_ROOTS, COMPONENT_METRICS
 
     data_root, out_dir = configure_paths(results_root, out_root)
@@ -3665,15 +3492,12 @@ def _rebind_paths(results_root: Path | None, out_root: Path | None) -> None:
     FIG1_EMPIRICAL_DENSITIES = study_agg("realeeg", "fig1_empirical_densities.csv")
     FIG1_EMPIRICAL_AUDIT = study_agg("realeeg", "fig1_empirical_densities_audit.json")
     FIG3_SYNTHETIC_AUDIT = study_agg("synthetic_v2", "fig3_synthetic_recovery_audit.csv")
-    FIG5_TWO_REGIME = study_agg("multimodel", "fig5_two_regime_alignment.csv")
     BENCH_505 = study_agg("realeeg", "ds004505", "benchmark_results.csv")
     BENCH_505_MIXED = study_agg("realeeg_mixed", "ds004505", "benchmark_results.csv")
     BENCH_505_TIMED = study_agg("realeeg_cpu_timed", "benchmark_timing_results.csv")
     BENCH_504 = study_agg("realeeg", "ds004504", "benchmark_results.csv")
     BENCH_621 = study_agg("realeeg", "ds004621", "benchmark_results.csv")
-    ITER_TRACE = BENCH_505.with_name("iteration_trace.csv.gz")
-    CONVERGENCE_AUDIT_CSV = study_agg("realeeg", "fig5_convergence_subject_audit.csv")
-    CONVERGENCE_AUDIT_JSON = study_agg("realeeg", "fig5_convergence_integrity.json")
+    ITER_TRACE = BENCH_505.with_name("iteration_trace.csv")
     MEMORY_CSV = study_agg("memory_pairs", "mem_comparison_table.csv")
     MEMORY_JSON_ROOT = study_agg("memory_pairs")
     MEMORY_MULTISUBJECT_ROOT = study_agg("memory_pairs", "mem_multisubj")
@@ -3682,8 +3506,6 @@ def _rebind_paths(results_root: Path | None, out_root: Path | None) -> None:
     FIXED_WORKLOAD_CPU_ROOT = study_agg("fixed_workload")
     RUNTIME_GPU_ROOTS = {100: study_agg("fixed_workload")}
     SYNTHETIC_JSON = study_agg("multimodel", "synthetic_summary.json")
-    MULTIMODEL_AUDIT_CSV = study_agg("multimodel", "fig6_multimodel_integrity.csv")
-    MULTIMODEL_AUDIT_JSON = study_agg("multimodel", "fig6_multimodel_integrity.json")
     MM_ROOT = study_agg("multimodel")
     DEMO_NPZ = MM_ROOT / "multimodel_demo/mm_demo_sub-04_M3.npz"
     MM_ROOTS = {

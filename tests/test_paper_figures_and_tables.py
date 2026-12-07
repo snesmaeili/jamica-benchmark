@@ -228,12 +228,12 @@ def synthetic_archive(tmp_path: Path) -> Path:
         cpu_timed_rows,
     )
 
-    # iteration_trace.csv.gz for Fig S3 (25 subjects x 3000 iterations; 22 above tol=1e-9, 3 below tol)
-    trace_path = results / "realeeg/aggregated/ds004505/iteration_trace.csv.gz"
+    # Uncompressed iteration_trace.csv for Fig S3 (matches aggregate_to_csvs.py on main)
+    trace_path = results / "realeeg/aggregated/ds004505/iteration_trace.csv"
     trace_path.parent.mkdir(parents=True, exist_ok=True)
     iters = np.arange(1, 3001, dtype=int)
-    with gzip.open(trace_path, "wt", encoding="utf-8", newline="") as gz:
-        w = csv.writer(gz)
+    with trace_path.open("w", encoding="utf-8", newline="") as fh:
+        w = csv.writer(fh)
         w.writerow(["subject", "method", "iteration", "log_likelihood", "step_size", "gradient_norm"])
         for s_idx in range(1, 26):
             sub = f"sub-{s_idx:02d}"
@@ -730,6 +730,7 @@ def synthetic_archive(tmp_path: Path) -> Path:
         ll: float = -1.12,
         r1_lo_scale: float = 0.92,
         r1_hi_scale: float = 1.15,
+        n_subjects: int = 25,
     ) -> dict[str, object]:
         t_med = round(val * max_iter, 2)
         p25_sel = round(val * 0.95, 5)
@@ -738,7 +739,7 @@ def synthetic_archive(tmp_path: Path) -> Path:
         p75_r1 = round(val * r1_hi_scale, 5)
         return {
             "device": device, "max_iter": max_iter, "impl": impl, "chunk": chunk,
-            "n_cells": 25, "n_subjects": 25, "subjects": "sub-01|sub-02",
+            "n_cells": n_subjects, "n_subjects": n_subjects, "subjects": "sub-01|sub-02",
             "t_pooled_median": t_med, "t_subj_median": t_med,
             "t_subj_p25": round(t_med * 0.92, 2), "t_subj_p75": round(t_med * 1.08, 2),
             "mem_median": mem, "s_per_iter_median": round(val * 0.85, 5), "ll_median": ll,
@@ -753,7 +754,8 @@ def synthetic_archive(tmp_path: Path) -> Path:
             "s_per_iter_per_1m_iqr_r1": round(p75_r1 - p25_r1, 5),
         }
 
-    # Real fir CPU block sweep has chunks 1024..1048576 + fullbatch for JAX/comparators,
+    # Real fir CPU block sweep has chunks 1024..1048576 + fullbatch for JAX/comparators
+    # (with 1048576 partial-cohort n=20 faster than 524288 n=25 to test full-cohort filter!),
     # and chunk="auto" ONLY for jamica_numpy and jamica_numpy_mixed (NO JAX auto row!).
     cpu_block_rows = []
     cpu_chunks = ["1024", "4096", "16384", "65536", "262144", "524288", "1048576", "fullbatch"]
@@ -769,9 +771,19 @@ def synthetic_archive(tmp_path: Path) -> Path:
         for ch_idx, ch in enumerate(cpu_chunks):
             if impl == "jamica_numpy_mixed" and ch != "65536":
                 continue
-            val = round(base_s * (1.0 + 0.05 * abs(ch_idx - 3)), 4)
+            if ch == "524288":
+                # Fastest full-cohort (n=25) block
+                val = round(base_s * 0.90, 4)
+                n_sub = 25
+            elif ch == "1048576":
+                # Even faster partial-cohort (n=20) block that make_tab_numpy_cpu MUST exclude
+                val = round(base_s * 0.82, 4)
+                n_sub = 20
+            else:
+                val = round(base_s * (1.0 + 0.05 * abs(ch_idx - 3)), 4)
+                n_sub = 25
             cpu_block_rows.append(
-                _make_sweep_row("cpu", 250, impl, ch, val, round(rss * (1.0 + 0.25 * ch_idx), 3))
+                _make_sweep_row("cpu", 250, impl, ch, val, round(rss * (1.0 + 0.25 * ch_idx), 3), n_subjects=n_sub)
             )
     # cauto_i250_r1 contains ONLY jamica_numpy and jamica_numpy_mixed
     cpu_block_rows.append(_make_sweep_row("cpu", 250, "jamica_numpy", "auto", 3.72, 2.9, r1_lo_scale=0.94, r1_hi_scale=1.06))
@@ -995,12 +1007,11 @@ def test_make_main_figures_rebind_paths_all_under_results_root(tmp_path: Path) -
         "REFERENCE_BACKEND", "FIG2_TOPOGRAPHY_ROOT", "FIG2_TOPOGRAPHY_MATCHED",
         "FIG2_TOPOGRAPHY_SUMMARY", "FIG2_TOPOGRAPHY_SELECTED", "FIG2_TOPOGRAPHY_CONFIG",
         "FIG2_TOPOGRAPHY_MAPS", "FIG2_TOPOGRAPHY_MANIFEST", "FIG1_EMPIRICAL_DENSITIES",
-        "FIG1_EMPIRICAL_AUDIT", "FIG3_SYNTHETIC_AUDIT", "FIG5_TWO_REGIME",
+        "FIG1_EMPIRICAL_AUDIT", "FIG3_SYNTHETIC_AUDIT",
         "BENCH_505", "BENCH_505_MIXED", "BENCH_505_TIMED", "BENCH_504", "BENCH_621", "ITER_TRACE",
-        "CONVERGENCE_AUDIT_CSV", "CONVERGENCE_AUDIT_JSON",
         "MEMORY_CSV", "MEMORY_JSON_ROOT", "MEMORY_MULTISUBJECT_ROOT", "MEMORY_RECHECK_ROOT",
         "FIXED_WORKLOAD_CPU_ROOT", "SYNTHETIC_JSON", "DEMO_NPZ",
-        "MULTIMODEL_AUDIT_CSV", "MULTIMODEL_AUDIT_JSON", "MM_ROOT",
+        "MM_ROOT",
     ]
     for name in single_data_paths:
         val = getattr(mod, name).resolve()
@@ -1024,9 +1035,14 @@ def test_make_main_figures_rebind_paths_all_under_results_root(tmp_path: Path) -
         ov = getattr(mod, out_name).resolve()
         assert ov == custom_out or custom_out in ov.parents, f"{out_name}={ov} not under {custom_out}"
 
-    # Verify typography, colour alias hygiene, and absence of deleted stubs
+    # Verify typography, colour alias hygiene, and absence of deleted stubs & unused audit constants
     src = (FIG_DIR / "make_main_figures.py").read_text(encoding="utf-8")
     assert "_build_fig" not in src and "build_figures_from_aggregated" not in src
+    for dead_const in (
+        "MULTIMODEL_AUDIT_CSV", "MULTIMODEL_AUDIT_JSON", "FIG5_TWO_REGIME",
+        "CONVERGENCE_AUDIT_CSV", "CONVERGENCE_AUDIT_JSON", "iteration_trace.csv.gz",
+    ):
+        assert dead_const not in src, f"Removed constant/path still present: {dead_const}"
     assert not re.search(r"\b(BLUE|LIGHT_BLUE|GREEN|ORANGE|MAGENTA)\b|#004B73", src)
     sub_75 = [
         m.group(0)
@@ -1204,10 +1220,14 @@ def test_new_script_numpy_cpu_table_and_fail_closed(synthetic_archive: Path, tmp
     assert r"\label{tab:numpy-cpu}" in tex
     assert r"\texttt{jamica} NumPy (CPU, float64) & auto (512)" in tex
     assert r"\texttt{jamica} NumPy (CPU, mixed) & auto (512)" in tex
-    assert r"\texttt{jamica} JAX (CPU, float64) & 1{,}024" in tex
-    assert r"\texttt{jamica} JAX (CPU, float64) & fastest (65{,}536)" in tex
-    assert r"\texttt{jamica} JAX (CPU, mixed) & 1{,}024" in tex
-    assert r"\texttt{jamica} JAX (CPU, mixed) & fastest (65{,}536)" in tex
+    assert r"\texttt{jamica} JAX (CPU, float64) & 1{,}024 & $25$" in tex
+    assert r"\texttt{jamica} JAX (CPU, float64) & fastest (524{,}288) & $25$" in tex
+    assert r"\texttt{jamica} JAX (CPU, mixed) & 1{,}024 & $25$" in tex
+    assert r"\texttt{jamica} JAX (CPU, mixed) & fastest (524{,}288) & $25$" in tex
+    # Partial-cohort 1,048,576 (n=20) must NEVER be selected in the table body over full-cohort 524,288 (n=25)
+    body = tex.split(r"\begin{tabular}", 1)[1]
+    assert "1{,}048{,}576" not in body
+    assert "& $20$ &" not in body
     # JAX at auto must NEVER appear
     assert r"\texttt{jamica} JAX (CPU, float64) & auto" not in tex
     assert r"\texttt{jamica} JAX (CPU, mixed) & auto" not in tex

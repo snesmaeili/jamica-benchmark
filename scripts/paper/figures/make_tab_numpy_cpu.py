@@ -120,10 +120,21 @@ def _select_exact(rows: list[dict[str, object]], impl: str, chunk: str, path: Pa
 
 
 def _select_fastest(rows: list[dict[str, object]], impl: str, path: Path) -> dict[str, object]:
+    """Select the fastest block evaluated on the full cohort (``n_subjects == max_n``).
+
+    Excludes partial-cohort blocks (e.g., ``1,048,576`` evaluated on only 20 of 25
+    recordings because shorter recordings have fewer than ``1,048,576`` samples).
+    """
     candidates = [r for r in rows if r["impl"] == impl]
     if not candidates:
         raise KeyError(f"{path}: no 250-iteration rows found for impl={impl!r}")
-    return min(candidates, key=lambda r: float(r["median"]))
+    full_n = max(int(r["n_subjects"]) for r in rows)
+    full_candidates = [r for r in candidates if int(r["n_subjects"]) == full_n]
+    if not full_candidates:
+        raise KeyError(
+            f"{path}: no full-cohort (n_subjects == {full_n}) 250-iteration rows found for impl={impl!r}"
+        )
+    return min(full_candidates, key=lambda r: float(r["median"]))
 
 
 def build_numpy_cpu_table(summary_csv: Path, dest: Path) -> str:
@@ -174,8 +185,9 @@ def build_numpy_cpu_table(summary_csv: Path, dest: Path) -> str:
         r"Table tennis recordings fitted on 64 CPU cores (AMD EPYC~9655) at a 250-iteration budget.",
         r"The NumPy backend is evaluated at its default \texttt{auto} block size ($B=512$ at 64 cores);",
         r"the JAX CPU backend is shown at its smallest evaluated block size ($B=1{,}024$) and at its",
-        r"fastest block size across the 250-iteration block-size sweep. Per-iteration times are",
-        r"normalised to $10^6$ samples and report the selected cohort median alongside the unselected",
+        r"fastest full-cohort block size (evaluated across all $N=25$ recordings, excluding partial",
+        r"blocks such as $1{,}048{,}576$ with $N=20$). Per-iteration times are normalised to $10^6$",
+        r"samples and report the selected cohort median alongside the unselected",
         r"first-run (\texttt{r1}) 25th--75th percentiles across recordings.",
         r"}",
         r"\label{tab:numpy-cpu}",
