@@ -157,6 +157,11 @@ def load_cells(root: Path) -> list[dict]:
                     print(f"[agg] error cell {f}: {d.get('error')}")
                     continue
                 chunk = "fullbatch" if m["chunk"] == "full" else ("auto" if m["chunk"] == "auto" else int(m["chunk"]))
+                # Drop amica_python_numpy (float64) at block 65,536 per campaign decision
+                # (20 partial i500 files stay on tape only; paper reports NumPy f64 at auto
+                # and NumPy mixed across all 65,536 iteration budgets).
+                if rm["key"] == "amica_python_numpy" and chunk == 65536:
+                    continue
                 impl = KEY_TO_IMPL.get(rm["key"], rm["key"])
                 n_iter = int(d.get("n_iter") or 0)
                 fit = _f(d.get("fit_time_s"))
@@ -284,37 +289,69 @@ def mem_of(r: dict):
     return r["gnu_time_rss_gb"] if r.get("gnu_time_rss_gb") is not None else r["rss_gb"]
 
 
-def summarize(rows: list[dict]) -> list[list]:
-    """One row per (device, impl, chunk): per-subject medians over reps, then medians over subjects."""
+BLOCK_SWEEP_BUDGET = {"cpu": 250, "gpu": 3000}
+
+
+def summarize(rows: list[dict], r1_rows: list[dict] | None = None) -> list[list]:
+    """One row per ``(device, budget, impl, chunk)``: selected medians + unselected ``r1`` spread.
+
+    Grouping by ``budget`` (iteration count) ensures ``c65536`` rows from different
+    iteration budgets are never mixed together. When ``r1_rows`` is supplied (the
+    pre-selection ``r1`` sample), ``s_per_iter_per_1m_p25_r1``, ``p75_r1``, and
+    ``iqr_r1`` report the spread of the unselected ``r1`` sample alongside the
+    post-selection median and selected-sample quartiles.
+    """
     groups: dict[tuple, list[dict]] = defaultdict(list)
     for r in rows:
-        groups[(r["device"], r["impl"], r["chunk"])].append(r)
+        groups[(r["device"], int(r["budget"]), r["impl"], r["chunk"])].append(r)
+
+    r1_groups: dict[tuple, list[dict]] = defaultdict(list)
+    for r in (r1_rows if r1_rows is not None else rows):
+        r1_groups[(r["device"], int(r["budget"]), r["impl"], r["chunk"])].append(r)
+
     out = []
-    for (device, impl, chunk), rs in sorted(groups.items(), key=lambda kv: (kv[0][0], kv[0][1], str(kv[0][2]).zfill(12))):
+    for (device, budget, impl, chunk), rs in sorted(
+        groups.items(),
+        key=lambda kv: (kv[0][0], kv[0][1], kv[0][2], str(kv[0][3]).zfill(12)),
+    ):
         by_subj: dict[str, list[dict]] = defaultdict(list)
         for r in rs:
             by_subj[r["subject"]].append(r)
         subj_t = [_med([x["fit_time_s"] for x in v]) for v in by_subj.values()]
         subj_norm = [_med([x.get("s_per_iter_per_1m") for x in v]) for v in by_subj.values()]
-        norm_p25 = _pct(subj_norm, 25)
-        norm_p75 = _pct(subj_norm, 75)
-        norm_iqr = (norm_p75 - norm_p25) if (norm_p25 is not None and norm_p75 is not None) else None
+        sel_p25 = _pct(subj_norm, 25)
+        sel_p75 = _pct(subj_norm, 75)
+        sel_iqr = (sel_p75 - sel_p25) if (sel_p25 is not None and sel_p75 is not None) else None
+
+        r1_rs = r1_groups.get((device, budget, impl, chunk), rs)
+        r1_by_subj: dict[str, list[dict]] = defaultdict(list)
+        for r in r1_rs:
+            r1_by_subj[r["subject"]].append(r)
+        r1_norm = [_med([x.get("s_per_iter_per_1m") for x in v]) for v in r1_by_subj.values()]
+        r1_p25 = _pct(r1_norm, 25)
+        r1_p75 = _pct(r1_norm, 75)
+        r1_iqr = (r1_p75 - r1_p25) if (r1_p25 is not None and r1_p75 is not None) else None
+
         out.append([
-            device, impl, chunk, len(rs), len(by_subj), "|".join(sorted(by_subj)),
+            device, budget, impl, chunk, len(rs), len(by_subj), "|".join(sorted(by_subj)),
             _fmt(_med([r["fit_time_s"] for r in rs])), _fmt(_med(subj_t)), _fmt(_pct(subj_t, 25)), _fmt(_pct(subj_t, 75)),
             _fmt(_med([mem_of(r) for r in rs])), _fmt(_med([r["s_per_iter"] for r in rs])), _fmt(_med([r["ll_final"] for r in rs])),
             min(r["n_iter"] for r in rs), _fmt(_med([float(r["n_iter"]) for r in rs])), max(r["n_iter"] for r in rs),
             min(r["n_samples"] for r in rs), max(r["n_samples"] for r in rs),
-            _fmt(_med(subj_norm)), _fmt(norm_p25), _fmt(norm_p75), _fmt(norm_iqr),
+            _fmt(_med(subj_norm)),
+            _fmt(sel_p25), _fmt(sel_p75), _fmt(sel_iqr),
+            _fmt(r1_p25), _fmt(r1_p75), _fmt(r1_iqr),
         ])
     return out
 
 
 SUMMARY_HEADER = [
-    "device", "impl", "chunk", "n_cells", "n_subjects", "subjects", "t_pooled_median", "t_subj_median",
+    "device", "max_iter", "impl", "chunk", "n_cells", "n_subjects", "subjects", "t_pooled_median", "t_subj_median",
     "t_subj_p25", "t_subj_p75", "mem_median", "s_per_iter_median", "ll_median", "n_iter_min",
     "n_iter_median", "n_iter_max", "n_samples_min", "n_samples_max",
-    "s_per_iter_per_1m_median", "s_per_iter_per_1m_p25", "s_per_iter_per_1m_p75", "s_per_iter_per_1m_iqr",
+    "s_per_iter_per_1m_median",
+    "s_per_iter_per_1m_p25_selected", "s_per_iter_per_1m_p75_selected", "s_per_iter_per_1m_iqr_selected",
+    "s_per_iter_per_1m_p25_r1", "s_per_iter_per_1m_p75_r1", "s_per_iter_per_1m_iqr_r1",
 ]
 
 
@@ -331,19 +368,21 @@ def main(argv: list[str] | None = None) -> int:
                     help="Override R1-04 homogeneity check (diagnostic inspection of legacy archives only).")
     args = ap.parse_args(argv)
 
-    rows = load_cells(args.root)
-    if not rows:
+    r1_rows = load_cells(args.root)
+    if not r1_rows:
         raise SystemExit(f"no result cells under {args.root}")
+    rows = r1_rows
     if args.slow_fit_selection is not None:
         if args.rerun_root is None:
             raise SystemExit("--rerun-root is required when --slow-fit-selection is provided")
-        rows = apply_slow_fit_selection(rows, args.slow_fit_selection, args.rerun_root)
+        rows = apply_slow_fit_selection(r1_rows, args.slow_fit_selection, args.rerun_root)
     if not args.allow_mixed_hardware:
         verify_provenance_homogeneity(rows)
     print(f"[agg] {len(rows)} cells (hardware homogeneity verified)")
 
     for device in ("gpu", "cpu"):
         drows = [r for r in rows if r["device"] == device]
+        dr1 = [r for r in r1_rows if r["device"] == device]
         if not drows:
             continue
         write_csv(
@@ -369,8 +408,29 @@ def main(argv: list[str] | None = None) -> int:
         budgets = sorted({r["budget"] for r in drows})
         for it in budgets:
             brows = [r for r in drows if r["budget"] == it]
-            write_csv(args.out_dir / f"{args.tag}_{device}_i{it}_summary.csv", SUMMARY_HEADER, summarize(brows))
-        main_it = max(budgets, key=lambda b: sum(1 for r in drows if r["budget"] == b))
+            br1 = [r for r in dr1 if r["budget"] == it]
+            write_csv(args.out_dir / f"{args.tag}_{device}_i{it}_summary.csv", SUMMARY_HEADER, summarize(brows, br1))
+
+        # Dedicated block-size sweep table: strictly the single canonical block-sweep budget
+        canonical_it = BLOCK_SWEEP_BUDGET.get(device)
+        main_it = canonical_it if canonical_it in budgets else max(budgets, key=lambda b: sum(1 for r in drows if r["budget"] == b))
+        block_rows = [r for r in drows if r["budget"] == main_it]
+        block_r1 = [r for r in dr1 if r["budget"] == main_it]
+        write_csv(
+            args.out_dir / f"{args.tag}_{device}_block_sweep_summary.csv",
+            SUMMARY_HEADER,
+            summarize(block_rows, block_r1),
+        )
+
+        # Dedicated iteration-sweep table: c65536 rows grouped per iteration budget
+        iter_rows = [r for r in drows if r["chunk"] == 65536]
+        iter_r1 = [r for r in dr1 if r["chunk"] == 65536]
+        if iter_rows:
+            write_csv(
+                args.out_dir / f"{args.tag}_{device}_iter_sweep_summary.csv",
+                SUMMARY_HEADER,
+                summarize(iter_rows, iter_r1),
+            )
         impls_present = sorted({r["impl"] for r in drows})
         ext = []
         for chunk in (*EXT_CHUNKS, "fullbatch"):
@@ -426,12 +486,14 @@ def main(argv: list[str] | None = None) -> int:
     print("\ndevice impl                 chunk       iter   n  t_subj_med   s/iter    ll_med    mem_med")
     for device in ("gpu", "cpu"):
         drows = [r for r in rows if r["device"] == device]
+        dr1 = [r for r in r1_rows if r["device"] == device]
         if not drows:
             continue
         budgets = sorted({r["budget"] for r in drows})
-        main_it = max(budgets, key=lambda b: sum(1 for r in drows if r["budget"] == b))
-        for row in summarize([r for r in drows if r["budget"] == main_it]):
-            print(f"{row[0]:<6} {row[1]:<20} {str(row[2]):<10} {main_it:>5} {row[4]:>3}  {row[7]:>10}  {row[11]:>8}  {row[12]:>8}  {row[10]:>8}")
+        canonical_it = BLOCK_SWEEP_BUDGET.get(device)
+        main_it = canonical_it if canonical_it in budgets else max(budgets, key=lambda b: sum(1 for r in drows if r["budget"] == b))
+        for row in summarize([r for r in drows if r["budget"] == main_it], [r for r in dr1 if r["budget"] == main_it]):
+            print(f"{row[0]:<6} {row[2]:<20} {str(row[3]):<10} {row[1]:>5} {row[5]:>3}  {row[8]:>10}  {row[12]:>8}  {row[13]:>8}  {row[11]:>8}")
     return 0
 
 

@@ -89,8 +89,75 @@ def test_slow_fit_selection_overlay_keeps_r1_files_untouched(tmp_path: Path) -> 
 
     summary = list(csv.DictReader((out_dir / "test_cpu_i250_summary.csv").open(encoding="utf-8")))
     assert len(summary) == 1
+    assert int(summary[0]["max_iter"]) == 250
+    # Selected sample: [2.0, 2.1, 3.4] -> median=2.1, Q25=2.05, Q75=2.75, IQR=0.70
     assert float(summary[0]["s_per_iter_per_1m_median"]) == pytest.approx(2.1)
-    assert float(summary[0]["s_per_iter_per_1m_iqr"]) == pytest.approx(0.7)
+    assert float(summary[0]["s_per_iter_per_1m_p25_selected"]) == pytest.approx(2.05)
+    assert float(summary[0]["s_per_iter_per_1m_p75_selected"]) == pytest.approx(2.75)
+    assert float(summary[0]["s_per_iter_per_1m_iqr_selected"]) == pytest.approx(0.7)
+    # Unselected r1 sample: [2.0, 3.4, 3.5] -> Q25=2.70, Q75=3.45, IQR=0.75
+    assert float(summary[0]["s_per_iter_per_1m_p25_r1"]) == pytest.approx(2.70)
+    assert float(summary[0]["s_per_iter_per_1m_p75_r1"]) == pytest.approx(3.45)
+    assert float(summary[0]["s_per_iter_per_1m_iqr_r1"]) == pytest.approx(0.75)
+
+
+def test_chunk_sweep_groups_by_budget_and_excludes_numpy_f64_65536(tmp_path: Path) -> None:
+    root = tmp_path / "sweep_cpu"
+
+    def rec(impl: str, n_iter: int, fit_s: float) -> dict:
+        return {
+            "implementation": impl,
+            "device": "cpu",
+            "dtype": "mixed" if "mixed" in impl else "float64",
+            "fit_time_s": fit_s,
+            "steady_iter_s": fit_s / n_iter,
+            "n_iter": n_iter,
+            "max_iter": n_iter,
+            "n_samples": 1_000_000,
+            "ll_final": -1.1,
+            "peak_rss_gb": 1.5,
+            "gnu_time_max_rss_gb": 1.5,
+            "threads_requested": 64,
+            "timing_valid": True,
+            "is_warmup": False,
+            "provenance": {"cpu_model": "EPYC 9655", "hostname": "fc20001"},
+        }
+
+    # Block-sweep (i250) cells at c4096, c65536, cauto
+    _write_json(root / "cpu/c4096_i250_r1/amica_python_jax_chunked_sub-01_seed0_result.json", rec("amica_python_jax_chunked", 250, 250.0))
+    _write_json(root / "cpu/c65536_i250_r1/amica_python_jax_chunked_sub-01_seed0_result.json", rec("amica_python_jax_chunked", 250, 275.0))
+    _write_json(root / "cpu/c65536_i250_r1/amica_python_numpy_mixed_sub-01_seed0_result.json", rec("amica_python_numpy_mixed", 250, 1400.0))
+    _write_json(root / "cpu/cauto_i250_r1/amica_python_numpy_sub-01_seed0_result.json", rec("amica_python_numpy", 250, 825.0))
+
+    # Other iteration budgets at c65536 (i50 and i500), plus dropped amica_python_numpy at c65536_i500
+    _write_json(root / "cpu/c65536_i50_r1/amica_python_jax_chunked_sub-01_seed0_result.json", rec("amica_python_jax_chunked", 50, 60.0))
+    _write_json(root / "cpu/c65536_i500_r1/amica_python_jax_chunked_sub-01_seed0_result.json", rec("amica_python_jax_chunked", 500, 560.0))
+    _write_json(root / "cpu/c65536_i500_r1/amica_python_numpy_sub-01_seed0_result.json", rec("amica_python_numpy", 500, 5500.0))
+    _write_json(root / "cpu/c65536_i500_r1/amica_python_numpy_mixed_sub-01_seed0_result.json", rec("amica_python_numpy_mixed", 500, 2900.0))
+
+    out_dir = tmp_path / "agg"
+    assert acs.main(["--root", str(root), "--tag", "cpu", "--out-dir", str(out_dir)]) == 0
+
+    # 1. Dropped amica_python_numpy at c65536 must NOT appear anywhere, while cauto & numpy_mixed remain
+    percell = list(csv.DictReader((out_dir / "cpu_cpu_percell.csv").open(encoding="utf-8")))
+    assert not any(r["impl"] == "jamica_numpy" and r["chunk"] == "65536" for r in percell)
+    assert any(r["impl"] == "jamica_numpy" and r["chunk"] == "auto" for r in percell)
+    assert any(r["impl"] == "jamica_numpy_mixed" and r["chunk"] == "65536" for r in percell)
+
+    # 2. Block-sweep summary must contain ONLY max_iter=250 rows (never mixing i50/i500)
+    block_rows = list(csv.DictReader((out_dir / "cpu_cpu_block_sweep_summary.csv").open(encoding="utf-8")))
+    assert {int(r["max_iter"]) for r in block_rows} == {250}
+    c65k_block = [r for r in block_rows if r["chunk"] == "65536" and r["impl"] == "jamica"]
+    assert len(c65k_block) == 1
+    assert int(c65k_block[0]["n_cells"]) == 1
+    assert float(c65k_block[0]["t_subj_median"]) == pytest.approx(275.0)
+
+    # 3. Iteration-sweep summary must group c65536 strictly per budget (50, 250, 500) with zero mixing
+    iter_rows = list(csv.DictReader((out_dir / "cpu_cpu_iter_sweep_summary.csv").open(encoding="utf-8")))
+    assert all(r["chunk"] == "65536" for r in iter_rows)
+    assert not any(r["impl"] == "jamica_numpy" for r in iter_rows)
+    jamica_budgets = {int(r["max_iter"]): float(r["t_subj_median"]) for r in iter_rows if r["impl"] == "jamica"}
+    assert jamica_budgets == {50: pytest.approx(60.0), 250: pytest.approx(275.0), 500: pytest.approx(560.0)}
 
 
 def test_slow_fit_selection_overlay_missing_r2_fails_closed(tmp_path: Path) -> None:
