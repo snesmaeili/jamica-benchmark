@@ -62,9 +62,11 @@ FIG5_TWO_REGIME = study_agg("multimodel", "fig5_two_regime_alignment.csv")
 
 CAMPAIGN_ROOT = WORKSPACE
 BENCH_505 = study_agg("realeeg", "ds004505", "benchmark_results.csv")
+BENCH_505_MIXED = study_agg("realeeg_mixed", "ds004505", "benchmark_results.csv")
 BENCH_505_TIMED = study_agg("realeeg_cpu_timed", "benchmark_timing_results.csv")
 BENCH_504 = study_agg("realeeg", "ds004504", "benchmark_results.csv")
 BENCH_621 = study_agg("realeeg", "ds004621", "benchmark_results.csv")
+FIG4A_PAIRED_SUBJECTS = ("sub-01", "sub-02", "sub-04", "sub-09", "sub-19")
 ITER_TRACE = BENCH_505.with_name("iteration_trace.csv.gz")
 CONVERGENCE_AUDIT_CSV = study_agg("realeeg", "fig5_convergence_subject_audit.csv")
 CONVERGENCE_AUDIT_JSON = study_agg("realeeg", "fig5_convergence_integrity.json")
@@ -1733,34 +1735,64 @@ def load_memory_rows() -> pd.DataFrame:
 
 
 def load_valid_timing_rows(bench: pd.DataFrame) -> pd.DataFrame:
-    """Return ONLY timing-valid real-EEG runtimes for Figure 4A.
+    """Return strictly paired timing-valid real-EEG fit times for Figure 4A.
 
-    Timing policy:
-      * GPU runtimes (AMICA-Python (JAX-GPU)) come from TamIA runs in ``bench``
-        excluding any ``timing_valid == False`` rows.
-      * Real-EEG CPU runtimes (Picard, Infomax, FastICA, JAX-CPU, NumPy-CPU)
-        come EXCLUSIVELY from ``BENCH_505_TIMED`` (``realeeg_cpu_timed`` /
-        ``benchmark_timing_results.csv``, ``timing_valid == True``) and NEVER
-        from packed 48/node ``timing_valid=false`` rows in ``benchmark_results.csv``.
+    Timing policy (same quantity = fit time on all 6 rows, 5 paired ds004505
+    recordings ``sub-01, sub-02, sub-04, sub-09, sub-19``):
+      * ``jamica JAX (GPU, mixed)`` from ``BENCH_505_MIXED`` (H100 ``amica.fit_time_s`` -> ``fit_runtime_s``)
+      * ``jamica JAX (GPU, float64)`` from ``BENCH_505`` (H100 ``amica.fit_time_s`` -> ``fit_runtime_s``)
+      * ``Infomax``, ``FastICA``, ``Picard``, and ``AMICA-Python (JAX-CPU)``
+        EXCLUSIVELY from ``BENCH_505_TIMED`` (``realeeg_cpu_timed/aggregated/benchmark_timing_results.csv``,
+        64-core EPYC 9655 ``fit_runtime_s``, ``timing_valid == True``).
+
+    Fails closed if any required CSV, column, method, or paired subject is missing.
     """
-    def _is_valid(df: pd.DataFrame) -> pd.DataFrame:
-        if df.empty or "fit_runtime_s" not in df.columns:
-            return df.iloc[0:0].copy()
+    required_cols = ("subject", "method", "fit_runtime_s")
+
+    def _load_valid(df: pd.DataFrame, source_path: Path) -> pd.DataFrame:
+        _require_columns(df, required_cols, source_path)
         out = df.copy()
         if "timing_valid" in out.columns:
             mask = out["timing_valid"].isna() | out["timing_valid"].map(
                 lambda v: str(v).strip().lower() not in {"false", "0", "no"}
             )
             out = out.loc[mask].copy()
-        return out.dropna(subset=["fit_runtime_s"]).copy()
+        out["fit_runtime_s"] = pd.to_numeric(out["fit_runtime_s"], errors="coerce")
+        out = out.dropna(subset=["fit_runtime_s"]).copy()
+        return out
 
-    gpu_rows = _is_valid(bench[bench["method"] == "AMICA-Python (JAX-GPU)"])
-    if BENCH_505_TIMED.exists():
-        cpu_src = pd.read_csv(BENCH_505_TIMED)
-        cpu_rows = _is_valid(cpu_src[cpu_src["method"] != "AMICA-Python (JAX-GPU)"])
-    else:
-        cpu_rows = _is_valid(bench[bench["method"] != "AMICA-Python (JAX-GPU)"])
-    return pd.concat([gpu_rows, cpu_rows], ignore_index=True)
+    if not BENCH_505_MIXED.is_file():
+        raise FileNotFoundError(f"Missing required mixed-precision GPU CSV for Figure 4A: {BENCH_505_MIXED}")
+    if not BENCH_505_TIMED.is_file():
+        raise FileNotFoundError(f"Missing required CPU timed CSV for Figure 4A: {BENCH_505_TIMED}")
+
+    f64_df = _load_valid(bench, BENCH_505)
+    mix_df = _load_valid(pd.read_csv(BENCH_505_MIXED), BENCH_505_MIXED)
+    cpu_df = _load_valid(pd.read_csv(BENCH_505_TIMED), BENCH_505_TIMED)
+
+    target_set = set(FIG4A_PAIRED_SUBJECTS)
+
+    def _slice_paired(df: pd.DataFrame, src_method: str, out_method: str, src_path: Path) -> pd.DataFrame:
+        sub = df[(df["method"] == src_method) & (df["subject"].isin(target_set))].copy()
+        present = set(sub["subject"].astype(str))
+        missing_subs = [s for s in FIG4A_PAIRED_SUBJECTS if s not in present]
+        if missing_subs:
+            raise ValueError(
+                f"{src_path}: missing paired Figure 4A subject(s) {missing_subs} for method {src_method!r}"
+            )
+        sub = sub.drop_duplicates(subset=["subject"], keep="first").copy()
+        sub["method"] = out_method
+        return sub
+
+    parts = [
+        _slice_paired(mix_df, "AMICA-Python (JAX-GPU)", "AMICA-Python (JAX-GPU, mixed)", BENCH_505_MIXED),
+        _slice_paired(f64_df, "AMICA-Python (JAX-GPU)", "AMICA-Python (JAX-GPU)", BENCH_505),
+        _slice_paired(cpu_df, "Infomax", "Infomax", BENCH_505_TIMED),
+        _slice_paired(cpu_df, "FastICA", "FastICA", BENCH_505_TIMED),
+        _slice_paired(cpu_df, "Picard", "Picard", BENCH_505_TIMED),
+        _slice_paired(cpu_df, "AMICA-Python (JAX-CPU)", "AMICA-Python (JAX-CPU)", BENCH_505_TIMED),
+    ]
+    return pd.concat(parts, ignore_index=True)
 
 
 def _matched_unmixing_summary(reference: np.ndarray, candidate: np.ndarray) -> tuple[float, float]:
@@ -1905,12 +1937,12 @@ def _figure4_integrity_stats(
     memory: pd.DataFrame,
 ) -> dict:
     method_order = [
+        "AMICA-Python (JAX-GPU, mixed)",
         "AMICA-Python (JAX-GPU)",
-        "Picard",
         "Infomax",
         "FastICA",
+        "Picard",
         "AMICA-Python (JAX-CPU)",
-        "AMICA-Python (NumPy-CPU)",
     ]
     present = [m for m in method_order if m in set(timing_bench.method)]
     if not present:
@@ -1955,7 +1987,8 @@ def _figure4_integrity_stats(
 
     return {
         "input_files": {
-            "runtime_gpu_csv": file_record(BENCH_505),
+            "runtime_gpu_f64_csv": file_record(BENCH_505),
+            "runtime_gpu_mixed_csv": file_record(BENCH_505_MIXED),
             "runtime_cpu_timed_csv": file_record(BENCH_505_TIMED),
             "memory_summary_csv": file_record(MEMORY_CSV),
             "memory_jsons": [file_record(p) for p in memory.source_path],
@@ -2445,67 +2478,119 @@ def make_figure4() -> dict:
     fixed_workload = load_fixed_workload_runtime_audit(write_output=True)
     paired_memory = load_paired_chunking_memory()
 
-    fig = plt.figure(figsize=(7.35, 3.05))
+    fig = plt.figure(figsize=(7.45, 3.15))
     gs = fig.add_gridspec(
         1,
         3,
-        left=0.11,
+        left=0.195,
         right=0.985,
         bottom=0.20,
         top=0.86,
         wspace=0.72,
-        width_ratios=[0.90, 1.15, 1.25],
+        width_ratios=[1.05, 1.05, 1.15],
     )
     ax_a = fig.add_subplot(gs[0, 0])
     ax_b = fig.add_subplot(gs[0, 1])
     ax_c = fig.add_subplot(gs[0, 2])
 
-    display = {
-        "AMICA-Python (JAX-GPU)": "jamica JAX (GPU)",
-        "Picard": "Picard",
-        "Infomax": "Ext. Infomax",
-        "FastICA": "FastICA",
+    # Panel A: paired fit time across the 5 timed Table tennis recordings
+    # (sub-01, sub-02, sub-04, sub-09, sub-19), top to bottom.
+    # All non-ink colours remain strictly inside the 4-slot Comparator palette
+    # (#257de0, #6b21a8, #15803d, #d9468f).
+    methods_a = [
+        "AMICA-Python (JAX-GPU, mixed)",
+        "AMICA-Python (JAX-GPU)",
+        "Infomax",
+        "FastICA",
+        "Picard",
+        "AMICA-Python (JAX-CPU)",
+    ]
+    display_a = {
+        "AMICA-Python (JAX-GPU, mixed)": "jamica JAX (GPU, mixed)",
+        "AMICA-Python (JAX-GPU)": "jamica JAX (GPU, float64)",
+        "Infomax": "extended Infomax (CPU)",
+        "FastICA": "FastICA (CPU)",
+        "Picard": "Picard (CPU)",
+        "AMICA-Python (JAX-CPU)": "jamica JAX (CPU, float64)",
     }
-    colors = {
-        "AMICA-Python (JAX-GPU)": pubstyle.impl_color("jamica"),
-        **COMPARATOR_COLORS,
-    }
-    markers = {
-        "AMICA-Python (JAX-GPU)": "o",
-        **COMPARATOR_MARKERS,
+    jamica_col = pubstyle.impl_color("jamica")
+    row_style_a = {
+        "AMICA-Python (JAX-GPU, mixed)": {
+            "marker": "o",
+            "markerfacecolor": pubstyle.SURFACE,
+            "markeredgecolor": jamica_col,
+            "markeredgewidth": 1.15,
+            "markersize": 4.9,
+        },
+        "AMICA-Python (JAX-GPU)": {
+            "marker": "o",
+            "markerfacecolor": jamica_col,
+            "markeredgecolor": INK,
+            "markeredgewidth": 0.55,
+            "markersize": 4.9,
+        },
+        "Infomax": {
+            "marker": COMPARATOR_MARKERS["Infomax"],
+            "markerfacecolor": pubstyle.impl_color("infomax"),
+            "markeredgecolor": INK,
+            "markeredgewidth": 0.55,
+            "markersize": 4.7,
+        },
+        "FastICA": {
+            "marker": COMPARATOR_MARKERS["FastICA"],
+            "markerfacecolor": pubstyle.impl_color("fastica"),
+            "markeredgecolor": INK,
+            "markeredgewidth": 0.55,
+            "markersize": 4.7,
+        },
+        "Picard": {
+            "marker": COMPARATOR_MARKERS["Picard"],
+            "markerfacecolor": pubstyle.impl_color("picard"),
+            "markeredgecolor": INK,
+            "markeredgewidth": 0.55,
+            "markersize": 4.9,
+        },
+        "AMICA-Python (JAX-CPU)": {
+            "marker": "^",
+            "markerfacecolor": jamica_col,
+            "markeredgecolor": INK,
+            "markeredgewidth": 0.55,
+            "markersize": 5.1,
+        },
     }
 
-    # Panel A: deployment-level estimator-call runtime.
-    methods_a = ["AMICA-Python (JAX-GPU)", "Picard", "Infomax", "FastICA"]
-    for y, method in enumerate(methods_a):
-        values = timing_bench.loc[timing_bench.method == method, "fit_runtime_s"].dropna().to_numpy(float)
-        rng = np.random.default_rng(4400 + y)
-        ax_a.scatter(
-            values,
-            y + rng.normal(0, 0.065, len(values)),
-            s=7.0,
-            color=colors[method],
-            alpha=0.28,
-            linewidths=0,
-            rasterized=True,
-        )
-        q1, median, q3 = np.quantile(values, [0.25, 0.5, 0.75])
-        ax_a.plot([q1, q3], [y, y], color=INK, linewidth=1.35)
+    pivoted = timing_bench.pivot(index="subject", columns="method", values="fit_runtime_s")
+    ys_a = np.arange(len(methods_a), dtype=float)
+    for sub in FIG4A_PAIRED_SUBJECTS:
+        xs_sub = [float(pivoted.loc[sub, m]) for m in methods_a]
         ax_a.plot(
-            median,
-            y,
-            marker=markers[method],
-            color=colors[method],
-            markeredgecolor=INK,
-            markeredgewidth=0.55,
-            markersize=5.4,
+            xs_sub,
+            ys_a,
+            color=pubstyle.INK_MUTED,
+            linewidth=0.75,
+            alpha=0.75,
+            zorder=2,
+        )
+    all_vals_a: list[float] = []
+    for y, method in enumerate(methods_a):
+        vals = [float(pivoted.loc[sub, method]) for sub in FIG4A_PAIRED_SUBJECTS]
+        all_vals_a.extend(vals)
+        st_kw = row_style_a[method]
+        ax_a.plot(
+            vals,
+            [y] * len(vals),
+            linestyle="none",
+            zorder=4,
+            **st_kw,
         )
     ax_a.set_xscale("log")
-    ax_a.set_xlim(40, 3.2e3)
-    pubstyle.apply_plain_log_ticks(ax_a, "x", ticks=[50, 100, 300, 1000, 3000])
-    ax_a.set_yticks(range(len(methods_a)), [display[m] for m in methods_a], fontsize=pubstyle.DENSE_PT)
+    x_lo = min(14.0, min(all_vals_a) * 0.72)
+    x_hi = max(6500.0, max(all_vals_a) * 1.45)
+    ax_a.set_xlim(x_lo, x_hi)
+    pubstyle.apply_plain_log_ticks(ax_a, "x", ticks=[20, 100, 1000, 5000])
+    ax_a.set_yticks(range(len(methods_a)), [display_a[m] for m in methods_a], fontsize=pubstyle.DENSE_PT)
     ax_a.set_ylim(len(methods_a) - 0.55, -0.55)
-    ax_a.set_xlabel("Estimator-call time per subject (s)", fontsize=pubstyle.DENSE_PT)
+    ax_a.set_xlabel("Fit time per recording (s)", fontsize=pubstyle.DENSE_PT)
     finish_axes(ax_a)
 
     # Panel B: one fixed-workload audit. Do not imply repeated-run uncertainty.
@@ -2605,7 +2690,7 @@ def make_figure4() -> dict:
 
     pubstyle.add_panel_letters(
         fig,
-        [[("A", "End-to-end runtime", ax_a), ("B", "Implementation audit", ax_b), ("C", "Memory scaling", ax_c)]],
+        [[("A", "Paired fit time", ax_a), ("B", "Implementation audit", ax_b), ("C", "Memory scaling", ax_c)]],
     )
     save_figure(fig, "fig4_runtime_memory", png_dpi=600)
 
@@ -3556,7 +3641,7 @@ def _rebind_paths(results_root: Path | None, out_root: Path | None) -> None:
     global FIG2_TOPOGRAPHY_SUMMARY, FIG2_TOPOGRAPHY_SELECTED, FIG2_TOPOGRAPHY_CONFIG
     global FIG2_TOPOGRAPHY_MAPS, FIG2_TOPOGRAPHY_MANIFEST, FIG1_EMPIRICAL_DENSITIES
     global FIG1_EMPIRICAL_AUDIT, FIG3_SYNTHETIC_AUDIT, FIG5_TWO_REGIME
-    global BENCH_505, BENCH_505_TIMED, BENCH_504, BENCH_621, ITER_TRACE
+    global BENCH_505, BENCH_505_MIXED, BENCH_505_TIMED, BENCH_504, BENCH_621, ITER_TRACE
     global CONVERGENCE_AUDIT_CSV, CONVERGENCE_AUDIT_JSON, FIG4_RUNTIME_AUDIT
     global MEMORY_CSV, MEMORY_JSON_ROOT, MEMORY_MULTISUBJECT_ROOT, MEMORY_RECHECK_ROOT
     global FIXED_WORKLOAD_CPU_ROOT, RUNTIME_GPU_ROOTS, SYNTHETIC_JSON, DEMO_NPZ
@@ -3582,6 +3667,7 @@ def _rebind_paths(results_root: Path | None, out_root: Path | None) -> None:
     FIG3_SYNTHETIC_AUDIT = study_agg("synthetic_v2", "fig3_synthetic_recovery_audit.csv")
     FIG5_TWO_REGIME = study_agg("multimodel", "fig5_two_regime_alignment.csv")
     BENCH_505 = study_agg("realeeg", "ds004505", "benchmark_results.csv")
+    BENCH_505_MIXED = study_agg("realeeg_mixed", "ds004505", "benchmark_results.csv")
     BENCH_505_TIMED = study_agg("realeeg_cpu_timed", "benchmark_timing_results.csv")
     BENCH_504 = study_agg("realeeg", "ds004504", "benchmark_results.csv")
     BENCH_621 = study_agg("realeeg", "ds004621", "benchmark_results.csv")
@@ -3648,6 +3734,8 @@ def main(argv: list[str] | None = None) -> None:
         FIG1_EMPIRICAL_DENSITIES,
         FIG1_EMPIRICAL_AUDIT,
         BENCH_505,
+        BENCH_505_MIXED,
+        BENCH_505_TIMED,
         BENCH_504,
         BENCH_621,
         ITER_TRACE,

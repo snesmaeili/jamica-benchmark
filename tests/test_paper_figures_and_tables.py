@@ -156,10 +156,10 @@ def synthetic_archive(tmp_path: Path) -> Path:
             k_ch = round(n_samp / (nch ** 2), 2)
             k_ef = round(n_samp / (ncomp ** 2), 2)
             for meth, backend, dev, mir_b, rpmi, dip5, dip10, brain, t_s, max_it, n_it, conv, reason in [
-                ("AMICA-Python (JAX-GPU)", "jax", "gpu", 10.5, 4.2, 42.0, 58.0, 35.0, 180.0, 3000, 3000, False, "max_iter"),
-                ("Picard", "cpu", "cpu", 9.8, 5.1, 39.0, 54.0, 33.0, 95.0, 500, 80, True, "converged"),
-                ("Infomax", "cpu", "cpu", 9.5, 5.5, 37.0, 52.0, 31.0, 420.0, 512, 512, False, "max_iter"),
-                ("FastICA", "cpu", "cpu", 9.1, 6.3, 34.0, 49.0, 28.0, 65.0, 200, 140, True, "converged"),
+                ("AMICA-Python (JAX-GPU)", "jax", "gpu", 10.5, 4.2, 42.0, 58.0, 35.0, 38.0, 3000, 3000, False, "max_iter"),
+                ("Picard", "cpu", "cpu", 9.8, 5.1, 39.0, 54.0, 33.0, 175.0, 5000, 63, True, "converged"),
+                ("Infomax", "cpu", "cpu", 9.5, 5.5, 37.0, 52.0, 31.0, 60.0, 5000, 82, True, "converged"),
+                ("FastICA", "cpu", "cpu", 9.1, 6.3, 34.0, 49.0, 28.0, 96.0, 5000, 195, True, "converged"),
             ]:
                 jitter = float(rng.normal(0.0, 0.08))
                 ft = round(t_s * t_scale * (0.85 + 0.015 * s_idx + abs(jitter) * 0.4), 3)
@@ -200,16 +200,22 @@ def synthetic_archive(tmp_path: Path) -> Path:
         _write_csv(results / "realeeg/aggregated" / ds / "component_metrics.csv", comp_fields, comp_rows)
         _write_csv(results / "realeeg_mixed/aggregated" / ds / "benchmark_results.csv", realeeg_fields, rows_mix)
 
-    # realeeg_cpu_timed (timing-valid CPU solvers for Fig 4A)
+    # realeeg_cpu_timed (5 paired timing-valid CPU recordings for Fig 4A)
     cpu_timed_rows = []
-    for s_idx in range(1, 26):
-        sub = f"sub-{s_idx:02d}"
+    for s_idx, sub, scale in [
+        (1, "sub-01", 0.78),
+        (2, "sub-02", 1.22),
+        (4, "sub-04", 0.96),
+        (9, "sub-09", 1.02),
+        (19, "sub-19", 1.05),
+    ]:
         for meth, base_t, max_it, n_it in [
-            ("Picard", 95.0, 500, 80),
-            ("Infomax", 420.0, 512, 512),
-            ("FastICA", 65.0, 200, 140),
+            ("Infomax", 60.0, 5000, 82),
+            ("FastICA", 96.0, 5000, 195),
+            ("Picard", 175.0, 5000, 63),
+            ("AMICA-Python (JAX-CPU)", 4200.0, 3000, 3000),
         ]:
-            rt = round(base_t * float(rng.uniform(0.85, 1.25)), 3)
+            rt = round(base_t * scale * float(rng.uniform(0.92, 1.08)), 3)
             cpu_timed_rows.append({
                 "subject": sub, "method": meth,
                 "max_iter": max_it, "n_iter_actual": n_it,
@@ -903,7 +909,46 @@ def test_make_main_figures_runs_original_manuscript_functions(synthetic_archive:
     }
     assert len(stats["figure2"]["known_topography_recovery"]) == 5
     assert stats["figure2"]["known_topography_recovery"]["amica_3000"]["n"] == 32
+    assert list(stats["figure4"]["deployment_runtime"].keys()) == [
+        "AMICA-Python (JAX-GPU, mixed)",
+        "AMICA-Python (JAX-GPU)",
+        "Infomax",
+        "FastICA",
+        "Picard",
+        "AMICA-Python (JAX-CPU)",
+    ]
+    assert all(v["n_subjects"] == 5 for v in stats["figure4"]["deployment_runtime"].values())
     assert len(stats["figure5"]["main_figure_panels"]) == 6
+
+
+def test_make_figure4_paired_panel_a_fails_closed(synthetic_archive: Path, tmp_path: Path) -> None:
+    """Figure 4A must fail closed on missing CSV, missing column, or missing paired subject."""
+    mod = _load_script(FIG_DIR / "make_main_figures.py", "_test_fig4_fail_closed")
+    out_dir = tmp_path / "out_fig4_fail"
+    mod._rebind_paths(synthetic_archive, out_dir)
+
+    # 1. Missing required paired subject (drop sub-19 from CPU timed CSV)
+    timed_path = mod.BENCH_505_TIMED
+    orig_timed = timed_path.read_text(encoding="utf-8")
+    filtered = "\n".join(line for line in orig_timed.splitlines() if not line.startswith("sub-19,")) + "\n"
+    timed_path.write_text(filtered, encoding="utf-8")
+    with pytest.raises(ValueError, match="sub-19"):
+        mod.make_figure4()
+    timed_path.write_text(orig_timed, encoding="utf-8")
+
+    # 2. Missing mixed-precision GPU CSV
+    mix_path = mod.BENCH_505_MIXED
+    orig_mix = mix_path.read_text(encoding="utf-8")
+    mix_path.unlink()
+    with pytest.raises(FileNotFoundError, match="realeeg_mixed"):
+        mod.make_figure4()
+    mix_path.write_text(orig_mix, encoding="utf-8")
+
+    # 3. Missing fit_runtime_s column in CPU timed CSV
+    timed_path.write_text("subject,method,timing_valid\nsub-01,Picard,True\n", encoding="utf-8")
+    with pytest.raises(KeyError, match="fit_runtime_s"):
+        mod.make_figure4()
+    timed_path.write_text(orig_timed, encoding="utf-8")
 
 
 def test_make_figure2_missing_parity_column_fails_closed(synthetic_archive: Path, tmp_path: Path) -> None:
@@ -951,7 +996,7 @@ def test_make_main_figures_rebind_paths_all_under_results_root(tmp_path: Path) -
         "FIG2_TOPOGRAPHY_SUMMARY", "FIG2_TOPOGRAPHY_SELECTED", "FIG2_TOPOGRAPHY_CONFIG",
         "FIG2_TOPOGRAPHY_MAPS", "FIG2_TOPOGRAPHY_MANIFEST", "FIG1_EMPIRICAL_DENSITIES",
         "FIG1_EMPIRICAL_AUDIT", "FIG3_SYNTHETIC_AUDIT", "FIG5_TWO_REGIME",
-        "BENCH_505", "BENCH_505_TIMED", "BENCH_504", "BENCH_621", "ITER_TRACE",
+        "BENCH_505", "BENCH_505_MIXED", "BENCH_505_TIMED", "BENCH_504", "BENCH_621", "ITER_TRACE",
         "CONVERGENCE_AUDIT_CSV", "CONVERGENCE_AUDIT_JSON",
         "MEMORY_CSV", "MEMORY_JSON_ROOT", "MEMORY_MULTISUBJECT_ROOT", "MEMORY_RECHECK_ROOT",
         "FIXED_WORKLOAD_CPU_ROOT", "SYNTHETIC_JSON", "DEMO_NPZ",

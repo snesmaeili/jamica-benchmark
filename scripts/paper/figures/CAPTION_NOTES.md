@@ -46,3 +46,26 @@ carry every detail without losing information.
 | 37 | `fig_iterations` | A, B, C, D (x-axis parenthetical) | `(block size 65,536 samples)` removed from `Iteration budget (block size 65,536 samples)` |
 | 38 | `fig_gpu_memory_decomp` | C (panel title word) | `ratio` removed from `Allocator overhead ratio` -> `Allocator overhead` |
 | 39 | `figS3_convergence` | C (y-axis tick label) | `subjects` (removed; caption explains that each point represents one Table tennis recording) |
+
+---
+
+## Verified Campaign Numbers for Captions
+
+All numbers below were computed directly from the raw `jamica @ 0820572` campaign files
+(not from the preprint or synthetic fixtures) so the manuscript captions carry exact,
+reproducible speed-ups without cluttering the figure panels.
+
+### `fig4_runtime_memory` — Panel A (5 paired Table tennis `ds004505` recordings: `sub-01, sub-02, sub-04, sub-09, sub-19`)
+
+- **Quantity plotted:** fit time (`fit_runtime_s` from 64-core EPYC 9655 `realeeg_cpu_timed` on `fir`, and `amica.fit_time_s` from H100 `realeeg_f64` / `realeeg_mixed` on `tamia`; same quantity on every row).
+- **Paired speed-ups (median across the 5 recordings of `comparator fit_runtime_s / jamica GPU fit_time_s`):**
+  - **`jamica JAX (GPU, float64)`** (median fit time **39.1 s**): **4.9×** faster than Picard (`4.94×`), **2.1×** faster than FastICA (`2.09×`), **1.5×** faster than extended Infomax (`1.52×`), and **108.5×** faster than `jamica JAX (CPU, float64)` (`108.48×`).
+  - **`jamica JAX (GPU, mixed)`** (median fit time **24.1 s**): **7.3×** faster than Picard (`7.34×`), **3.1×** faster than FastICA (`3.11×`), **2.5×** faster than extended Infomax (`2.45×`), and **169.6×** faster than `jamica JAX (CPU, float64)` (`169.55×`).
+- **Median fit times across the 5 recordings:** `jamica JAX (GPU, mixed)` **24.1 s**, `jamica JAX (GPU, float64)` **39.1 s**, extended Infomax (CPU) **59.5 s**, FastICA (CPU) **95.8 s**, Picard (CPU) **166.6 s**, `jamica JAX (CPU, float64)` **4,204 s** (`4,204.1 s`).
+- **Stopping iterations (median across the 5 recordings):** Picard **63** (range 58–107), FastICA **195** (range 162–312), extended Infomax **82** (range 72–85), compared with `jamica`'s fixed **3,000**-iteration budget.
+
+### `fig_chunk_time_memory` — Panel C (250-iteration CPU block sweep on 64-core AMD EPYC 9655)
+
+- **Speed-ups computed from selected cohort medians** (`s/iter per 1M samples`, steady-state, after applying `slow_fit_selection.tsv` without modifying raw `r1` files):
+  - **`jamica JAX (CPU, float64)` vs `Fortran AMICA 1.7`:** **2.8×** (`2.82×`) at block `1,024`, **3.7×** (`3.67×`) at `4,096`, **3.8×** (`3.75×`) at `16,384`, **4.7×** (`4.68×`) at `65,536`, **5.2×** (`5.17×`) at `262,144`, **6.6×** (`6.62×`) at `524,288`, **6.6×** (`6.61×`, $n = 20$) at `1,048,576`, and **5.8×** (`5.84×`) at full batch.
+  - **`pyamica` vs `jamica JAX (CPU, float64)`:** `pyamica` is faster than `jamica JAX (CPU, float64)` at block **`16,384`** (`1.066` vs `1.104 s/iter per 1M`, `0.97×`) and is close to parity at **full batch** (`1.087` vs `1.001 s/iter per 1M`, where `jamica` is `1.09×` faster after `slow_fit_selection.tsv`); at all other evaluated blocks (`1,024`, `4,096`, and `65,536`–`1,048,576`), `jamica JAX (CPU, float64)` is **2.1×–5.4×** faster than `pyamica`.
