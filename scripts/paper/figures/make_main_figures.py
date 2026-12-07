@@ -1001,7 +1001,7 @@ def make_figure2_reference() -> dict:
         if idx >= 2:
             ax.set_xlabel("Fortran", labelpad=1)
         if idx % 2 == 0:
-            ax.set_ylabel("jamica JAX (CPU)", labelpad=1, fontsize=7.6)
+            ax.set_ylabel("jamica JAX (CPU)", labelpad=1)
         finish_axes(ax, None)
 
     # c: descriptive recovery across all 32 planted maps in one clean fixture.
@@ -1554,7 +1554,7 @@ def make_figure3() -> dict:
         )
     ax.axvline(0, color=INK, linewidth=0.8)
     ax.set_xlabel(
-        r"$\Delta$MIR (kbits/s)" "\n" r"jamica JAX (GPU) $-$ comp.",
+        r"$\Delta$MIR (kbits/s)" "\n" r"jamica JAX (GPU) $-$ comparator",
         fontsize=7.8,
     )
     add_dataset_bands(
@@ -2322,7 +2322,7 @@ def make_figure5(
     ax.set_xticks([0, 1000, 2000, 3000])
     ax.set_xlabel("Iteration")
     ax.set_ylabel(
-        "Likelihood gain from iter 0\n(nats comp.$^{-1}$ sample$^{-1}$)",
+        "Likelihood gain from iter 0\n(nats per component per sample)",
         fontsize=7.7,
     )
     ax.legend(frameon=False, loc="lower right", fontsize=pubstyle.DENSE_PT, handlelength=1.4)
@@ -2353,7 +2353,7 @@ def make_figure5(
     ax.set_xticks([0, 1000, 2000, 3000])
     ax.set_xlabel("Iteration")
     ax.set_ylabel(
-        "25-iter rolling median $\\Delta\\ell$\n(nats comp.$^{-1}$ sample$^{-1}$)",
+        "25-iter rolling median $\\Delta\\ell$\n(nats per component per sample)",
         fontsize=7.7,
     )
     finish_axes(ax, "both")
@@ -2404,13 +2404,13 @@ def make_figure5(
     ax.xaxis.set_major_formatter(FuncFormatter(_signed_sci_tick))
     ax.tick_params(axis="x", labelsize=pubstyle.DENSE_PT)
     ax.set_ylim(-0.43, 0.52)
-    ax.set_yticks([0])
-    ax.set_yticklabels(["subjects"])
-    ax.tick_params(axis="y", length=0, pad=4)
+    ax.set_yticks([])
+    ax.set_yticklabels([])
+    ax.tick_params(axis="y", length=0)
     ax.spines["left"].set_visible(False)
     ax.set_xlabel(
         "Median $\\Delta\\ell$, iter 2751–3000\n"
-        "(nats comp.$^{-1}$ sample$^{-1}$)",
+        "(nats per component per sample)",
         fontsize=7.7,
     )
     finish_axes(ax, "x")
@@ -3175,10 +3175,10 @@ def make_figure5_multimodel_published(
 
     fig = plt.figure(figsize=(7.2, 5.45))
     if layout == "equal":
-        gs = fig.add_gridspec(2, 3, left=0.085, right=0.985, bottom=0.19, top=0.91, wspace=0.46, hspace=0.68)
+        gs = fig.add_gridspec(2, 3, left=0.115, right=0.985, bottom=0.19, top=0.91, wspace=0.46, hspace=0.68)
         axes = np.array([[fig.add_subplot(gs[0, j]) for j in range(3)], [fig.add_subplot(gs[1, j]) for j in range(3)]])
     elif layout == "emphasised_real":
-        gs = fig.add_gridspec(2, 12, left=0.085, right=0.985, bottom=0.19, top=0.91, wspace=1.7, hspace=0.68)
+        gs = fig.add_gridspec(2, 12, left=0.115, right=0.985, bottom=0.19, top=0.91, wspace=1.7, hspace=0.68)
         axes = np.array(
             [
                 [fig.add_subplot(gs[0, 0:4]), fig.add_subplot(gs[0, 4:8]), fig.add_subplot(gs[0, 8:12])],
@@ -3186,9 +3186,9 @@ def make_figure5_multimodel_published(
             ]
         )
     elif layout == "five_panel":
-        gs_top = fig.add_gridspec(1, 3, left=0.085, right=0.985,
+        gs_top = fig.add_gridspec(1, 3, left=0.115, right=0.985,
                                   bottom=0.61, top=0.91, wspace=0.46)
-        gs_bot = fig.add_gridspec(1, 2, left=0.085, right=0.985,
+        gs_bot = fig.add_gridspec(1, 2, left=0.115, right=0.985,
                                   bottom=0.19, top=0.45, wspace=0.30)
         axes = np.empty((2, 3), dtype=object)
         for j in range(3):
@@ -3200,7 +3200,7 @@ def make_figure5_multimodel_published(
         raise ValueError(f"Unknown Figure 5 layout: {layout}")
 
     synthetic_specs = [
-        ("delta_ll", r"$\Delta LL$ relative to $M=1$" "\n" r"(nats comp.$^{-1}$ sample$^{-1}$)", "Likelihood gain"),
+        ("delta_ll", r"$\Delta LL$ relative to $M=1$" "\n" r"(nats per component" "\n" r"per sample)", "Likelihood gain"),
         ("sir_db", "SIR (dB)", "Source recovery"),
         ("model_error", "Map error, $1-|r|$", "Map recovery"),
     ]
@@ -3252,7 +3252,7 @@ def make_figure5_multimodel_published(
     legend_handles: list[Line2D] = []
     for j, (metric, ylabel, _title) in enumerate(
         [
-            ("delta_ll_vs_m1", r"$\Delta LL$ relative to $M=1$" "\n" r"(nats comp.$^{-1}$ sample$^{-1}$)", "Likelihood gain"),
+            ("delta_ll_vs_m1", r"$\Delta LL$ relative to $M=1$" "\n" r"(nats per component" "\n" r"per sample)", "Likelihood gain"),
             ("neff", r"Effective models, $N_{\mathrm{eff}}$", "Effective model count"),
         ]
     ):

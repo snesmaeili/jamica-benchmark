@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Generate supplementary CPU NumPy vs JAX comparison table (tab_numpy_cpu.tex).
 
-Reads strictly from ``results/chunk_sweep_cpu/aggregated/chunk_sweep_cpu_summary.csv``
-(PR #23 ``aggregate_chunk_sweep.py`` output) at the 250-iteration CPU block-sweep
-budget (``max_iter == 250``), reporting:
+Reads strictly from ``results/block_sweep_cpu/aggregated/*_cpu_block_sweep_summary.csv``
+(PR #23 ``aggregate_chunk_sweep.py`` output, the exact same file read by
+``plot_chunk_sweep.py``) at the 250-iteration CPU block-sweep budget
+(``max_iter == 250``), reporting six rows:
 
-  * ``jamica NumPy (CPU, float64)`` at block ``auto`` (512 at 64 cores)
-  * ``jamica NumPy (CPU, mixed)`` at block ``auto`` (512 at 64 cores)
-  * ``jamica JAX (CPU, float64)`` at block ``auto`` and at its fastest block
-  * ``jamica JAX (CPU, mixed)`` at block ``auto`` and at its fastest block
+  * ``jamica NumPy (CPU, float64)`` at block ``auto (512)``
+  * ``jamica NumPy (CPU, mixed)`` at block ``auto (512)``
+  * ``jamica JAX (CPU, float64)`` at block ``1,024`` (smallest block run) and at its fastest block
+  * ``jamica JAX (CPU, mixed)`` at block ``1,024`` (smallest block run) and at its fastest block
 
 NumPy mixed at block 65,536 is intentionally excluded everywhere (never shown in
 this table or in any figure). Every cell reports the selected median
@@ -28,6 +29,7 @@ from _paths import add_path_args, configure_paths, out, study_agg
 
 TARGET_BUDGET = 250
 AUTO_BLOCK_DEFAULT = 512
+JAX_SMALLEST_BLOCK = "1024"
 
 REQUIRED_COLUMNS = (
     "max_iter",
@@ -39,6 +41,23 @@ REQUIRED_COLUMNS = (
     "s_per_iter_per_1m_p75_r1",
     "mem_median",
 )
+
+
+def _find_cpu_block_sweep_csv() -> Path:
+    """Locate ``results/block_sweep_cpu/aggregated/*_cpu_block_sweep_summary.csv``, failing closed."""
+    agg = study_agg("block_sweep_cpu")
+    if not agg.is_dir():
+        raise FileNotFoundError(f"Missing required CPU block-sweep aggregated directory: {agg}")
+    matches = sorted(agg.glob("*_cpu_block_sweep_summary.csv"))
+    if not matches:
+        raise FileNotFoundError(
+            f"Missing required CPU block-sweep summary CSV (*_cpu_block_sweep_summary.csv) in {agg}"
+        )
+    if len(matches) > 1:
+        raise ValueError(
+            f"Ambiguous CPU block-sweep summary CSVs in {agg}: {[p.name for p in matches]}"
+        )
+    return matches[0]
 
 
 def _require_float(row: dict[str, str], col: str, path: Path, row_idx: int) -> float:
@@ -60,7 +79,7 @@ def _format_block_label(chunk_raw: str) -> str:
 def load_250_rows(summary_csv: Path) -> list[dict[str, object]]:
     """Load strictly ``max_iter == 250`` rows, failing closed on missing files/columns."""
     if not summary_csv.is_file():
-        raise FileNotFoundError(f"Missing required CPU chunk-sweep summary CSV: {summary_csv}")
+        raise FileNotFoundError(f"Missing required CPU block-sweep summary CSV: {summary_csv}")
     parsed: list[dict[str, object]] = []
     with summary_csv.open("r", encoding="utf-8", newline="") as fh:
         reader = csv.DictReader(fh)
@@ -91,10 +110,12 @@ def load_250_rows(summary_csv: Path) -> list[dict[str, object]]:
     return parsed
 
 
-def _select_auto(rows: list[dict[str, object]], impl: str, path: Path) -> dict[str, object]:
-    matches = [r for r in rows if r["impl"] == impl and r["chunk"] == "auto"]
+def _select_exact(rows: list[dict[str, object]], impl: str, chunk: str, path: Path) -> dict[str, object]:
+    matches = [r for r in rows if r["impl"] == impl and r["chunk"] == chunk]
     if not matches:
-        raise KeyError(f"{path}: missing required 250-iteration row for impl={impl!r}, chunk='auto'")
+        raise KeyError(
+            f"{path}: missing required 250-iteration row for impl={impl!r}, chunk={chunk!r}"
+        )
     return matches[0]
 
 
@@ -108,30 +129,41 @@ def _select_fastest(rows: list[dict[str, object]], impl: str, path: Path) -> dic
 def build_numpy_cpu_table(summary_csv: Path, dest: Path) -> str:
     rows = load_250_rows(summary_csv)
 
-    selected_specs: list[tuple[str, str, dict[str, object]]] = [
-        (r"\texttt{jamica} NumPy (CPU, float64)", "auto (512)", _select_auto(rows, "jamica_numpy", summary_csv)),
-        (r"\texttt{jamica} NumPy (CPU, mixed)", "auto (512)", _select_auto(rows, "jamica_numpy_mixed", summary_csv)),
-        (r"\texttt{jamica} JAX (CPU, float64)", "auto (512)", _select_auto(rows, "jamica", summary_csv)),
-    ]
     jax_f64_fast = _select_fastest(rows, "jamica", summary_csv)
-    selected_specs.append(
+    jax_mix_fast = _select_fastest(rows, "jamica_mixed", summary_csv)
+
+    selected_specs: list[tuple[str, str, dict[str, object]]] = [
+        (
+            r"\texttt{jamica} NumPy (CPU, float64)",
+            f"auto ({AUTO_BLOCK_DEFAULT})",
+            _select_exact(rows, "jamica_numpy", "auto", summary_csv),
+        ),
+        (
+            r"\texttt{jamica} NumPy (CPU, mixed)",
+            f"auto ({AUTO_BLOCK_DEFAULT})",
+            _select_exact(rows, "jamica_numpy_mixed", "auto", summary_csv),
+        ),
+        (
+            r"\texttt{jamica} JAX (CPU, float64)",
+            _format_block_label(JAX_SMALLEST_BLOCK),
+            _select_exact(rows, "jamica", JAX_SMALLEST_BLOCK, summary_csv),
+        ),
         (
             r"\texttt{jamica} JAX (CPU, float64)",
             f"fastest ({_format_block_label(str(jax_f64_fast['chunk']))})",
             jax_f64_fast,
-        )
-    )
-    selected_specs.append(
-        (r"\texttt{jamica} JAX (CPU, mixed)", "auto (512)", _select_auto(rows, "jamica_mixed", summary_csv))
-    )
-    jax_mix_fast = _select_fastest(rows, "jamica_mixed", summary_csv)
-    selected_specs.append(
+        ),
+        (
+            r"\texttt{jamica} JAX (CPU, mixed)",
+            _format_block_label(JAX_SMALLEST_BLOCK),
+            _select_exact(rows, "jamica_mixed", JAX_SMALLEST_BLOCK, summary_csv),
+        ),
         (
             r"\texttt{jamica} JAX (CPU, mixed)",
             f"fastest ({_format_block_label(str(jax_mix_fast['chunk']))})",
             jax_mix_fast,
-        )
-    )
+        ),
+    ]
 
     lines: list[str] = [
         r"% Generated by scripts/paper/figures/make_tab_numpy_cpu.py -- do not hand-edit.",
@@ -141,10 +173,10 @@ def build_numpy_cpu_table(summary_csv: Path, dest: Path) -> str:
         r"\textbf{CPU throughput of the \texttt{jamica} NumPy and JAX backends at 250 iterations.}",
         r"Table tennis recordings fitted on 64 CPU cores (AMD EPYC~9655) at a 250-iteration budget.",
         r"The NumPy backend is evaluated at its default \texttt{auto} block size ($B=512$ at 64 cores);",
-        r"the JAX CPU backend is shown at the same \texttt{auto} block size and at its fastest block size",
-        r"across the 250-iteration block-size sweep. Per-iteration times are normalised to $10^6$ samples",
-        r"and report the selected cohort median alongside the unselected first-run (\texttt{r1}) 25th--75th",
-        r"percentiles across recordings.",
+        r"the JAX CPU backend is shown at its smallest evaluated block size ($B=1{,}024$) and at its",
+        r"fastest block size across the 250-iteration block-size sweep. Per-iteration times are",
+        r"normalised to $10^6$ samples and report the selected cohort median alongside the unselected",
+        r"first-run (\texttt{r1}) 25th--75th percentiles across recordings.",
         r"}",
         r"\label{tab:numpy-cpu}",
         r"\footnotesize",
@@ -178,7 +210,7 @@ def main(argv: list[str] | None = None) -> int:
     add_path_args(ap)
     args, _ = ap.parse_known_args(argv)
     configure_paths(args.results_root, args.out)
-    summary_csv = study_agg("chunk_sweep_cpu", "chunk_sweep_cpu_summary.csv")
+    summary_csv = _find_cpu_block_sweep_csv()
     dest = out("tab_numpy_cpu.tex")
     build_numpy_cpu_table(summary_csv, dest)
     print(f"wrote {dest}")

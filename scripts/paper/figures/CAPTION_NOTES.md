@@ -45,3 +45,4 @@ carry every detail without losing information.
 | 36 | `fig_chunk_time_memory` | C (panel title parenthetical) | `(64 cores)` removed from `CPU speed vs block size (64 cores)` |
 | 37 | `fig_iterations` | A, B, C, D (x-axis parenthetical) | `(block size 65,536 samples)` removed from `Iteration budget (block size 65,536 samples)` |
 | 38 | `fig_gpu_memory_decomp` | C (panel title word) | `ratio` removed from `Allocator overhead ratio` -> `Allocator overhead` |
+| 39 | `figS3_convergence` | C (y-axis tick label) | `subjects` (removed; caption explains that each point represents one Table tennis recording) |

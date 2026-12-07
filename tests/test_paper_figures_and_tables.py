@@ -703,14 +703,54 @@ def synthetic_archive(tmp_path: Path) -> Path:
         ],
     )
 
-    # 7) sweep_cpu + sweep_gpu (exact SUMMARY_HEADER schema from aggregate_chunk_sweep.py)
+    # 7) sweep_cpu + sweep_gpu (exact 26-column SUMMARY_HEADER schema from aggregate_chunk_sweep.py)
     sweep_fields = [
-        "device", "max_iter", "impl", "chunk", "n_cells", "n_subjects",
-        "t_subj_median", "t_subj_iqr", "mem_median", "ll_median",
-        "s_per_iter_per_1m_median", "s_per_iter_per_1m_p25_selected", "s_per_iter_per_1m_p75_selected", "s_per_iter_per_1m_iqr_selected",
+        "device", "max_iter", "impl", "chunk", "n_cells", "n_subjects", "subjects",
+        "t_pooled_median", "t_subj_median", "t_subj_p25", "t_subj_p75", "mem_median",
+        "s_per_iter_median", "ll_median", "n_iter_min", "n_iter_median", "n_iter_max",
+        "n_samples_min", "n_samples_max",
+        "s_per_iter_per_1m_median",
+        "s_per_iter_per_1m_p25_selected", "s_per_iter_per_1m_p75_selected", "s_per_iter_per_1m_iqr_selected",
         "s_per_iter_per_1m_p25_r1", "s_per_iter_per_1m_p75_r1", "s_per_iter_per_1m_iqr_r1",
     ]
+
+    def _make_sweep_row(
+        device: str,
+        max_iter: int,
+        impl: str,
+        chunk: str,
+        val: float,
+        mem: float,
+        ll: float = -1.12,
+        r1_lo_scale: float = 0.92,
+        r1_hi_scale: float = 1.15,
+    ) -> dict[str, object]:
+        t_med = round(val * max_iter, 2)
+        p25_sel = round(val * 0.95, 5)
+        p75_sel = round(val * 1.05, 5)
+        p25_r1 = round(val * r1_lo_scale, 5)
+        p75_r1 = round(val * r1_hi_scale, 5)
+        return {
+            "device": device, "max_iter": max_iter, "impl": impl, "chunk": chunk,
+            "n_cells": 25, "n_subjects": 25, "subjects": "sub-01|sub-02",
+            "t_pooled_median": t_med, "t_subj_median": t_med,
+            "t_subj_p25": round(t_med * 0.92, 2), "t_subj_p75": round(t_med * 1.08, 2),
+            "mem_median": mem, "s_per_iter_median": round(val * 0.85, 5), "ll_median": ll,
+            "n_iter_min": max_iter, "n_iter_median": max_iter, "n_iter_max": max_iter,
+            "n_samples_min": 785328, "n_samples_max": 1360000,
+            "s_per_iter_per_1m_median": val,
+            "s_per_iter_per_1m_p25_selected": p25_sel,
+            "s_per_iter_per_1m_p75_selected": p75_sel,
+            "s_per_iter_per_1m_iqr_selected": round(p75_sel - p25_sel, 5),
+            "s_per_iter_per_1m_p25_r1": p25_r1,
+            "s_per_iter_per_1m_p75_r1": p75_r1,
+            "s_per_iter_per_1m_iqr_r1": round(p75_r1 - p25_r1, 5),
+        }
+
+    # Real fir CPU block sweep has chunks 1024..1048576 + fullbatch for JAX/comparators,
+    # and chunk="auto" ONLY for jamica_numpy and jamica_numpy_mixed (NO JAX auto row!).
     cpu_block_rows = []
+    cpu_chunks = ["1024", "4096", "16384", "65536", "262144", "524288", "1048576", "fullbatch"]
     for impl, base_s, rss in [
         ("jamica", 0.95, 2.2),
         ("jamica_mixed", 0.58, 1.7),
@@ -720,69 +760,19 @@ def synthetic_archive(tmp_path: Path) -> Path:
         ("amica_python", 1.85, 3.1),
         ("fortran", 1.45, 1.8),
     ]:
-        for ch_idx, ch in enumerate(["4096", "16384", "65536", "262144", "fullbatch"]):
+        for ch_idx, ch in enumerate(cpu_chunks):
             if impl == "jamica_numpy_mixed" and ch != "65536":
                 continue
-            val = round(base_s * (1.0 + 0.04 * abs(ch_idx - 2)), 4)
-            cpu_block_rows.append({
-                "device": "cpu", "max_iter": 250, "impl": impl, "chunk": ch,
-                "n_cells": 25, "n_subjects": 25, "t_subj_median": round(val * 250, 2), "t_subj_iqr": 12.0,
-                "mem_median": round(rss * (1.0 + 0.35 * ch_idx), 3), "ll_median": -1.12,
-                "s_per_iter_per_1m_median": val,
-                "s_per_iter_per_1m_p25_selected": round(val * 0.94, 4),
-                "s_per_iter_per_1m_p75_selected": round(val * 1.06, 4),
-                "s_per_iter_per_1m_iqr_selected": round(val * 0.12, 4),
-                "s_per_iter_per_1m_p25_r1": round(val * 0.92, 4),
-                "s_per_iter_per_1m_p75_r1": round(val * 1.15, 4),
-                "s_per_iter_per_1m_iqr_r1": round(val * 0.23, 4),
-            })
-    cpu_block_rows.append({
-        "device": "cpu", "max_iter": 250, "impl": "jamica_numpy", "chunk": "auto",
-        "n_cells": 25, "n_subjects": 25, "t_subj_median": 930.0, "t_subj_iqr": 40.0,
-        "mem_median": 2.9, "ll_median": -1.12,
-        "s_per_iter_per_1m_median": 3.72,
-        "s_per_iter_per_1m_p25_selected": 3.50, "s_per_iter_per_1m_p75_selected": 3.95, "s_per_iter_per_1m_iqr_selected": 0.45,
-        "s_per_iter_per_1m_p25_r1": 3.50, "s_per_iter_per_1m_p75_r1": 3.95, "s_per_iter_per_1m_iqr_r1": 0.45,
-    })
+            val = round(base_s * (1.0 + 0.05 * abs(ch_idx - 3)), 4)
+            cpu_block_rows.append(
+                _make_sweep_row("cpu", 250, impl, ch, val, round(rss * (1.0 + 0.25 * ch_idx), 3))
+            )
+    # cauto_i250_r1 contains ONLY jamica_numpy and jamica_numpy_mixed
+    cpu_block_rows.append(_make_sweep_row("cpu", 250, "jamica_numpy", "auto", 3.72, 2.9, r1_lo_scale=0.94, r1_hi_scale=1.06))
+    cpu_block_rows.append(_make_sweep_row("cpu", 250, "jamica_numpy_mixed", "auto", 2.44, 2.1, r1_lo_scale=0.93, r1_hi_scale=1.08))
+    # 500-iter distractor row that must be excluded by max_iter == 250 filter in make_tab_numpy_cpu.py
+    cpu_block_rows.append(_make_sweep_row("cpu", 500, "jamica", "65536", 0.011, 9.99))
     _write_csv(results / "block_sweep_cpu/aggregated/fir_cpu_block_sweep_summary.csv", sweep_fields, cpu_block_rows)
-
-    # chunk_sweep_cpu_summary.csv for supplementary NumPy vs JAX CPU table (make_tab_numpy_cpu.py)
-    numpy_cpu_rows = list(cpu_block_rows) + [
-        {
-            "device": "cpu", "max_iter": 250, "impl": "jamica_numpy_mixed", "chunk": "auto",
-            "n_cells": 25, "n_subjects": 25, "t_subj_median": 610.0, "t_subj_iqr": 28.0,
-            "mem_median": 2.1, "ll_median": -1.12,
-            "s_per_iter_per_1m_median": 2.44,
-            "s_per_iter_per_1m_p25_selected": 2.30, "s_per_iter_per_1m_p75_selected": 2.60, "s_per_iter_per_1m_iqr_selected": 0.30,
-            "s_per_iter_per_1m_p25_r1": 2.28, "s_per_iter_per_1m_p75_r1": 2.65, "s_per_iter_per_1m_iqr_r1": 0.37,
-        },
-        {
-            "device": "cpu", "max_iter": 250, "impl": "jamica", "chunk": "auto",
-            "n_cells": 25, "n_subjects": 25, "t_subj_median": 335.0, "t_subj_iqr": 15.0,
-            "mem_median": 2.0, "ll_median": -1.12,
-            "s_per_iter_per_1m_median": 1.34,
-            "s_per_iter_per_1m_p25_selected": 1.25, "s_per_iter_per_1m_p75_selected": 1.42, "s_per_iter_per_1m_iqr_selected": 0.17,
-            "s_per_iter_per_1m_p25_r1": 1.22, "s_per_iter_per_1m_p75_r1": 1.48, "s_per_iter_per_1m_iqr_r1": 0.26,
-        },
-        {
-            "device": "cpu", "max_iter": 250, "impl": "jamica_mixed", "chunk": "auto",
-            "n_cells": 25, "n_subjects": 25, "t_subj_median": 215.0, "t_subj_iqr": 10.0,
-            "mem_median": 1.5, "ll_median": -1.12,
-            "s_per_iter_per_1m_median": 0.86,
-            "s_per_iter_per_1m_p25_selected": 0.80, "s_per_iter_per_1m_p75_selected": 0.92, "s_per_iter_per_1m_iqr_selected": 0.12,
-            "s_per_iter_per_1m_p25_r1": 0.78, "s_per_iter_per_1m_p75_r1": 0.96, "s_per_iter_per_1m_iqr_r1": 0.18,
-        },
-        # 500-iter distractor row that must be excluded by max_iter == 250 filter
-        {
-            "device": "cpu", "max_iter": 500, "impl": "jamica", "chunk": "65536",
-            "n_cells": 25, "n_subjects": 25, "t_subj_median": 50.0, "t_subj_iqr": 1.0,
-            "mem_median": 9.99, "ll_median": -1.12,
-            "s_per_iter_per_1m_median": 0.011,
-            "s_per_iter_per_1m_p25_selected": 0.01, "s_per_iter_per_1m_p75_selected": 0.02, "s_per_iter_per_1m_iqr_selected": 0.01,
-            "s_per_iter_per_1m_p25_r1": 0.01, "s_per_iter_per_1m_p75_r1": 0.02, "s_per_iter_per_1m_iqr_r1": 0.01,
-        },
-    ]
-    _write_csv(results / "chunk_sweep_cpu/aggregated/chunk_sweep_cpu_summary.csv", sweep_fields, numpy_cpu_rows)
 
     gpu_block_rows = []
     decomp_rows = []
@@ -797,18 +787,9 @@ def synthetic_archive(tmp_path: Path) -> Path:
             val = round(base_s * (1.0 + 0.08 * abs(ch_idx - 2)), 5)
             act = round(vram * (0.4 + 0.45 * ch_idx), 3)
             tot = round(act * (ov_ratio - 0.03 * ch_idx), 3)
-            gpu_block_rows.append({
-                "device": "gpu", "max_iter": 3000, "impl": impl, "chunk": ch,
-                "n_cells": 25, "n_subjects": 25, "t_subj_median": round(val * 3000, 2), "t_subj_iqr": 4.0,
-                "mem_median": tot, "ll_median": -1.10,
-                "s_per_iter_per_1m_median": val,
-                "s_per_iter_per_1m_p25_selected": round(val * 0.96, 5),
-                "s_per_iter_per_1m_p75_selected": round(val * 1.04, 5),
-                "s_per_iter_per_1m_iqr_selected": round(val * 0.08, 5),
-                "s_per_iter_per_1m_p25_r1": round(val * 0.96, 5),
-                "s_per_iter_per_1m_p75_r1": round(val * 1.04, 5),
-                "s_per_iter_per_1m_iqr_r1": round(val * 0.08, 5),
-            })
+            gpu_block_rows.append(
+                _make_sweep_row("gpu", 3000, impl, ch, val, tot, ll=-1.10, r1_lo_scale=0.96, r1_hi_scale=1.04)
+            )
             decomp_rows.append({
                 "impl": impl, "chunk": ch, "n": 25,
                 "context_nvml_post_init_gb": 0.45,
@@ -833,14 +814,9 @@ def synthetic_archive(tmp_path: Path) -> Path:
             ("jamica_numpy_mixed", 5.20, -0.0007),
             ("pyamica", 1.08, 0.0012),
         ]:
-            cpu_iter_rows.append({
-                "device": "cpu", "max_iter": mi, "impl": impl, "chunk": "65536",
-                "n_cells": 25, "n_subjects": 25, "t_subj_median": round(rate * mi + 3.0, 2), "t_subj_iqr": 5.0,
-                "mem_median": 2.4, "ll_median": round(base_ll + ll_off, 5),
-                "s_per_iter_per_1m_median": rate,
-                "s_per_iter_per_1m_p25_selected": rate * 0.95, "s_per_iter_per_1m_p75_selected": rate * 1.05, "s_per_iter_per_1m_iqr_selected": rate * 0.10,
-                "s_per_iter_per_1m_p25_r1": rate * 0.95, "s_per_iter_per_1m_p75_r1": rate * 1.05, "s_per_iter_per_1m_iqr_r1": rate * 0.10,
-            })
+            cpu_iter_rows.append(
+                _make_sweep_row("cpu", mi, impl, "65536", rate, 2.4, ll=round(base_ll + ll_off, 5), r1_lo_scale=0.95, r1_hi_scale=1.05)
+            )
     for mi in (250, 1000, 2000, 3000):
         base_ll = -1.20 + 0.00004 * mi
         for impl, rate, ll_off in [
@@ -848,14 +824,9 @@ def synthetic_archive(tmp_path: Path) -> Path:
             ("jamica_mixed", 0.026, -0.0003),
             ("pamica", 0.115, -0.0018),
         ]:
-            gpu_iter_rows.append({
-                "device": "gpu", "max_iter": mi, "impl": impl, "chunk": "65536",
-                "n_cells": 25, "n_subjects": 25, "t_subj_median": round(rate * mi + 1.5, 2), "t_subj_iqr": 1.0,
-                "mem_median": 6.5, "ll_median": round(base_ll + ll_off, 5),
-                "s_per_iter_per_1m_median": rate,
-                "s_per_iter_per_1m_p25_selected": rate * 0.96, "s_per_iter_per_1m_p75_selected": rate * 1.04, "s_per_iter_per_1m_iqr_selected": rate * 0.08,
-                "s_per_iter_per_1m_p25_r1": rate * 0.96, "s_per_iter_per_1m_p75_r1": rate * 1.04, "s_per_iter_per_1m_iqr_r1": rate * 0.08,
-            })
+            gpu_iter_rows.append(
+                _make_sweep_row("gpu", mi, impl, "65536", rate, 6.5, ll=round(base_ll + ll_off, 5), r1_lo_scale=0.96, r1_hi_scale=1.04)
+            )
     _write_csv(results / "iter_sweep_cpu/aggregated/fir_cpu_iter_sweep_summary.csv", sweep_fields, cpu_iter_rows)
     _write_csv(results / "iter_sweep_gpu/aggregated/tamia_gpu_iter_sweep_summary.csv", sweep_fields, gpu_iter_rows)
 
@@ -1173,6 +1144,14 @@ def test_new_script_20_mixed_precision_comparison(synthetic_archive: Path, tmp_p
 
 
 def test_new_script_numpy_cpu_table_and_fail_closed(synthetic_archive: Path, tmp_path: Path) -> None:
+    # Verify fixture mirrors real campaign layout: block_sweep_cpu has NO JAX auto row,
+    # and legacy chunk_sweep_cpu study does not exist.
+    assert not (synthetic_archive / "results/chunk_sweep_cpu").exists()
+    block_csv = synthetic_archive / "results/block_sweep_cpu/aggregated/fir_cpu_block_sweep_summary.csv"
+    with block_csv.open("r", encoding="utf-8", newline="") as fh:
+        fixture_rows = list(csv.DictReader(fh))
+    assert not any(r["impl"] in ("jamica", "jamica_mixed") and r["chunk"] == "auto" for r in fixture_rows)
+
     out_dir = tmp_path / "out_numpy_cpu"
     mod = _load_script(FIG_DIR / "make_tab_numpy_cpu.py", "_test_tab_numpy_cpu")
     assert mod.main(["--results-root", str(synthetic_archive), "--out", str(out_dir)]) == 0
@@ -1180,10 +1159,13 @@ def test_new_script_numpy_cpu_table_and_fail_closed(synthetic_archive: Path, tmp
     assert r"\label{tab:numpy-cpu}" in tex
     assert r"\texttt{jamica} NumPy (CPU, float64) & auto (512)" in tex
     assert r"\texttt{jamica} NumPy (CPU, mixed) & auto (512)" in tex
-    assert r"\texttt{jamica} JAX (CPU, float64) & auto (512)" in tex
+    assert r"\texttt{jamica} JAX (CPU, float64) & 1{,}024" in tex
     assert r"\texttt{jamica} JAX (CPU, float64) & fastest (65{,}536)" in tex
-    assert r"\texttt{jamica} JAX (CPU, mixed) & auto (512)" in tex
+    assert r"\texttt{jamica} JAX (CPU, mixed) & 1{,}024" in tex
     assert r"\texttt{jamica} JAX (CPU, mixed) & fastest (65{,}536)" in tex
+    # JAX at auto must NEVER appear
+    assert r"\texttt{jamica} JAX (CPU, float64) & auto" not in tex
+    assert r"\texttt{jamica} JAX (CPU, mixed) & auto" not in tex
     # NumPy mixed at 65,536 (5.20 s/iter) and 500-iter distractor (0.011) must NEVER appear
     assert "5.200" not in tex
     assert "0.011" not in tex
@@ -1191,9 +1173,29 @@ def test_new_script_numpy_cpu_table_and_fail_closed(synthetic_archive: Path, tmp
     # Fail closed on missing required column
     bad_root = tmp_path / "bad_numpy_root"
     _write_csv(
-        bad_root / "results/chunk_sweep_cpu/aggregated/chunk_sweep_cpu_summary.csv",
+        bad_root / "results/block_sweep_cpu/aggregated/fir_cpu_block_sweep_summary.csv",
         ["max_iter", "impl", "chunk", "n_subjects", "s_per_iter_per_1m_median", "mem_median"],
         [{"max_iter": 250, "impl": "jamica_numpy", "chunk": "auto", "n_subjects": 25, "s_per_iter_per_1m_median": 3.72, "mem_median": 2.9}],
     )
     with pytest.raises(KeyError, match="s_per_iter_per_1m_p25_r1"):
         mod.main(["--results-root", str(bad_root), "--out", str(tmp_path / "out_bad_np")])
+
+    # Fail closed when required 1,024 row is missing for jamica
+    bad_row_root = tmp_path / "bad_numpy_row_root"
+    _write_csv(
+        bad_row_root / "results/block_sweep_cpu/aggregated/fir_cpu_block_sweep_summary.csv",
+        ["max_iter", "impl", "chunk", "n_subjects", "s_per_iter_per_1m_median",
+         "s_per_iter_per_1m_p25_r1", "s_per_iter_per_1m_p75_r1", "mem_median"],
+        [
+            {"max_iter": 250, "impl": "jamica_numpy", "chunk": "auto", "n_subjects": 25, "s_per_iter_per_1m_median": 3.72, "s_per_iter_per_1m_p25_r1": 3.50, "s_per_iter_per_1m_p75_r1": 3.95, "mem_median": 2.9},
+            {"max_iter": 250, "impl": "jamica_numpy_mixed", "chunk": "auto", "n_subjects": 25, "s_per_iter_per_1m_median": 2.44, "s_per_iter_per_1m_p25_r1": 2.28, "s_per_iter_per_1m_p75_r1": 2.65, "mem_median": 2.1},
+            {"max_iter": 250, "impl": "jamica", "chunk": "65536", "n_subjects": 25, "s_per_iter_per_1m_median": 0.95, "s_per_iter_per_1m_p25_r1": 0.87, "s_per_iter_per_1m_p75_r1": 1.09, "mem_median": 2.2},
+            {"max_iter": 250, "impl": "jamica_mixed", "chunk": "1024", "n_subjects": 25, "s_per_iter_per_1m_median": 0.67, "s_per_iter_per_1m_p25_r1": 0.62, "s_per_iter_per_1m_p75_r1": 0.77, "mem_median": 1.7},
+        ],
+    )
+    with pytest.raises(KeyError, match="1024"):
+        mod.main(["--results-root", str(bad_row_root), "--out", str(tmp_path / "out_bad_np_row")])
+
+    # Fail closed on missing summary CSV
+    with pytest.raises(FileNotFoundError):
+        mod.main(["--results-root", str(tmp_path / "empty_root"), "--out", str(tmp_path / "out_empty_np")])
