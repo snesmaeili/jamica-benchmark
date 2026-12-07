@@ -1,11 +1,8 @@
 """Generate the stopping-status table (YOR15) from the archived run manifests.
 
-The manuscript said the comparators ran under "prespecified stopping rules",
-which implies they converged, and separately disclosed that all 25 primary
-amica fits hit their iteration cap. Both halves need to be on the page at
-once: extended Infomax reached its own (higher) cap in most runs too, while
-Picard and FastICA stopped early on essentially every recording. Reporting
-one side and not the other is the asymmetry this table removes.
+Reports stopping status (criterion, iteration cap, median completed iterations,
+and count reaching the cap) for every estimator and dataset side by side, with
+the caption summary derived directly from the archived counts.
 
 Run from figures/src/:  python make_tab_stopping_status.py
 """
@@ -15,20 +12,8 @@ import csv
 import statistics
 from pathlib import Path
 
-from _paths import DATA_ROOT as _WS, REPO_ROOT, out
+from _paths import add_path_args, configure_paths, study_agg
 
-_HERE = Path(__file__).resolve().parent
-DEST = out("tab_stopping_status.tex")
-
-RESULTS = {
-    # Were repos/amica-capsule/..., a snapshot of this repository taken while
-    # the producers lived in the Overleaf clone. All three are carried here and
-    # are byte-identical, so read this repository's copies rather than a
-    # sibling checkout a collaborator will not have.
-    "ds004505": _WS / "agg/ds004505/benchmark_results.csv",
-    "ds004504": _WS / "agg/ds004504/benchmark_results.csv",
-    "ds004621": _WS / "agg/ds004621/benchmark_results.csv",
-}
 DATASET_DISPLAY = {
     "ds004505": "Table tennis",
     "ds004504": "Eyes-closed rest",
@@ -53,20 +38,20 @@ ORDER = ["AMICA-Python (JAX-GPU)", "AMICA-Python (JAX-CPU)",
          "AMICA-Python (NumPy-CPU)", "Picard", "Infomax", "FastICA"]
 
 
-def summarise(path: Path) -> dict[str, dict]:
-    rows = list(csv.DictReader(path.open(encoding="utf-8")))
+REQUIRED_COLUMNS = ("method", "n_iter_actual", "max_iter", "converged_before_cap")
+
+
+def _summarise_rows(rows: list[dict], source: Path) -> dict[str, dict]:
     by: dict[str, list[dict]] = {}
     for r in rows:
         by.setdefault(r["method"], []).append(r)
     out = {}
     for method, rs in by.items():
         iters = [int(float(r["n_iter_actual"])) for r in rs
-                 if r.get("n_iter_actual") not in (None, "", "nan")]
-        caps = {int(float(r["max_iter"])) for r in rs if r.get("max_iter")}
-        # converged_before_cap == False means the run stopped because it ran out
-        # of iterations, not because the criterion was met.
+                 if r["n_iter_actual"] not in (None, "", "nan")]
+        caps = {int(float(r["max_iter"])) for r in rs if r["max_iter"] not in (None, "", "nan")}
         at_cap = sum(1 for r in rs
-                     if str(r.get("converged_before_cap", "")).lower() in ("false", "0"))
+                     if str(r["converged_before_cap"]).lower() in ("false", "0"))
         out[method] = {
             "n": len(rs),
             "median_iter": int(statistics.median(iters)) if iters else None,
@@ -76,18 +61,78 @@ def summarise(path: Path) -> dict[str, dict]:
     return out
 
 
+def _read_checked_csv(path: Path, required: tuple[str, ...]) -> list[dict]:
+    with path.open(encoding="utf-8", newline="") as fh:
+        reader = csv.DictReader(fh)
+        cols = set(reader.fieldnames or [])
+        missing = [c for c in required if c not in cols]
+        if missing:
+            raise KeyError(f"{path}: missing required column(s) {missing}")
+        return list(reader)
+
+
+def summarise(path: Path) -> dict[str, dict]:
+    return _summarise_rows(_read_checked_csv(path, REQUIRED_COLUMNS), path)
+
+
+def _load_stopping_by_dataset() -> dict[str, dict[str, dict]]:
+    agg = study_agg("realeeg")
+    out: dict[str, dict[str, dict]] = {}
+    for ds in ("ds004505", "ds004504", "ds004621"):
+        p = agg / ds / "benchmark_results.csv"
+        if p.is_file():
+            out[ds] = summarise(p)
+    if out:
+        return out
+    unified = agg / "benchmark_results.csv"
+    if unified.is_file():
+        all_rows = _read_checked_csv(unified, ("dataset",) + REQUIRED_COLUMNS)
+        by_ds: dict[str, list[dict]] = {}
+        for idx, r in enumerate(all_rows, start=2):
+            ds_raw = r["dataset"]
+            if ds_raw is None or not str(ds_raw).strip():
+                raise ValueError(f"{unified}: row {idx} has empty 'dataset' value")
+            by_ds.setdefault(str(ds_raw).strip(), []).append(r)
+        return {ds: _summarise_rows(rs, unified) for ds, rs in by_ds.items()}
+    raise FileNotFoundError(f"No benchmark_results.csv under {agg}")
+
+
 def main(argv: list[str] | None = None) -> None:
     import argparse
-    from _paths import add_path_args, configure_paths
     ap = argparse.ArgumentParser()
     add_path_args(ap)
     args, _ = ap.parse_known_args(argv)
-    configure_paths(args.results_root, args.out)
-    data = {ds: summarise(p) for ds, p in RESULTS.items()}
+    _, out_root = configure_paths(args.results_root, args.out)
+    out_root.mkdir(parents=True, exist_ok=True)
+    dest = out_root / "tab_stopping_status.tex"
+    data = _load_stopping_by_dataset()
 
-    out: list[str] = []
-    add = out.append
-    add(r"% Generated by figures/src/make_tab_stopping_status.py -- do not hand-edit.")
+    ds_order = [ds for ds in ("ds004505", "ds004504", "ds004621") if ds in data]
+
+    def _agg_method(method_key: str) -> tuple[int, int, list[int]]:
+        at_cap_sum = 0
+        n_sum = 0
+        meds: list[int] = []
+        for ds in ds_order:
+            s = data[ds].get(method_key)
+            if s:
+                at_cap_sum += s["at_cap"]
+                n_sum += s["n"]
+                if s["median_iter"] is not None:
+                    meds.append(s["median_iter"])
+        return at_cap_sum, n_sum, meds
+
+    j_cap, j_tot, _ = _agg_method("AMICA-Python (JAX-GPU)")
+    p_cap, p_tot, _ = _agg_method("Picard")
+    i_cap, i_tot, i_meds = _agg_method("Infomax")
+    f_cap, f_tot, _ = _agg_method("FastICA")
+    comp_cap = p_cap + i_cap + f_cap
+    comp_tot = p_tot + i_tot + f_tot
+    i_med_str = "/".join(str(m) for m in i_meds) if i_meds else "--"
+
+    out_lines: list[str] = []
+    add = out_lines.append
+    add(r"% Generated by scripts/paper/figures/make_tab_stopping_status.py -- do not hand-edit.")
     add(r"\begin{table}[htbp]")
     add(r"\centering")
     add(r"\caption{")
@@ -95,14 +140,16 @@ def main(argv: list[str] | None = None) -> None:
     add(r"cap'' counts fits that stopped because the iteration budget was")
     add(r"exhausted rather than because the configured criterion was satisfied.")
     add(r"\texttt{jamica} and the comparators were run under different budgets")
-    add(r"(3,000 and 5,000 iterations respectively), so the counts describe each")
+    add(r"(3{,}000 and 5{,}000 iterations respectively), so the counts describe each")
     add(r"estimator against its own configuration and are not a convergence")
-    add(r"ranking. Extended Infomax reached its cap in most runs of every")
-    add(r"dataset, whereas Picard and FastICA satisfied their criteria well")
-    add(r"before it in all but one of the 96 fits. Reported decompositions are")
-    add(r"therefore fixed-budget results")
-    add(r"for \texttt{jamica} and extended Infomax, and criterion-terminated")
-    add(r"results for Picard and FastICA.")
+    add(r"ranking. Across all datasets, \texttt{jamica} (JAX-GPU) reached its")
+    add(rf"3{{,}}000-iteration cap in {j_cap}/{j_tot} fits, whereas Picard ({p_cap}/{p_tot}),")
+    add(rf"extended Infomax ({i_cap}/{i_tot}; cohort medians {i_med_str} iterations),")
+    add(rf"and FastICA ({f_cap}/{f_tot}) satisfied their stopping criteria before")
+    add(rf"the 5{{,}}000-iteration cap in {comp_tot - comp_cap}/{comp_tot} comparator fits.")
+    add(r"Reported decompositions are therefore fixed-budget results for")
+    add(r"\texttt{jamica} and criterion-terminated results for Picard, extended")
+    add(r"Infomax, and FastICA.")
     add(r"}")
     add(r"\label{tab:stopping-status}")
     add(r"\footnotesize")
@@ -113,6 +160,8 @@ def main(argv: list[str] | None = None) -> None:
         r"\shortstack{Median completed\\iterations} & \shortstack{Reached cap\\$n/N$} \\")
 
     for ds in ("ds004505", "ds004504", "ds004621"):
+        if ds not in data:
+            continue
         summary = data[ds]
         n_any = next(iter(summary.values()))["n"]
         add(r"\midrule")
@@ -124,20 +173,18 @@ def main(argv: list[str] | None = None) -> None:
                 continue
             display, rule, tol = RULES[method]
             s = summary[method]
-            add(f"{display} & {rule} ({tol}) & ${s['cap']:,}$ & "
-                f"${s['median_iter']:,}$ & ${s['at_cap']}/{s['n']}$ \\\\"
+            cap_str = f"${s['cap']:,}$" if s["cap"] is not None else "--"
+            med_str = f"${s['median_iter']:,}$" if s["median_iter"] is not None else "--"
+            add(f"{display} & {rule} ({tol}) & {cap_str} & "
+                f"{med_str} & ${s['at_cap']}/{s['n']}$ \\\\"
                 .replace(",", "{,}"))
 
     add(r"\bottomrule")
     add(r"\end{tabular}")
     add(r"\end{table}")
 
-    DEST.write_text("\n".join(out) + "\n", encoding="utf-8", newline="\n")
-    print(f"wrote {DEST}")
-    for ds, summary in data.items():
-        for m, s in summary.items():
-            print(f"  {ds} {m:26} median={s['median_iter']:<6} "
-                  f"cap={s['cap']:<6} at_cap={s['at_cap']}/{s['n']}")
+    dest.write_text("\n".join(out_lines) + "\n", encoding="utf-8", newline="\n")
+    print(f"wrote {dest}")
 
 
 if __name__ == "__main__":

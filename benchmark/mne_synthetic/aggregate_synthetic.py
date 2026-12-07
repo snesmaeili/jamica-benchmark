@@ -68,7 +68,13 @@ def _flatten_one(json_path: Path) -> tuple[dict, list[dict]]:
             )
             break
 
+    prov = payload.get("provenance") if isinstance(payload.get("provenance"), dict) else {}
+    schema_version = synth.get("schema_version")
+    jamica_commit = prov.get("jamica_commit") or ""
+
     row = {
+        "schema_version": schema_version,
+        "jamica_commit": jamica_commit,
         "condition": synth.get("condition_id"),
         "seed": synth.get("seed"),
         "random_state": payload.get("random_state") if payload.get("random_state") is not None else synth.get("random_state"),

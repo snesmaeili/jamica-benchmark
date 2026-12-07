@@ -167,8 +167,14 @@ def build_manifest(root: Path, out_tsv: Path, commit_map_path: Path | None = Non
     return rows
 
 
-def render_study_md(spec: dict) -> str:
+def render_study_md(spec: dict, figures_commit: str | None = None) -> str:
     """Render a standardized ``STUDY.md`` from a study metadata dict."""
+    fig_commit = str(spec.get("figures_commit") or figures_commit or "").strip()
+    figures_line = (
+        f"- **Figures built from:** `{fig_commit}`"
+        if fig_commit
+        else "- **Figures built from:** (not yet built)"
+    )
     lines = [
         f"# Study: `{spec['study']}`",
         "",
@@ -177,6 +183,7 @@ def render_study_md(spec: dict) -> str:
         f"- **Job ID(s):** {', '.join(str(j) for j in spec.get('job_ids', []))}",
         f"- **jamica commit:** `{spec.get('jamica_commit', '')}`",
         f"- **jamica-benchmark commit(s):** {', '.join(f'`{c}`' for c in spec.get('benchmark_commits', []))}",
+        figures_line,
         "",
         "## Settings",
         "",
@@ -194,14 +201,18 @@ def render_study_md(spec: dict) -> str:
     return "\n".join(lines)
 
 
-def write_study_docs(studies_json: Path, results_root: Path) -> list[Path]:
+def write_study_docs(
+    studies_json: Path,
+    results_root: Path,
+    figures_commit: str | None = None,
+) -> list[Path]:
     """Write ``<results_root>/<study>/STUDY.md`` for each entry in ``studies_json``."""
     specs = json.loads(studies_json.read_text(encoding="utf-8"))
     written: list[Path] = []
     for spec in specs:
         target = results_root / spec["study"] / "STUDY.md"
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(render_study_md(spec), encoding="utf-8")
+        target.write_text(render_study_md(spec, figures_commit=figures_commit), encoding="utf-8")
         written.append(target)
     return written
 
@@ -213,11 +224,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--commit-map", type=Path, default=None)
     ap.add_argument("--studies-json", type=Path, default=None)
     ap.add_argument("--study-results-root", type=Path, default=None)
+    ap.add_argument(
+        "--figures-commit",
+        type=str,
+        default=None,
+        help="Git commit SHA used to build figures/tables, recorded in each STUDY.md under 'Figures built from'.",
+    )
     args = ap.parse_args(argv)
 
     build_manifest(args.root, args.out_manifest, commit_map_path=args.commit_map)
     if args.studies_json is not None and args.study_results_root is not None:
-        write_study_docs(args.studies_json, args.study_results_root)
+        write_study_docs(args.studies_json, args.study_results_root, figures_commit=args.figures_commit)
     return 0
 
 

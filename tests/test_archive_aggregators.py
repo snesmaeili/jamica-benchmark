@@ -11,6 +11,7 @@ import pytest
 from benchmark.cc_benchmark.sweep import aggregate_chunk_sweep as acs
 from scripts.paper import (
     aggregate_comparator_studies as acmp,
+    aggregate_fig2_topography as af2,
     aggregate_multimodel_study as amm,
     aggregate_node_sharing as ans,
     build_archive_manifest as bam,
@@ -354,3 +355,155 @@ def test_build_archive_manifest_and_study_md(tmp_path: Path) -> None:
     assert "# Study: `block_sweep_cpu`" in study_md
     assert "8771813" in study_md
     assert "NumPy f64 at B=65536 dropped" in study_md
+
+
+# ---------------------------------------------------------------------------
+# 6. itercurve_extra discovery + cuda -> gpu normalization
+# ---------------------------------------------------------------------------
+def test_aggregate_comparator_itercurve_extra_and_cuda_normalization(tmp_path: Path) -> None:
+    comp_root = tmp_path / "comparator"
+    w_eye = [[1.0, 0.0], [0.0, 1.0]]
+    # Table tennis CPU under itercurve/ with two distinct seeds having different ll_final
+    for n_it, t_s in [(100, 14.0), (1000, 140.0)]:
+        _write_json(
+            comp_root / f"itercurve/itercurve_cpu/iter{n_it}/amica_python_jax_sub-01_seed0_result.json",
+            {"implementation": "amica_python_jax", "device": "cpu", "seed_used": 0, "fit_time_s": t_s, "n_iter": n_it, "n_components": 64, "n_samples": 700000, "ll_final": -1.200, "peak_rss_gb": 2.1, "W": w_eye},
+        )
+        _write_json(
+            comp_root / f"itercurve/itercurve_cpu/iter{n_it}/amica_python_jax_sub-01_seed1_result.json",
+            {"implementation": "amica_python_jax", "device": "cpu", "seed_used": 1, "fit_time_s": t_s + 0.5, "n_iter": n_it, "n_components": 64, "n_samples": 700000, "ll_final": -1.205, "peak_rss_gb": 2.1, "W": w_eye},
+        )
+    # ds004504 CPU under itercurve_extra/
+    for n_it, t_s in [(100, 4.0), (1000, 40.0)]:
+        _write_json(
+            comp_root / f"itercurve_extra/ds004504/ds004504_sub37_cpu/iter{n_it}/amica_python_jax_sub-37_seed0_result.json",
+            {"implementation": "amica_python_jax", "device": "cpu", "fit_time_s": t_s, "n_iter": n_it, "n_components": 15, "n_samples": 180000, "ll_final": -1.1, "peak_rss_gb": 0.6, "W": w_eye},
+        )
+    # ds004621 GPU PyTorch (device="cuda") under itercurve_extra/gpu/
+    for n_it, t_s in [(100, 2.5), (1000, 20.5)]:
+        _write_json(
+            comp_root / f"itercurve_extra/gpu/ds004621/iter{n_it}/scott_huberty_torch_sub-01_seed0_result.json",
+            {
+                "implementation": "scott_huberty_torch",
+                "device": "cuda",
+                "fit_time_s": t_s,
+                "n_iter": n_it,
+                "n_components": 64,
+                "n_samples": 175000,
+                "ll_final": -1.15,
+                "peak_rss_gb": 1.3,
+                "peak_vram_gb": 2.1,
+                "nvml_peak_vram_gb": 3.4,
+                "W": w_eye,
+            },
+        )
+    # mne_ica must be ignored
+    _write_json(
+        comp_root / "itercurve_extra/ds004504/ds004504_sub37_cpu/mne_ica/picard_sub-37_seed0_result.json",
+        {"implementation": "mne_picard", "device": "cpu", "fit_time_s": 5.0, "n_iter": 50, "n_components": 15, "n_samples": 180000},
+    )
+
+    out_dir = tmp_path / "out_ic"
+    assert acmp.main(["--iter-curve-roots", str(comp_root), "--out-dir", str(out_dir)]) == 0
+    slopes = list(csv.DictReader((out_dir / "iter_curve/aggregated/iter_curve_slopes.csv").open(encoding="utf-8")))
+    keys = {(r["dataset"], r["subject"], r["device"], r["implementation"]) for r in slopes}
+    assert ("ds004505", "sub-01", "cpu", "amica_python_jax") in keys
+    assert ("ds004504", "sub-37", "cpu", "amica_python_jax") in keys
+    assert ("ds004621", "sub-01", "gpu", "scott_huberty_torch") in keys  # cuda normalized to gpu
+    gpu_row = [r for r in slopes if r["device"] == "gpu"][0]
+    assert float(gpu_row["nvml_peak_vram_gb"]) == pytest.approx(3.4)
+    # Same-seed reference pairing: full-batch jamica CPU vs itself must be identically 0 / 1.0
+    tt_ref = [r for r in slopes if r["dataset"] == "ds004505" and r["implementation"] == "amica_python_jax"][0]
+    assert float(tt_ref["abs_ll_diff_vs_ref"]) == 0.0
+    assert float(tt_ref["worst_matched_corr_vs_ref"]) == pytest.approx(1.0)
+
+    # Fail closed if a GPU 1000-iteration result file lacks nvml_peak_vram_gb (Decision 50)
+    bad_comp = tmp_path / "comparator_missing_nvml"
+    _write_json(
+        bad_comp / "itercurve_extra/gpu/ds004621/iter1000/scott_huberty_torch_sub-01_seed0_result.json",
+        {
+            "implementation": "scott_huberty_torch",
+            "device": "cuda",
+            "fit_time_s": 20.5,
+            "n_iter": 1000,
+            "n_components": 64,
+            "n_samples": 175000,
+            "ll_final": -1.15,
+            "peak_rss_gb": 1.3,
+            "peak_vram_gb": 2.1,
+            "nvml_peak_vram_gb": None,
+            "W": w_eye,
+        },
+    )
+    with pytest.raises(ValueError, match="nvml_peak_vram_gb"):
+        acmp.load_iter_curve_runs([bad_comp])
+
+
+# ---------------------------------------------------------------------------
+# 7. Figure 2 20-seed topography aggregator (pass + fail-closed checks)
+# ---------------------------------------------------------------------------
+def _make_fake_fig2_20seeds(root: Path, *, bad_commit_seed: str | None = None, skip_seed: str | None = None) -> None:
+    methods = [
+        ("amica_3000", "AMICA 3,000", 3000, "max_iter", 0.96),
+        ("amica_10000", "AMICA 10,000", 10000, "max_iter", 0.97),
+        ("picard", "Picard", 120, "converged", 0.92),
+        ("extended_infomax", "Ext. Infomax", 512, "max_iter", 0.89),
+        ("fastica", "FastICA", 200, "converged", 0.85),
+    ]
+    for idx in range(1, 21):
+        name = f"seed_{idx:02d}{idx:02d}"
+        if name == skip_seed:
+            continue
+        sdir = root / name
+        sdir.mkdir(parents=True, exist_ok=True)
+        commit = "deadbeef0000" if name == bad_commit_seed else "08205729a8cddd27d8b2d010668cc8ca2bcbc769"
+        _write_json(
+            sdir / "figure2_topography_manifest.json",
+            {
+                "provenance": {"jamica": {"jamica_commit": commit}},
+                "simulation": {"data_seed": idx * 101, "n_true_sources": 4, "n_channels": 4},
+            },
+        )
+        with (sdir / "matched_topographies.csv").open("w", encoding="utf-8", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=["method", "planted_source_index", "abs_r"], lineterminator="\n")
+            w.writeheader()
+            for src in range(4):
+                for m_key, _, _, _, base in methods:
+                    w.writerow({"method": m_key, "planted_source_index": src, "abs_r": round(base - 0.002 * idx - 0.001 * src, 5)})
+        if name == "seed_0101":
+            np.savez(sdir / "figure2_topography_maps.npz", sensor_positions=np.zeros((4, 2)), A_true=np.eye(4))
+            with (sdir / "panel_d_selected_sources.csv").open("w", encoding="utf-8", newline="") as fh:
+                w = csv.DictWriter(fh, fieldnames=["rank", "planted_source_index", "source_label", "source_hemi", "q_best_method"], lineterminator="\n")
+                w.writeheader()
+                w.writerow({"rank": 1, "planted_source_index": 0, "source_label": "l", "source_hemi": "lh", "q_best_method": 0.9})
+            with (sdir / "method_configuration.csv").open("w", encoding="utf-8", newline="") as fh:
+                w = csv.DictWriter(fh, fieldnames=["method", "display_name", "actual_n_iter", "stopping_reason"], lineterminator="\n")
+                w.writeheader()
+                for m_key, disp, it, rsn, _ in methods:
+                    w.writerow({"method": m_key, "display_name": disp, "actual_n_iter": it, "stopping_reason": rsn})
+
+
+def test_aggregate_fig2_topography_20seeds_and_fail_closed(tmp_path: Path) -> None:
+    in_ok = tmp_path / "fig2_ok"
+    _make_fake_fig2_20seeds(in_ok)
+    out_ok = tmp_path / "out_ok"
+    assert af2.main(["--input-dir", str(in_ok), "--out-dir", str(out_ok)]) == 0
+    dest = out_ok / "synthetic_v2/aggregated/fig2_topography_data"
+    rows = list(csv.DictReader((dest / "matched_topographies.csv").open(encoding="utf-8")))
+    seeds = {int(r["data_seed"]) for r in rows}
+    assert len(seeds) == 20 and 101 in seeds and 2020 in seeds
+    for fname in ("figure2_topography_maps.npz", "figure2_topography_manifest.json", "panel_d_selected_sources.csv", "method_configuration.csv", "topography_recovery_summary.csv", "aggregation_audit.json"):
+        assert (dest / fname).is_file(), f"Missing {fname}"
+
+    # Fail closed if any of the 20 seed folders is missing
+    in_missing = tmp_path / "fig2_missing"
+    _make_fake_fig2_20seeds(in_missing, skip_seed="seed_1515")
+    with pytest.raises(FileNotFoundError, match="seed_1515"):
+        af2.aggregate_fig2_topography(in_missing, tmp_path / "out_missing")
+
+    # Fail closed if any seed manifest records a non-0820572 jamica commit
+    in_bad = tmp_path / "fig2_bad_commit"
+    _make_fake_fig2_20seeds(in_bad, bad_commit_seed="seed_0707")
+    with pytest.raises(ValueError, match="0820572"):
+        af2.aggregate_fig2_topography(in_bad, tmp_path / "out_bad")
+

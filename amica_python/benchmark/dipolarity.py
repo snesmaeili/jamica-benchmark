@@ -48,6 +48,33 @@ class ICDipoleFit:
     error: str | None = None
 
 
+def _sanitize_info_dig(info):
+    """Return a copy of ``info`` with non-finite digitization points stripped.
+
+    EEGLAB ``.set`` files that contain unlocalized auxiliary channels (such as
+    ``ds004505`` noise, EMG, and IMU channels) leave ``[nan, nan, nan]``
+    ``FIFFV_POINT_EEG`` entries in ``info["dig"]`` even after ``raw.pick()``
+    drops those channels. ``mne.bem.fit_sphere_to_headshape`` feeds every EEG
+    digitization point to ``np.linalg.lstsq``, which fails in LAPACK with
+    ``SVD did not converge in Linear Least Squares`` if any entry is non-finite.
+
+    The caller's ``info`` is never mutated. When all digitization points are
+    already finite (e.g. ``ds004504`` and ``ds004621``), ``info["dig"]`` is left
+    identically unchanged.
+    """
+    info_clean = info.copy()
+    dig = info_clean.get("dig")
+    if dig:
+        clean_dig = [
+            d for d in dig
+            if d is not None and np.all(np.isfinite(np.asarray(d["r"], dtype=float)))
+        ]
+        if len(clean_dig) != len(dig):
+            with info_clean._unlock():
+                info_clean["dig"] = clean_dig
+    return info_clean
+
+
 def _make_sphere_bem(info=None):
     """Build the Frank 2022 spherical 4-shell BEM fitted to the sensor montage."""
     import mne
@@ -56,10 +83,11 @@ def _make_sphere_bem(info=None):
             "info with sensor positions/digitization points is required for "
             "montage-fitted sphere model (r0='auto', head_radius='auto')."
         )
+    info_clean = _sanitize_info_dig(info)
     return mne.bem.make_sphere_model(
         r0=SPHERE_FRANK_2022["r0"],
         head_radius=SPHERE_FRANK_2022["head_radius"],
-        info=info,
+        info=info_clean,
         relative_radii=SPHERE_FRANK_2022["relative_radii"],
         sigmas=SPHERE_FRANK_2022["sigmas"],
         verbose="ERROR",
@@ -151,6 +179,8 @@ def fit_ic_dipoles(
         info = ica.info
     if info is None:
         raise ValueError("info must be provided (mne.Info with EEG channels + montage)")
+    # Strip any non-finite digitization points on a copy (never mutates caller).
+    info = _sanitize_info_dig(info)
     # Restrict info to the exact channels (and order) fitted by `ica` so bad or
     # non-EEG channels excluded from ICA cannot misalign `ica.get_components()`.
     ica_ch_names = getattr(ica, "ch_names", None)

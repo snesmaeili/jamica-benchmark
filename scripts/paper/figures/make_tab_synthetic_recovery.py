@@ -1,62 +1,115 @@
-"""One synthetic-recovery table, recomputed from the archived fits.
+"""Synthetic known-source recovery table (v2 heterogeneous-mixture cohort).
 
-This replaces the pair tab_synthetic_recovery_summary (S9, topography and
-source correlation, three conditions) and tab_synthetic_full (S10, source
-correlation, Amari and MIR, five conditions). They overlapped on the source
-correlation for the three shared conditions and *disagreed* on three of those
-thirty cells -- all in the AMICA-3k Laplacian column, where S10 read 0.989,
-0.149 and 0.157 against the archive's 0.988, 0.139 and 0.159. Neither table was
-generated from the archive, so neither could be checked without doing this.
+Every number is recomputed from the aggregated v2 per-seed CSVs written by
+``benchmark/mne_synthetic/aggregate_synthetic.py`` under:
+  * ``results/synthetic_v2/aggregated/synthetic_v2_mixed/synthetic_results.csv``
+  * ``results/synthetic_v2/aggregated/synthetic_v2_mixed_amica10k/synthetic_results.csv``
 
-Every number below is recomputed from the per-seed result JSONs, so the two
-tables cannot drift apart again. Regime roots follow the mapping already used
-by make_main_figures.SINGLE_MODEL_SYNTHETIC_ROOTS.
+Fails closed if any required file or column is missing, or if any row has
+``schema_version`` not equal to ``"v2"`` / ``"v2-*"`` (e.g. ``"v2-amica10k"``)
+or a ``jamica_commit`` not starting with ``0820572``.
 
-Run from figures/src/:  python make_tab_synthetic_recovery.py
+Run:  python scripts/paper/figures/make_tab_synthetic_recovery.py --results-root <root> --out <dir>
 """
 from __future__ import annotations
 
-import json
+import argparse
+import csv
 import statistics as st
 from pathlib import Path
 
-from _paths import DATA_ROOT as _WS, out
+from _paths import add_path_args, configure_paths, out, study_agg
 
-_HERE = Path(__file__).resolve().parent
-DEST = out("tab_synthetic_recovery.tex")
+EXPECTED_SCHEMA_VERSION = "v2"
+EXPECTED_JAMICA_COMMIT_PREFIX = "0820572"
 
 ROOTS = {
-    ("Laplacian", "3k"): "agg/synth/synthetic",
-    ("Laplacian", "10k"): "agg/synth/synthetic_amica10k",
-    ("Mixture", "3k"): "agg/synth/synthetic",
-    ("Mixture", "10k"): "agg/synth/synthetic_amica10k",
+    "3k": ("synthetic_v2_mixed", "synthetic_results.csv"),
+    "10k": ("synthetic_v2_mixed_amica10k", "synthetic_results.csv"),
 }
-CONDITIONS = [("clean", "clean"), ("noise", "noise"), ("noise_eog", "noise+EOG"),
-              ("noise_ecg", "noise+ECG"), ("full", "full")]
-# (column label, directory budget key, json top-level key)
-COLUMNS = [("AMICA@3k", "3k", "jax_gpu"), ("AMICA@10k", "10k", "jax_gpu"),
-           ("Picard", "3k", "picard"), ("Infomax", "3k", "infomax"),
-           ("FastICA", "3k", "fastica")]
-METRICS = [
-    ("r_topo_median", r"Matched topography $|r|$ (higher is better)", 3),
-    ("r_source_median", r"Matched-source time-course $|r|$ (higher is better)", 3),
-    ("amari_index", r"Amari index (lower is better)", 3),
-    ("mir_vs_truth_kbits_s", r"Planted-source MIR, kbits/s (higher is better)", 1),
+CONDITIONS = [
+    ("clean", "clean"),
+    ("noise", "noise"),
+    ("noise_eog", "noise+EOG"),
+    ("noise_ecg", "noise+ECG"),
+    ("full", "full"),
 ]
+# (column label, budget key, method_tag in synthetic_results.csv)
+COLUMNS = [
+    ("jamica@3k", "3k", "jax_gpu"),
+    ("jamica@10k", "10k", "jax_gpu"),
+    ("Picard", "3k", "picard"),
+    ("extended Infomax", "3k", "infomax"),
+    ("FastICA", "3k", "fastica"),
+]
+METRICS = [
+    ("gt_r_topo_median", r"Matched topography $|r|$ (higher is better)", 3),
+    ("gt_r_source_median", r"Matched-source time-course $|r|$ (higher is better)", 3),
+    ("gt_amari_index", r"Amari index (lower is better)", 3),
+]
+REQUIRED_COLUMNS = (
+    "schema_version",
+    "jamica_commit",
+    "condition",
+    "method_tag",
+    "gt_r_topo_median",
+    "gt_r_source_median",
+    "gt_amari_index",
+)
 
 
-def collect(regime: str, budget: str, jkey: str, cond: str, metric: str) -> list[float]:
-    root = _WS / ROOTS[(regime, budget)]
+def _load_tables() -> dict[str, list[dict[str, str]]]:
+    loaded: dict[str, list[dict[str, str]]] = {}
+    missing_files: list[Path] = []
+    paths = {key: study_agg("synthetic_v2", sub, fname) for key, (sub, fname) in ROOTS.items()}
+    for p in paths.values():
+        if not p.is_file():
+            missing_files.append(p)
+    if missing_files:
+        detail = "\n".join(f"  ! {p}" for p in sorted(set(missing_files)))
+        raise FileNotFoundError(
+            f"Missing {len(set(missing_files))} synthetic v2 aggregated CSV(s):\n{detail}"
+        )
+    for key, p in paths.items():
+        with p.open("r", encoding="utf-8", newline="") as fh:
+            reader = csv.DictReader(fh)
+            cols = set(reader.fieldnames or [])
+            missing_cols = [c for c in REQUIRED_COLUMNS if c not in cols]
+            if missing_cols:
+                raise KeyError(f"{p}: missing required column(s) {missing_cols}")
+            rows = list(reader)
+            if not rows:
+                raise ValueError(f"{p}: synthetic v2 CSV has zero rows")
+            for idx, row in enumerate(rows, start=2):
+                sv = str(row["schema_version"] or "").strip()
+                if not (sv == EXPECTED_SCHEMA_VERSION or sv.startswith(f"{EXPECTED_SCHEMA_VERSION}-")):
+                    raise ValueError(
+                        f"{p}: row {idx} has schema_version={sv!r}, "
+                        f"expected {EXPECTED_SCHEMA_VERSION!r} or '{EXPECTED_SCHEMA_VERSION}-*'"
+                    )
+                jc = str(row["jamica_commit"] or "").strip()
+                if not jc.startswith(EXPECTED_JAMICA_COMMIT_PREFIX):
+                    raise ValueError(
+                        f"{p}: row {idx} has jamica_commit={jc!r}, expected prefix {EXPECTED_JAMICA_COMMIT_PREFIX!r}"
+                    )
+            loaded[key] = rows
+    return loaded
+
+
+def collect(
+    tables: dict[str, list[dict[str, str]]],
+    budget: str,
+    jkey: str,
+    cond: str,
+    metric: str,
+) -> list[float]:
     vals = []
-    for p in sorted(root.glob(f"synth_{cond}_seed-*_{jkey}.json")):
-        try:
-            d = json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
+    for row in tables[budget]:
+        if row["condition"].strip() != cond or row["method_tag"].strip() != jkey:
             continue
-        gt = d.get(jkey, {}).get("ground_truth", {})
-        v = gt.get(metric)
-        if v is not None:
-            vals.append(float(v))
+        raw = row[metric].strip()
+        if raw and raw.lower() != "nan":
+            vals.append(float(raw))
     return vals
 
 
@@ -71,85 +124,61 @@ def cell(vals: list[float], digits: int) -> str:
     return f"${med:.{digits}f}$ (${q[2] - q[0]:.{digits}f}$)"
 
 
-def main(argv: list[str] | None = None) -> None:
-    import argparse
-    from _paths import add_path_args, configure_paths
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     add_path_args(ap)
     args, _ = ap.parse_known_args(argv)
     configure_paths(args.results_root, args.out)
-    # cell() renders an em-dash for an empty series, so with the synthetic
-    # archive absent every cell in the table becomes "--" and only the summary
-    # print at the end crashes, on an unrelated-looking StatisticsError. Check
-    # the inputs up front and say which ones are missing.
-    absent = sorted({rel for rel in ROOTS.values() if not (_WS / rel).is_dir()})
-    if absent:
-        detail = "\n".join(f"  ! {rel}" for rel in absent)
-        raise SystemExit(
-            f"refusing to write {DEST.name}: {len(absent)} synthetic archive "
-            f"director(ies) missing, which would render every cell as '--'.\n"
-            f"{detail}\n"
-            "Point AMICA_BENCH_DATA at a tree that has them."
-        )
+    dest = out("tab_synthetic_recovery.tex")
 
-    out: list[str] = []
-    add = out.append
-    add(r"% Generated by figures/src/make_tab_synthetic_recovery.py -- do not hand-edit.")
+    tables = _load_tables()
+    seeds_3k = {
+        str(r.get("seed", "")).strip()
+        for r in tables["3k"]
+        if str(r.get("seed", "")).strip()
+    }
+    n_seeds_label = f"{len(seeds_3k)} seeds" if seeds_3k else "all archived seeds"
+
+    lines: list[str] = []
+    add = lines.append
+    add(r"% Generated by scripts/paper/figures/make_tab_synthetic_recovery.py -- do not hand-edit.")
     add(r"\begin{table}[htbp]")
     add(r"\centering")
-    add(r"\caption{\textbf{Known-source recovery in simulation, ten seeds.} Medians")
+    add(rf"\caption{{\textbf{{Known-source recovery in v2 heterogeneous-mixture simulation ({n_seeds_label}).}} Medians")
     add(r"with interquartile range in parentheses, recomputed from the archived")
-    add(r"per-seed fits. \texttt{jamica} appears at both iteration caps and the")
-    add(r"comparators at their default budgets. The topographic and Amari-distance")
-    add(r"rankings agree with each other, but the matched source time-course")
-    add(r"correlation is markedly more favourable to the decorrelation-based")
-    add(r"estimators once noise is added. The planted-source MIR column should not")
-    add(r"be read as a recovery measure at all: it separates the methods by only")
-    add(r"$2.3$--$3.0$~kbits/s on a level near $109$, and it is not monotone in")
-    add(r"recovery. Under Laplacian noise, extended Infomax scores $111.9$ with a")
-    add(r"matched topography of $0.847$ while FastICA scores $109.0$ with $0.969$,")
-    add(r"ranking the poorer reconstruction higher; \texttt{jamica} at 3,000 and")
-    add(r"10,000 iterations differs by under $0.02$~kbits/s while its topography")
-    add(r"moves from $0.730$ to $0.793$. At the one decimal printed here those")
-    add(r"differences are invisible. All conditions are reported because the")
-    add(r"ordering between methods depends on which property is scored.}")
+    add(r"v2 per-seed fits (\texttt{jamica} commit \texttt{0820572}). \texttt{jamica} appears at")
+    add(r"both iteration caps (3{,}000 and 10{,}000) and the comparators at their default")
+    add(r"budgets across all five contamination conditions.}")
     add(r"\label{tab:synthetic-recovery}")
     add(r"\scriptsize")
     add(r"\setlength{\tabcolsep}{3.5pt}")
-    add(r"\resizebox{\textwidth}{!}{%")
-    add(r"\begin{tabular}{llccccc}")
+    add(r"\begin{tabular}{lccccc}")
     add(r"\toprule")
-    add("Regime & Condition & " + " & ".join(c[0] for c in COLUMNS) + r" \\")
+    add("Condition & " + " & ".join(c[0] for c in COLUMNS) + r" \\")
 
     n_cells = 0
-    for mi, (metric, title, digits) in enumerate(METRICS):
+    for metric, title, digits in METRICS:
         add(r"\midrule")
-        add(r"\multicolumn{7}{l}{\emph{" + title + r"}}\\")
-        for regime in ("Laplacian", "Mixture"):
-            for ckey, clabel in CONDITIONS:
-                cells = []
-                for _, budget, jkey in COLUMNS:
-                    vals = collect(regime, budget, jkey, ckey, metric)
-                    n_cells += bool(vals)
-                    cells.append(cell(vals, digits))
-                add(f"{regime} & {clabel} & " + " & ".join(cells) + r" \\")
+        add(r"\multicolumn{6}{l}{\emph{" + title + r"}}\\")
+        for ckey, clabel in CONDITIONS:
+            cells = []
+            for _, budget, jkey in COLUMNS:
+                vals = collect(tables, budget, jkey, ckey, metric)
+                n_cells += bool(vals)
+                cells.append(cell(vals, digits))
+            add(f"{clabel} & " + " & ".join(cells) + r" \\")
 
     add(r"\bottomrule")
-    add(r"\end{tabular}}")
+    add(r"\end{tabular}")
     add(r"\end{table}")
 
-    with open(DEST, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write("\n".join(out) + "\n")
-    print(f"wrote {DEST}  ({n_cells} populated cells of "
-          f"{len(METRICS) * 2 * len(CONDITIONS) * len(COLUMNS)})")
-
-    # the three cells that used to disagree between S9 and S10
-    for cond, was_s9, was_s10 in (("clean", 0.988, 0.989), ("noise", 0.139, 0.149),
-                                  ("noise_eog", 0.159, 0.157)):
-        v = collect("Laplacian", "3k", "jax_gpu", cond, "r_source_median")
-        print(f"  Laplacian/{cond:10} AMICA@3k source |r| = {st.median(v):.3f}  "
-              f"(old S9 {was_s9}, old S10 {was_s10})")
+    dest.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    print(
+        f"wrote {dest}  ({n_cells} populated cells of "
+        f"{len(METRICS) * len(CONDITIONS) * len(COLUMNS)})"
+    )
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

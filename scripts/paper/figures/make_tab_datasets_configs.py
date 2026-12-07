@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate tab_datasets_configs.tex from the run manifests.
+"""Generate tab_datasets_configs.tex from the aggregated real-EEG benchmark tables.
 
 Writing this generator surfaced an error in the published table. The caption
 reads "Durations and data-sufficiency ratios are medians [IQR]", and the
@@ -15,67 +15,93 @@ are not wrong; the bracket label is. This script emits the range explicitly and
 labels it as a range, so the caption and the contents agree.
 
 Per-subject values are deduplicated by subject id, because each subject appears
-once per estimator/backend in the manifest set and kappa is a property of the
+once per estimator/backend in the benchmark CSV and kappa is a property of the
 data, not of the estimator.
 
 Usage:
-    python make_tab_datasets_configs.py            # print to stdout
-    python make_tab_datasets_configs.py --write    # write ../../tab_datasets_configs.tex
+    python make_tab_datasets_configs.py --results-root <root>            # print to stdout
+    python make_tab_datasets_configs.py --results-root <root> --write    # write <OUT_ROOT>/tab_datasets_configs.tex
 """
 
 from __future__ import annotations
 
 import argparse
-import glob
-import json
-import os
+import csv
 import statistics as st
 from pathlib import Path
 
-from _paths import DATA_ROOT as WORKSPACE, out
+from _paths import add_path_args, configure_paths, out, study_agg
 
 HERE = Path(__file__).resolve().parent
-OUT = out("tab_datasets_configs.tex")
 
-# Editorial columns (not derivable from the manifests) alongside the manifest
-# directory each cohort's numbers come from.
+# Editorial columns (not derivable from the CSVs) alongside the cohort accession
+# under results/realeeg/aggregated/<accession>/benchmark_results.csv.
 COHORTS = [
     {
-        "label": "Table tennis", "accession": "ds004505",
+        "label": "Table tennis",
+        "accession": "ds004505",
         "role": "Active high-density stress test",
         "chans": "120 selected $\\rightarrow 64$ PCs\n(270--340 stored)",
         "sampling": "250~Hz native",
-        "results_dir": "agg/ds004505",
     },
     {
-        "label": "Eyes-closed rest", "accession": "ds004504",
+        "label": "Eyes-closed rest",
+        "accession": "ds004504",
         "role": "Low-density resting replication",
         "chans": "19 $\\rightarrow 15$ PCs",
         "sampling": "500 $\\rightarrow$ 250~Hz",
-        "results_dir": "agg/ds004504",
     },
     {
-        "label": "Eyes-open rest", "accession": "ds004621",
+        "label": "Eyes-open rest",
+        "accession": "ds004621",
         "role": "High-density resting replication",
         "chans": "127 stored $\\rightarrow 64$ PCs\n(128-channel system)",
         "sampling": "1000 $\\rightarrow$ 250~Hz",
-        "results_dir": "agg/ds004621",
     },
 ]
 
+REQUIRED_COLUMNS = (
+    "dataset",
+    "subject",
+    "duration_min",
+    "kappa_channels",
+    "kappa_effective",
+)
 
-def per_subject(results_dir: Path, accession: str) -> dict[str, dict]:
-    found: dict[str, dict] = {}
-    for f in glob.glob(str(results_dir / "*.json")):
-        try:
-            j = json.load(open(f, encoding="utf-8"))
-        except Exception:
-            continue
-        if not isinstance(j, dict):
-            continue
-        d = j.get("_data") or {}
-        if d.get("dataset") == accession and d.get("subject"):
-            found[d["subject"]] = d
+
+def _require_float(row: dict, col: str, path: Path, row_idx: int) -> float:
+    raw = row[col]
+    if raw is None or str(raw).strip() == "" or str(raw).strip().lower() == "nan":
+        raise ValueError(f"{path}: row {row_idx} missing required numeric value in column {col!r}")
+    return float(raw)
+
+
+def per_subject(csv_path: Path, accession: str) -> dict[str, dict[str, float]]:
+    if not csv_path.is_file():
+        raise FileNotFoundError(f"Missing required real-EEG benchmark table for {accession}: {csv_path}")
+    found: dict[str, dict[str, float]] = {}
+    with csv_path.open("r", encoding="utf-8", newline="") as fh:
+        reader = csv.DictReader(fh)
+        cols = set(reader.fieldnames or [])
+        missing = [c for c in REQUIRED_COLUMNS if c not in cols]
+        if missing:
+            raise KeyError(f"{csv_path}: missing required column(s) {missing}")
+        for idx, row in enumerate(reader, start=2):
+            ds_raw = row["dataset"]
+            if ds_raw is None or not str(ds_raw).strip():
+                raise ValueError(f"{csv_path}: row {idx} has empty 'dataset' value")
+            ds = str(ds_raw).strip()
+            if ds != accession:
+                continue
+            sub_raw = row["subject"]
+            if sub_raw is None or not str(sub_raw).strip():
+                raise ValueError(f"{csv_path}: row {idx} has empty 'subject' value")
+            sub = str(sub_raw).strip()
+            found[sub] = {
+                "duration_min": _require_float(row, "duration_min", csv_path, idx),
+                "kappa_channels": _require_float(row, "kappa_channels", csv_path, idx),
+                "kappa_effective": _require_float(row, "kappa_effective", csv_path, idx),
+            }
     return found
 
 
@@ -93,24 +119,23 @@ def fmt(v: float, dp: int) -> str:
     return f"{v:.{dp}f}"
 
 
-def main() -> int:
-    from _paths import add_path_args, configure_paths
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--write", action="store_true")
-    ap.add_argument("--workspace", default=str(WORKSPACE))
     add_path_args(ap)
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     configure_paths(args.results_root, args.out)
-    ws = Path(args.workspace)
+    out_path = out("tab_datasets_configs.tex")
 
     rows, notes = [], []
     for c in COHORTS:
-        subs = per_subject(ws / c["results_dir"], c["accession"])
+        csv_path = study_agg("realeeg", c["accession"], "benchmark_results.csv")
+        subs = per_subject(csv_path, c["accession"])
         if not subs:
-            raise SystemExit(f"no manifests for {c['accession']} in {c['results_dir']}")
-        dur = [v["duration_s"] / 60 for v in subs.values() if v.get("duration_s")]
-        kch = [v["kappa_channels"] for v in subs.values() if v.get("kappa_channels")]
-        kef = [v["kappa_effective"] for v in subs.values() if v.get("kappa_effective")]
+            raise ValueError(f"{csv_path}: no subject rows found for dataset {c['accession']!r}")
+        dur = [v["duration_min"] for v in subs.values()]
+        kch = [v["kappa_channels"] for v in subs.values()]
+        kef = [v["kappa_effective"] for v in subs.values()]
 
         dm, dq1, dq3 = med_iqr(dur)          # duration: genuinely median [IQR]
         cm, clo, chi = med_range(kch)        # kappa: median [min, max]
@@ -126,7 +151,7 @@ def main() -> int:
         notes.append(f"{c['accession']}: n={len(subs)}")
 
     body = "\n\n".join(rows)
-    tex = f"""% GENERATED by figures/src/make_tab_datasets_configs.py -- do not edit by hand.
+    tex = f"""% GENERATED by scripts/paper/figures/make_tab_datasets_configs.py -- do not edit by hand.
 \\begin{{table}}[htbp]
 \\centering
 \\caption{{
@@ -170,20 +195,20 @@ $\\kappa_{{\\mathrm{{eff}}}}$ \\\\
 \\scriptsize
 \\textit{{Notes.}}
 \\(\\kappa_{{\\mathrm{{channels}}}}=T/C^2\\) uses the analysed channel count,
-whereas \\(\\kappa_{{\\mathrm{{eff}}}}=T/N^2\\) uses the retained PCA rank.
+whereas \\(\\kappa_{{\\mathrm{{eff}}}}=T/D^2\\) uses the retained PCA rank.
 Ratios are reported as median with the full across-participant range in
 parentheses, so the least favourable participant is visible.
 All cohorts used raw OpenNeuro data, 1--100~Hz filtering, 250-Hz sampling,
 matched within-participant inputs, and no manual component rejection.
-Single-model \\texttt{{amica}} used \\(M=1\\), \\(K=3\\), seed~42, and a
+Single-model \\texttt{{jamica}} used \\(M=1\\), \\(K=3\\), seed~42, and a
 3,000-iteration cap. Comparators used method-specific stopping with a
 5,000-iteration maximum.
 \\end{{minipage}}
 \\end{{table}}
 """
     if args.write:
-        OUT.write_text(tex, encoding="utf-8")
-        print(f"wrote {OUT}")
+        out_path.write_text(tex, encoding="utf-8")
+        print(f"wrote {out_path}")
     else:
         print(tex)
     print("cohorts: " + "; ".join(notes))

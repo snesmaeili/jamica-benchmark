@@ -254,8 +254,9 @@ def _resolve_impl_spec(
 
     if impl == "pyamica":
         env = dict(base, TORCH_DEVICE="cuda" if device == "gpu" else "cpu")
-        if chunk != FULL:
-            env["AMICA_PYAMICA_CHUNK"] = str(int(chunk))
+        # Pass n_samples explicitly for FULL so pyamica/_core.py:917 does NOT
+        # silently fall back to its CPU ~32 MiB L3 auto chunk_t (= 16,384 at C=64).
+        env["AMICA_PYAMICA_CHUNK"] = str(n_samples if chunk == FULL else int(chunk))
         return "pyamica_torch", ip.VENV_COMPETITORS, ip.RUNNERS_DIR / "run_pyamica.py", env, _oversized_reason
 
     if impl in ("scott_huberty", "scott_huberty_daarem"):
@@ -289,6 +290,16 @@ def _resolve_impl_spec(
         return "fortran_amica17", ip.VENV_AMICA, ip.RUNNERS_DIR / "run_fortran.py", env, None
 
     raise ValueError(f"Unsupported impl {impl!r}")
+
+
+def verify_pyamica_fullbatch_result(doc: dict, *, n_samples: int) -> None:
+    """Fail closed if a pyamica ``full`` cell did not execute true full batch."""
+    eff_cfg = doc.get("effective_config") or {}
+    eff_chunk = eff_cfg.get("effective_chunk_t", doc.get("block_size"))
+    if eff_chunk is None or int(eff_chunk) != int(n_samples):
+        raise ValueError(
+            f"pyamica full-batch check FAILED: effective_chunk_t={eff_chunk!r} != n_samples={int(n_samples)}"
+        )
 
 
 def verify_sweep_subject_outputs(
@@ -349,6 +360,13 @@ def verify_sweep_subject_outputs(
                 f"INVALID:{p} (is_warmup={doc.get('is_warmup')}, error={doc.get('error')}, n_iter={doc.get('n_iter')})"
             )
             continue
+        if p.name.startswith("pyamica_torch_") and p.parent.name.startswith("cfull_"):
+            if device == "cpu" or ("effective_config" in doc or "block_size" in doc):
+                try:
+                    verify_pyamica_fullbatch_result(doc, n_samples=int(n_samples))
+                except ValueError as exc:
+                    missing_or_bad.append(f"INVALID_FULLBATCH:{p} ({exc})")
+                    continue
         valid.append(str(p))
 
     return {
@@ -597,6 +615,16 @@ def main() -> int:
                     entry["error"] = result.get("error")
                     print(f"[sweep]   FAILED after {wall:.0f}s: {result.get('error')} {result.get('stderr', '')[-300:]}")
                 else:
+                    if impl == "pyamica" and chunk == FULL:
+                        try:
+                            verify_pyamica_fullbatch_result(result, n_samples=n_samples)
+                        except ValueError as exc:
+                            entry["status"] = "error"
+                            entry["error"] = str(exc)
+                            print(f"[sweep]   FAILED full-batch gate: {exc}")
+                            manifest["cells"].append(entry)
+                            save_manifest()
+                            continue
                     entry["status"] = "ok"
                     entry.update({
                         k: result.get(k)
