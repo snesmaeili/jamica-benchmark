@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Aggregate ``iter_curve`` and ``memory_pairs`` comparator studies.
+"""Aggregate the ``iter_curve`` comparator study.
 
 Produces publication-ready CSV tables under:
   * ``<out_dir>/iter_curve/aggregated/iter_curve_per_run.csv``
   * ``<out_dir>/iter_curve/aggregated/iter_curve_slopes.csv``
-  * ``<out_dir>/memory_pairs/aggregated/memory_pairs_summary.csv``
 
 Warm-up records (``is_warmup=true`` or under ``warmup/``) and records marked
 ``timing_valid=false`` or containing an ``error`` field are excluded.
@@ -183,72 +182,6 @@ def summarize_iter_curve(rows: list[dict], reference_impl: str = "amica_python_j
     return out
 
 
-def aggregate_memory_pairs(mem_recheck_dir: Path) -> list[dict]:
-    """Aggregate paired full-batch vs chunked memory runs and pair parity."""
-    parity_by_sub: dict[str, dict] = {}
-    parity_json = mem_recheck_dir / "mem_recheck_pair_parity.json"
-    if parity_json.is_file():
-        doc = json.loads(parity_json.read_text(encoding="utf-8"))
-        entries = doc.get("pairs") if isinstance(doc, dict) else doc
-        if isinstance(entries, list):
-            for e in entries:
-                sub = str(e.get("subject") or "")
-                if sub:
-                    parity_by_sub[sub] = e
-        elif isinstance(doc, dict):
-            for k, v in doc.items():
-                if isinstance(v, dict) and k.startswith("sub-"):
-                    parity_by_sub[k] = v
-
-    by_sub: dict[str, dict[str, dict]] = defaultdict(dict)
-    for f in sorted(mem_recheck_dir.rglob("*_result.json")):
-        if _is_warmup(f):
-            continue
-        try:
-            d = json.loads(f.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        if _is_warmup(f, d) or d.get("error"):
-            continue
-        _, sub = _infer_dataset_subject(f, d)
-        impl = str(d.get("implementation") or "")
-        mode = "chunked" if "chunked" in impl else "fullbatch"
-        by_sub[sub][mode] = d
-
-    rows: list[dict] = []
-    for sub in sorted(by_sub):
-        fb = by_sub[sub].get("fullbatch")
-        ch = by_sub[sub].get("chunked")
-        if fb is None and ch is None:
-            continue
-        fb_rss = _f((fb or {}).get("gnu_time_max_rss_gb") or (fb or {}).get("peak_rss_gb"))
-        ch_rss = _f((ch or {}).get("gnu_time_max_rss_gb") or (ch or {}).get("peak_rss_gb"))
-        ratio = (fb_rss / ch_rss) if (fb_rss and ch_rss and ch_rss > 0) else None
-
-        par = parity_by_sub.get(sub, {})
-        abs_ll = _f(par.get("abs_ll_diff") or par.get("abs_norm_ll_diff"))
-        if abs_ll is None and fb and ch and _f(fb.get("ll_final")) is not None and _f(ch.get("ll_final")) is not None:
-            abs_ll = abs(float(fb["ll_final"]) - float(ch["ll_final"]))
-        worst_r = _f(par.get("worst_matched_corr") or par.get("min_matched_corr"))
-        if worst_r is None and fb and ch:
-            worst_r = _matched_corr_worst(fb.get("W"), ch.get("W"))
-
-        rows.append({
-            "subject": sub,
-            "n_components": int((fb or ch or {}).get("n_components") or 0),
-            "n_samples": int((fb or ch or {}).get("n_samples") or 0),
-            "fullbatch_rss_gb": fb_rss,
-            "chunked_rss_gb": ch_rss,
-            "rss_reduction_ratio": ratio,
-            "fullbatch_fit_time_s": _f((fb or {}).get("fit_time_s")),
-            "chunked_fit_time_s": _f((ch or {}).get("fit_time_s")),
-            "abs_ll_diff": abs_ll,
-            "amari_distance": _f(par.get("amari_distance")),
-            "worst_matched_corr": worst_r,
-        })
-    return rows
-
-
 def _write_csv(path: Path, fieldnames: list[str], rows: list[dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as fh:
@@ -260,48 +193,33 @@ def _write_csv(path: Path, fieldnames: list[str], rows: list[dict]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--iter-curve-roots", type=Path, nargs="*", default=[])
-    ap.add_argument("--mem-recheck-dir", type=Path, default=None)
+    ap.add_argument("--iter-curve-roots", type=Path, nargs="+", required=True)
     ap.add_argument("--out-dir", type=Path, required=True)
     args = ap.parse_args(argv)
 
-    if args.iter_curve_roots:
-        per_run = load_iter_curve_runs(args.iter_curve_roots)
-        slopes = summarize_iter_curve(per_run)
-        ic_dir = args.out_dir / "iter_curve" / "aggregated"
-        _write_csv(
-            ic_dir / "iter_curve_per_run.csv",
-            [
-                "device", "dataset", "subject", "implementation", "dtype", "budget", "n_iter",
-                "n_components", "n_samples", "fit_time_s", "steady_iter_s", "ll_final",
-                "peak_rss_gb", "gnu_time_max_rss_gb", "peak_vram_gb", "nvml_peak_vram_gb",
-                "benchmark_commit", "file",
-            ],
-            per_run,
-        )
-        _write_csv(
-            ic_dir / "iter_curve_slopes.csv",
-            [
-                "device", "dataset", "subject", "implementation", "dtype", "n_points",
-                "headline_iter", "headline_fit_time_s", "ms_per_iter_ols", "startup_s_ols",
-                "peak_rss_gb", "gnu_time_max_rss_gb", "peak_vram_gb", "nvml_peak_vram_gb",
-                "ll_final", "abs_ll_diff_vs_ref", "worst_matched_corr_vs_ref",
-            ],
-            slopes,
-        )
-
-    if args.mem_recheck_dir is not None and args.mem_recheck_dir.exists():
-        mp_rows = aggregate_memory_pairs(args.mem_recheck_dir)
-        mp_dir = args.out_dir / "memory_pairs" / "aggregated"
-        _write_csv(
-            mp_dir / "memory_pairs_summary.csv",
-            [
-                "subject", "n_components", "n_samples", "fullbatch_rss_gb", "chunked_rss_gb",
-                "rss_reduction_ratio", "fullbatch_fit_time_s", "chunked_fit_time_s",
-                "abs_ll_diff", "amari_distance", "worst_matched_corr",
-            ],
-            mp_rows,
-        )
+    per_run = load_iter_curve_runs(args.iter_curve_roots)
+    slopes = summarize_iter_curve(per_run)
+    ic_dir = args.out_dir / "iter_curve" / "aggregated"
+    _write_csv(
+        ic_dir / "iter_curve_per_run.csv",
+        [
+            "device", "dataset", "subject", "implementation", "dtype", "budget", "n_iter",
+            "n_components", "n_samples", "fit_time_s", "steady_iter_s", "ll_final",
+            "peak_rss_gb", "gnu_time_max_rss_gb", "peak_vram_gb", "nvml_peak_vram_gb",
+            "benchmark_commit", "file",
+        ],
+        per_run,
+    )
+    _write_csv(
+        ic_dir / "iter_curve_slopes.csv",
+        [
+            "device", "dataset", "subject", "implementation", "dtype", "n_points",
+            "headline_iter", "headline_fit_time_s", "ms_per_iter_ols", "startup_s_ols",
+            "peak_rss_gb", "gnu_time_max_rss_gb", "peak_vram_gb", "nvml_peak_vram_gb",
+            "ll_final", "abs_ll_diff_vs_ref", "worst_matched_corr_vs_ref",
+        ],
+        slopes,
+    )
     return 0
 
 

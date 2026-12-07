@@ -1,4 +1,4 @@
-"""Unit tests for the 6 archive/paper study aggregators on synthetic fixtures."""
+"""Unit tests for the 5 archive/paper study aggregators on synthetic fixtures."""
 from __future__ import annotations
 
 import csv
@@ -11,7 +11,6 @@ import pytest
 from benchmark.cc_benchmark.sweep import aggregate_chunk_sweep as acs
 from scripts.paper import (
     aggregate_comparator_studies as acmp,
-    aggregate_fixed_workload as afw,
     aggregate_multimodel_study as amm,
     aggregate_node_sharing as ans,
     build_archive_manifest as bam,
@@ -174,9 +173,9 @@ def test_slow_fit_selection_overlay_missing_r2_fails_closed(tmp_path: Path) -> N
 
 
 # ---------------------------------------------------------------------------
-# 2. iter_curve + memory_pairs aggregator
+# 2. iter_curve aggregator
 # ---------------------------------------------------------------------------
-def test_aggregate_comparator_iter_curve_and_memory_pairs(tmp_path: Path) -> None:
+def test_aggregate_comparator_iter_curve(tmp_path: Path) -> None:
     w_ref = [[1.0, 0.0], [0.0, 1.0]]
     w_perm = [[0.0, -1.0], [1.0, 0.0]]
 
@@ -218,23 +217,11 @@ def test_aggregate_comparator_iter_curve_and_memory_pairs(tmp_path: Path) -> Non
         {"implementation": "amica_python_jax", "fit_time_s": 999.0, "n_iter": 100, "is_warmup": True},
     )
 
-    mem_dir = tmp_path / "comparator/mem_recheck"
-    _write_json(
-        mem_dir / "sub-01/amica_python_jax_sub-01_seed0_result.json",
-        {"implementation": "amica_python_jax", "n_components": 2, "n_samples": 10000, "gnu_time_max_rss_gb": 10.0, "fit_time_s": 50.0, "ll_final": -1.2, "W": w_ref},
-    )
-    _write_json(
-        mem_dir / "sub-01/amica_python_jax_chunked_sub-01_seed0_result.json",
-        {"implementation": "amica_python_jax_chunked", "n_components": 2, "n_samples": 10000, "gnu_time_max_rss_gb": 2.5, "fit_time_s": 52.0, "ll_final": -1.2001, "W": w_perm},
-    )
-    _write_json(
-        mem_dir / "mem_recheck_pair_parity.json",
-        {"pairs": [{"subject": "sub-01", "amari_distance": 0.002}]},
-    )
-
     out_dir = tmp_path / "out"
-    assert acmp.main(["--iter-curve-roots", str(ic_root), "--mem-recheck-dir", str(mem_dir), "--out-dir", str(out_dir)]) == 0
+    assert acmp.main(["--iter-curve-roots", str(ic_root), "--out-dir", str(out_dir)]) == 0
 
+    per_run = list(csv.DictReader((out_dir / "iter_curve/aggregated/iter_curve_per_run.csv").open(encoding="utf-8")))
+    assert len(per_run) == 4
     slopes = list(csv.DictReader((out_dir / "iter_curve/aggregated/iter_curve_slopes.csv").open(encoding="utf-8")))
     by_impl = {r["implementation"]: r for r in slopes}
     assert float(by_impl["amica_python_jax"]["ms_per_iter_ols"]) == pytest.approx(100.0)
@@ -243,50 +230,36 @@ def test_aggregate_comparator_iter_curve_and_memory_pairs(tmp_path: Path) -> Non
     assert float(by_impl["pyamica_torch"]["worst_matched_corr_vs_ref"]) == pytest.approx(1.0)
     assert float(by_impl["pyamica_torch"]["abs_ll_diff_vs_ref"]) == pytest.approx(0.01)
 
-    mp = list(csv.DictReader((out_dir / "memory_pairs/aggregated/memory_pairs_summary.csv").open(encoding="utf-8")))
-    assert len(mp) == 1
-    assert float(mp[0]["rss_reduction_ratio"]) == pytest.approx(4.0)
-    assert float(mp[0]["amari_distance"]) == pytest.approx(0.002)
-    assert float(mp[0]["worst_matched_corr"]) == pytest.approx(1.0)
-
 
 # ---------------------------------------------------------------------------
-# 3. multimodel 7-substudy aggregator
+# 3. multimodel per-fit aggregator
 # ---------------------------------------------------------------------------
-def test_aggregate_multimodel_all_seven_substudies(tmp_path: Path) -> None:
+def test_aggregate_multimodel_per_fit_all_six_cohorts(tmp_path: Path) -> None:
     mm_root = tmp_path / "multimodel"
     for cohort in amm.REAL_SUBSTUDIES:
         cdir = mm_root / cohort
         cdir.mkdir(parents=True, exist_ok=True)
         surr_suffix = "_surrphase" if cohort.endswith("_surr") else ""
+        ch19_suffix = "_tentwenty" if cohort.endswith("_ch19") else ""
         ds = cohort.split("_")[1]
         for M, ll in [(1, -1.5), (2, -1.4)]:
-            npz_p = cdir / f"mmbench_{ds}_sub-01_N16_M{M}{surr_suffix}.npz"
+            npz_p = cdir / f"mmbench_{ds}_sub-01_N16_M{M}{ch19_suffix}{surr_suffix}.npz"
             np.savez(npz_p, ll_final=np.array(ll), model_weights=np.ones(M) / M, fit_time_s=np.array(10.0 * M))
             _write_json(
                 npz_p.with_suffix(".provenance.json"),
                 {"converged": True, "harness_commit": "8fc06adb04b5", "jamica_commit": "08205729a8cd"},
             )
-    _write_json(
-        mm_root / "synthetic/seed0/synthetic_summary.json",
-        {
-            "stationary_by_H": {"1": {"ll_final": -1.2, "delta_ll": 0.0, "sir_db": 20.0, "map_error": 0.01, "recovered": True}},
-            "non_stationary_by_H": {"2": {"ll_final": -1.1, "delta_ll": 0.1, "sir_db": 18.5, "map_error": 0.02, "recovered": True}},
-        },
-    )
 
     out_dir = tmp_path / "mm_agg"
     assert amm.main(["--mm-root", str(mm_root), "--out-dir", str(out_dir)]) == 0
 
     per_fit = list(csv.DictReader((out_dir / "multimodel_per_fit.csv").open(encoding="utf-8")))
     assert len(per_fit) == 12
-    summary = list(csv.DictReader((out_dir / "multimodel_cohort_summary.csv").open(encoding="utf-8")))
-    assert len(summary) == 12
-    m2_rows = [r for r in summary if int(r["M"]) == 2]
-    assert all(float(r["delta_ll_vs_M1_median"]) == pytest.approx(0.1) for r in m2_rows)
-    assert all(float(r["effective_models_median"]) == pytest.approx(2.0) for r in m2_rows)
-    synth = list(csv.DictReader((out_dir / "multimodel_synthetic_summary.csv").open(encoding="utf-8")))
-    assert len(synth) == 2
+    assert {r["cohort"] for r in per_fit} == set(amm.REAL_SUBSTUDIES)
+    m2_rows = [r for r in per_fit if int(r["M"]) == 2]
+    assert all(float(r["effective_models"]) == pytest.approx(2.0) for r in m2_rows)
+    assert not (out_dir / "multimodel_cohort_summary.csv").exists()
+    assert not (out_dir / "multimodel_synthetic_summary.csv").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -314,26 +287,7 @@ def test_consolidate_node_sharing(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 5. fixed_workload check / aggregator
-# ---------------------------------------------------------------------------
-def test_aggregate_fixed_workload_reports_missing_cells(tmp_path: Path) -> None:
-    fw_root = tmp_path / "itercurve_cpu"
-    for n_it, t in [(100, 10.0), (1000, 100.0)]:
-        _write_json(
-            fw_root / f"iter{n_it}/amica_python_jax_sub-01_seed0_result.json",
-            {"implementation": "amica_python_jax", "device": "cpu", "fit_time_s": t, "n_iter": n_it, "ll_final": -1.0, "W": [[1.0, 0.0], [0.0, 1.0]]},
-        )
-    out_dir = tmp_path / "fw_agg"
-    assert afw.main(["--roots", str(fw_root), "--out-dir", str(out_dir)]) == 0
-    audit = json.loads((out_dir / "fixed_workload_audit.json").read_text(encoding="utf-8"))
-    assert audit["all_expected_present"] is False
-    missing_impls = {m["implementation"] for m in audit["missing_cells"]}
-    assert "amica_python_jax" not in missing_impls
-    assert "fortran_amica17" in missing_impls
-
-
-# ---------------------------------------------------------------------------
-# 6. STUDY.md + MANIFEST.tsv builder
+# 5. STUDY.md + MANIFEST.tsv builder
 # ---------------------------------------------------------------------------
 def test_build_archive_manifest_and_study_md(tmp_path: Path) -> None:
     archive_root = tmp_path / "archive"
