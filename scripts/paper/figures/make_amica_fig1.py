@@ -12,20 +12,26 @@ Notation matches the preprint (x_t, C, T, M, h, z_t, pi^(h), W^(h), s_t^(h), K, 
 psi score, p(h|x_t), kappa=T/C^2). Embedded plots are real toy geometry (numpy), not hand-faked.
 Run:  python make_amica_fig1.py   ->  fig_amica_workflow.svg
 """
+from __future__ import annotations
+
+import argparse
 from pathlib import Path
 import numpy as np
 
-OUT = Path(__file__).resolve().parent / "fig_amica_workflow.svg"
+from _paths import OUT_ROOT, add_path_args, configure_paths
+import style as pubstyle
+
+OUT = OUT_ROOT / "fig_amica_workflow.svg"
 W, H = 1360, 812
 
-# ---- muted academic palette; the three AMICA backends share one blue hue (locked style) ----
-INK = "#1b1b1b"; SUB = "#555"; HBORD = "#222"
-TEAL = "#2b8cbe"; NAVY = "#08519c"; PETROL = "#1f6f78"
-PURPLE = "#6a4c93"; OCHRE = "#cf9a2e"; RED = "#c0392b"
-B_GPU = "#08519c"; B_CPU = "#3182bd"; B_NPY = "#74add1"    # backends: dark/med/light blue
+# ---- publication palette aligned with style.py ----
+INK = pubstyle.INK; SUB = pubstyle.INK_SECONDARY; HBORD = pubstyle.INK
+TEAL = pubstyle.impl_color("pyamica"); NAVY = pubstyle.impl_color("jamica"); PETROL = pubstyle.impl_color("pyamica")
+PURPLE = pubstyle.impl_color("picard"); OCHRE = pubstyle.impl_color("pamica"); RED = pubstyle.impl_color("amica_python")
+B_GPU = pubstyle.impl_color("jamica"); B_CPU = "#3b8eea"; B_NPY = "#6eaef2"
 RAMP = ["#f7fcf0", "#7bccc4", "#0868ac"]                   # EEG heatmap (GnBu)
 
-S = []
+S: list[str] = []
 def add(s): S.append(s)
 
 
@@ -168,158 +174,176 @@ def backend_icon(cx, cy, kind, col):
         add(f'<polygon points="{cx},{cy-7} {cx+7},{cy+6} {cx-7},{cy+6}" fill="none" stroke="{col}" stroke-width="1.8"/>')
 
 
-# ================= canvas + defs =================
-add(f'<svg viewBox="0 0 {W} {H}" xmlns="http://www.w3.org/2000/svg" font-family="Helvetica, Arial, sans-serif">')
-add('<defs>'
-    '<linearGradient id="gray" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#dcdcdc"/><stop offset="1" stop-color="#6f6f6f"/></linearGradient>'
-    '<marker id="ah" markerWidth="8" markerHeight="8" refX="6.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0L6.5 3L0 6z" fill="#1b1b1b"/></marker>'
-    '<marker id="ahup" markerWidth="9" markerHeight="9" refX="3" refY="2" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 6L3 0L6 6z" fill="#1b1b1b"/></marker>'
-    '</defs>')
-add(f'<rect x="0" y="0" width="{W}" height="{H}" fill="#ffffff"/>')
-# quadrant dividers (hairline)
-add(f'<line x1="832" y1="28" x2="832" y2="788" stroke="#e0e0e0" stroke-width="1"/>')
-add(f'<line x1="24" y1="410" x2="1336" y2="410" stroke="#e0e0e0" stroke-width="1"/>')
+def build_svg() -> str:
+    S.clear()
+    # ================= canvas + defs =================
+    add(f'<svg viewBox="0 0 {W} {H}" xmlns="http://www.w3.org/2000/svg" font-family="Helvetica, Arial, sans-serif">')
+    add('<defs>'
+        '<linearGradient id="gray" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#dcdcdc"/><stop offset="1" stop-color="#6f6f6f"/></linearGradient>'
+        '<marker id="ah" markerWidth="8" markerHeight="8" refX="6.5" refY="3" orient="auto" markerUnits="strokeWidth"><path d="M0 0L6.5 3L0 6z" fill="#1b1b1b"/></marker>'
+        '<marker id="ahup" markerWidth="9" markerHeight="9" refX="3" refY="2" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 6L3 0L6 6z" fill="#1b1b1b"/></marker>'
+        '</defs>')
+    add(f'<rect x="0" y="0" width="{W}" height="{H}" fill="#ffffff"/>')
+    # quadrant dividers (hairline)
+    add(f'<line x1="832" y1="28" x2="832" y2="788" stroke="#e0e0e0" stroke-width="1"/>')
+    add(f'<line x1="24" y1="410" x2="1336" y2="410" stroke="#e0e0e0" stroke-width="1"/>')
 
 
-# ================= BLOCK A : GENERATIVE MODEL =================
-blocklabel(32, 50, "A", "Generative model")
-add(txt(40, 92, "outer mixture — z_t selects 1 of M ICA models", size=11, weight="bold"))
-add(f'<circle cx="74" cy="158" r="20" fill="#fff" stroke="{INK}" stroke-width="1.5"/>')
-add(txt(74, 162, "z_t", size=12, anchor="middle", style="italic"))
-add(txt(74, 204, "z_t ~ Cat(π)", size=10, anchor="middle", fill=SUB, style="italic"))
-add(txt(218, 113, "M models", size=9, anchor="middle", fill=SUB, style="italic"))
-add(box(168, 122, 132, 52, rx=5, fill="#fff", stroke="#9badc0", sw=0.9))
-add(box(160, 130, 132, 52, rx=5, fill="#fff", stroke="#9badc0", sw=0.9))
-add(box(152, 138, 132, 52, rx=5, fill="#fff", stroke=INK, sw=1.1))
-add(txt(164, 159, "model h", size=11, weight="bold"))
-add(txt(164, 177, "W^{(h)}, A^{(h)}, c^{(h)}, π^{(h)}", size=9.5, style="italic"))
-add(arrow(94, 161, 150, 163))
-add(txt(122, 151, "selects", size=8.5, anchor="middle", fill=SUB, style="italic"))
-add(arrow(304, 164, 334, 164))
-# --- within model h: sources -> mix A^(h) -> observed x ---
-add(txt(342, 92, "within model h — linear mixing", size=11, weight="bold"))
-rng = np.random.default_rng(2)
-for k, yy in enumerate((142, 164, 186)):
-    sig = np.cumsum(rng.normal(0, 1, 34)); sig = (sig-sig.mean())/(np.abs(sig).max()+1e-9)
-    pts = " ".join(f"{342+ (j/33)*60:.0f},{yy - sig[j]*8:.0f}" for j in range(34))
-    add(f'<polyline points="{pts}" fill="none" stroke="{PETROL}" stroke-width="1.1"/>')
-add(txt(342, 206, "sources s_i", size=10, fill=SUB, style="italic"))
-add(arrow(408, 164, 432, 164))
-trapezoid(436, 138, 52, 52, "A^{(h)}")
-add(arrow(492, 164, 518, 164))
-add(txt(464, 210, "x_t = A^{(h)} s_t + c^{(h)}", size=11, anchor="middle", style="italic"))
-draw_scatter(560, 96, 168, 168)
-add(txt(644, 90, "observed  x_t", size=11, anchor="middle", weight="bold"))
-# adaptive source density (folded in: one density family + equation)
-add(txt(644, 288, "adaptive source density", size=10, anchor="middle", weight="bold"))
-for cx, kind, lab in ((588, "gauss", "ρ≈2"), (644, "lapl", "ρ≈1"), (700, "heavy", "ρ<1")):
-    draw_minidensity(cx, 322, kind)
-    add(txt(cx, 344, lab, size=8.6, anchor="middle", fill=SUB))
-add(txt(644, 362, "shape ρ fit per source", size=8.6, anchor="middle", fill=SUB, style="italic"))
-# defining equations (left)
-add(txt(40, 296, "the model defines a joint density:", size=11, weight="bold"))
-add(txt(40, 320, "p(x_t) = Σ_h π^{(h)} |det W^{(h)}| · Π_i p_i(s_i^{(h)})", size=12.5, style="italic"))
-add(txt(40, 346, "p_i(s) = Σ_{k=1}^{K} α_{ik} GG(s − μ_{ik}; β_{ik}, ρ_{ik})", size=11.5, style="italic"))
-add(txt(40, 372, "M = 1 benchmark path · M > 1 captures non-stationary regimes", size=9.6, fill=SUB))
+    # ================= BLOCK A : GENERATIVE MODEL =================
+    blocklabel(32, 50, "A", "Generative model")
+    add(txt(40, 92, "outer mixture — z_t selects 1 of M ICA models", size=11, weight="bold"))
+    add(f'<circle cx="74" cy="158" r="20" fill="#fff" stroke="{INK}" stroke-width="1.5"/>')
+    add(txt(74, 162, "z_t", size=12, anchor="middle", style="italic"))
+    add(txt(74, 204, "z_t ~ Cat(π)", size=10, anchor="middle", fill=SUB, style="italic"))
+    add(txt(218, 113, "M models", size=9, anchor="middle", fill=SUB, style="italic"))
+    add(box(168, 122, 132, 52, rx=5, fill="#fff", stroke="#9badc0", sw=0.9))
+    add(box(160, 130, 132, 52, rx=5, fill="#fff", stroke="#9badc0", sw=0.9))
+    add(box(152, 138, 132, 52, rx=5, fill="#fff", stroke=INK, sw=1.1))
+    add(txt(164, 159, "model h", size=11, weight="bold"))
+    add(txt(164, 177, "W^{(h)}, A^{(h)}, c^{(h)}, π^{(h)}", size=9.5, style="italic"))
+    add(arrow(94, 161, 150, 163))
+    add(txt(122, 151, "selects", size=8.5, anchor="middle", fill=SUB, style="italic"))
+    add(arrow(304, 164, 334, 164))
+    # --- within model h: sources -> mix A^(h) -> observed x ---
+    add(txt(342, 92, "within model h — linear mixing", size=11, weight="bold"))
+    rng = np.random.default_rng(2)
+    for k, yy in enumerate((142, 164, 186)):
+        sig = np.cumsum(rng.normal(0, 1, 34)); sig = (sig-sig.mean())/(np.abs(sig).max()+1e-9)
+        pts = " ".join(f"{342+ (j/33)*60:.0f},{yy - sig[j]*8:.0f}" for j in range(34))
+        add(f'<polyline points="{pts}" fill="none" stroke="{PETROL}" stroke-width="1.1"/>')
+    add(txt(342, 206, "sources s_i", size=10, fill=SUB, style="italic"))
+    add(arrow(408, 164, 432, 164))
+    trapezoid(436, 138, 52, 52, "A^{(h)}")
+    add(arrow(492, 164, 518, 164))
+    add(txt(464, 210, "x_t = A^{(h)} s_t + c^{(h)}", size=11, anchor="middle", style="italic"))
+    draw_scatter(560, 96, 168, 168)
+    add(txt(644, 90, "observed  x_t", size=11, anchor="middle", weight="bold"))
+    # adaptive source density (folded in: one density family + equation)
+    add(txt(644, 288, "adaptive source density", size=10, anchor="middle", weight="bold"))
+    for cx, kind, lab in ((588, "gauss", "ρ≈2"), (644, "lapl", "ρ≈1"), (700, "heavy", "ρ<1")):
+        draw_minidensity(cx, 322, kind)
+        add(txt(cx, 344, lab, size=8.6, anchor="middle", fill=SUB))
+    add(txt(644, 362, "shape ρ fit per source", size=8.6, anchor="middle", fill=SUB, style="italic"))
+    # defining equations (left)
+    add(txt(40, 296, "the model defines a joint density:", size=11, weight="bold"))
+    add(txt(40, 320, "p(x_t) = Σ_h π^{(h)} |det W^{(h)}| · Π_i p_i(s_i^{(h)})", size=12.5, style="italic"))
+    add(txt(40, 346, "p_i(s) = Σ_{k=1}^{K} α_{ik} GG(s − μ_{ik}; β_{ik}, ρ_{ik})", size=11.5, style="italic"))
+    add(txt(40, 372, "M = 1 benchmark path · M > 1 captures non-stationary regimes", size=9.6, fill=SUB))
 
 
-# ================= BLOCK B : OPTIMIZATION PATH =================
-blocklabel(32, 446, "B", "Optimization path  (maximize the data log-likelihood)")
-draw_heatmap(40, 500, 74, 140, nch=10, nt=11)
-add(txt(40, 494, "EEG  x", size=11, weight="bold"))
-add(arrow(116, 568, 150, 568))
-add(box(152, 532, 150, 74, rx=6))
-add(txt(227, 552, "preprocess", size=11, anchor="middle", weight="bold"))
-add(txt(162, 570, "center · ZCA-sphere", size=10, fill=SUB))
-add(txt(162, 586, "PCA, keep C ;  κ = T / C^2", size=10, fill=SUB))
-add(arrow(304, 568, 338, 568))
-# EM loop container
-add(box(346, 476, 358, 232, rx=8, fill="#fff", stroke=INK, sw=1.2, dash="6 4"))
-add(txt(525, 496, "EM — iterate until ΔLL converges", size=11.5, anchor="middle", weight="bold", fill=INK))
-# E-step
-add(box(358, 506, 168, 150, rx=6, fill="#fbfbfd", stroke=INK, sw=1.0))
-add(txt(442, 526, "E-step", size=12.5, anchor="middle", weight="bold"))
-add(txt(368, 548, "s = W^{(h)}(x − c)", size=10.5, style="italic"))
-add(txt(368, 568, "responsibilities (K GG)", size=10.5, fill=SUB))
-add(txt(368, 588, "posterior p(h|x_t)", size=10.5, fill=SUB))
-add(txt(380, 604, "= π^{(h)} p(x_t|h) / Z", size=10, style="italic", fill=SUB))
-add(txt(368, 626, "log-Σ-exp likelihood", size=10.5, fill=SUB))
-# M-step
-add(box(536, 506, 156, 150, rx=6, fill="#fbfbfd", stroke=INK, sw=1.0))
-add(txt(614, 526, "M-step", size=12.5, anchor="middle", weight="bold"))
-add(txt(546, 548, "density α, μ, β, ρ", size=10.5, style="italic"))
-add(txt(546, 568, "W^{(h)}: natural-grad (ψ)", size=10.5, fill=SUB))
-add(txt(556, 584, "then quasi-Newton", size=10.5, fill=SUB))
-add(txt(556, 600, "  (near optimum)", size=9.5, fill=SUB, style="italic"))
-add(txt(546, 622, "weights π · center c", size=10.5, fill=SUB))
-add(txt(546, 638, "column rescale", size=10.5, fill=SUB))
-add(arrow(526, 556, 536, 556))
-add(f'<path d="M614 656 L614 684 L442 684 L442 658" fill="none" stroke="{INK}" stroke-width="1.4" marker-end="url(#ah)"/>')
-add(txt(528, 700, "next iteration", size=10, anchor="middle", fill=SUB))
-# optional sample rejection
-add(box(346, 718, 358, 30, rx=5, fill="#fbfbfb", stroke="#999", sw=1.0, dash="4 3"))
-add(txt(525, 737, "optional: likelihood-based sample rejection (off by default)", size=10, anchor="middle", fill="#666"))
-# convergence curve
-add(txt(716, 500, "log-likelihood", size=10, weight="bold"))
-draw_llcurve(716, 510, 96, 84)
-add(txt(764, 612, "until ΔLL < ε", size=9.5, anchor="middle", fill=SUB, style="italic"))
+    # ================= BLOCK B : OPTIMIZATION PATH =================
+    blocklabel(32, 446, "B", "Optimization path  (maximize the data log-likelihood)")
+    draw_heatmap(40, 500, 74, 140, nch=10, nt=11)
+    add(txt(40, 494, "EEG  x", size=11, weight="bold"))
+    add(arrow(116, 568, 150, 568))
+    add(box(152, 532, 150, 74, rx=6))
+    add(txt(227, 552, "preprocess", size=11, anchor="middle", weight="bold"))
+    add(txt(162, 570, "center · ZCA-sphere", size=10, fill=SUB))
+    add(txt(162, 586, "PCA, keep C ;  κ = T / C^2", size=10, fill=SUB))
+    add(arrow(304, 568, 338, 568))
+    # EM loop container
+    add(box(346, 476, 358, 232, rx=8, fill="#fff", stroke=INK, sw=1.2, dash="6 4"))
+    add(txt(525, 496, "EM — iterate until ΔLL converges", size=11.5, anchor="middle", weight="bold", fill=INK))
+    # E-step
+    add(box(358, 506, 168, 150, rx=6, fill="#fbfbfd", stroke=INK, sw=1.0))
+    add(txt(442, 526, "E-step", size=12.5, anchor="middle", weight="bold"))
+    add(txt(368, 548, "s = W^{(h)}(x − c)", size=10.5, style="italic"))
+    add(txt(368, 568, "responsibilities (K GG)", size=10.5, fill=SUB))
+    add(txt(368, 588, "posterior p(h|x_t)", size=10.5, fill=SUB))
+    add(txt(380, 604, "= π^{(h)} p(x_t|h) / Z", size=10, style="italic", fill=SUB))
+    add(txt(368, 626, "log-Σ-exp likelihood", size=10.5, fill=SUB))
+    # M-step
+    add(box(536, 506, 156, 150, rx=6, fill="#fbfbfd", stroke=INK, sw=1.0))
+    add(txt(614, 526, "M-step", size=12.5, anchor="middle", weight="bold"))
+    add(txt(546, 548, "density α, μ, β, ρ", size=10.5, style="italic"))
+    add(txt(546, 568, "W^{(h)}: natural-grad (ψ)", size=10.5, fill=SUB))
+    add(txt(556, 584, "then quasi-Newton", size=10.5, fill=SUB))
+    add(txt(556, 600, "  (near optimum)", size=9.5, fill=SUB, style="italic"))
+    add(txt(546, 622, "weights π · center c", size=10.5, fill=SUB))
+    add(txt(546, 638, "column rescale", size=10.5, fill=SUB))
+    add(arrow(526, 556, 536, 556))
+    add(f'<path d="M614 656 L614 684 L442 684 L442 658" fill="none" stroke="{INK}" stroke-width="1.4" marker-end="url(#ah)"/>')
+    add(txt(528, 700, "next iteration", size=10, anchor="middle", fill=SUB))
+    # optional sample rejection
+    add(box(346, 718, 358, 30, rx=5, fill="#fbfbfb", stroke="#999", sw=1.0, dash="4 3"))
+    add(txt(525, 737, "optional: likelihood-based sample rejection (off by default)", size=10, anchor="middle", fill="#666"))
+    # convergence curve
+    add(txt(716, 500, "log-likelihood", size=10, weight="bold"))
+    draw_llcurve(716, 510, 96, 84)
+    add(txt(764, 612, "until ΔLL < ε", size=9.5, anchor="middle", fill=SUB, style="italic"))
 
 
-# ================= BLOCK C : SOFTWARE ARCHITECTURE =================
-blocklabel(854, 50, "C", "Software architecture")
-add(txt(862, 86, "one API · three interchangeable backends · identical math", size=11, weight="bold"))
-# inputs
-for i, lab in enumerate(["mne.io.Raw", "Epochs", "ndarray C×T"]):
-    bx = 866 + i*132
-    add(box(bx, 104, 120, 30, rx=5, fill="#f4f7fb", stroke=INK, sw=1.0))
-    add(txt(bx+60, 123, lab, size=9.8, anchor="middle"))
-add(arrow(1058, 134, 1058, 158))
-# shared core
-add(box(930, 162, 256, 42, rx=6, fill="#eef3f8", stroke=INK, sw=1.3))
-add(txt(1058, 180, "AMICA core — EM (model in A/B)", size=10.5, anchor="middle", weight="bold"))
-add(txt(1058, 196, "fit math shared across backends", size=9, anchor="middle", fill=SUB, style="italic"))
-add(arrow(1058, 204, 1058, 228))
-# three backends (same blue hue, differ by icon)
-for i, (lab, col, icon, mem) in enumerate([
-        ("JAX-GPU", B_GPU, "sq_f", "full / chunked"),
-        ("JAX-CPU", B_CPU, "sq_o", "full / chunked"),
-        ("NumPy-CPU", B_NPY, "tri_o", "reference")]):
-    bx = 874 + i*138
-    add(box(bx, 234, 126, 50, rx=6, fill="#fff", stroke=col, sw=1.5))
-    backend_icon(bx+16, 259, icon, col)
-    add(txt(bx+72, 255, lab, size=10, anchor="middle", weight="bold", fill=col))
-    add(txt(bx+72, 272, mem, size=8.4, anchor="middle", fill=SUB))
-add(txt(1058, 300, "chunked path bounds peak memory (full = chunked numerically)", size=8.8, anchor="middle", fill=SUB, style="italic"))
-add(arrow(1058, 306, 1058, 330))
-# outputs
-add(box(906, 334, 304, 50, rx=6, fill="#f4f7fb", stroke=INK, sw=1.1))
-add(txt(1058, 353, "mne.preprocessing.ICA  +  AmicaResult", size=10.5, anchor="middle", weight="bold"))
-add(txt(1058, 371, "W · maps A · LL · posteriors p(h|t)", size=9, anchor="middle", fill=SUB))
-add(txt(1058, 400, "feeds ICLabel · dipole fit · standard MNE-Python tooling", size=9.4, anchor="middle", fill=SUB, style="italic"))
+    # ================= BLOCK C : SOFTWARE ARCHITECTURE =================
+    blocklabel(854, 50, "C", "Software architecture")
+    add(txt(862, 86, "one API · three interchangeable backends · identical math", size=11, weight="bold"))
+    # inputs
+    for i, lab in enumerate(["mne.io.Raw", "Epochs", "ndarray C×T"]):
+        bx = 866 + i*132
+        add(box(bx, 104, 120, 30, rx=5, fill="#f4f7fb", stroke=INK, sw=1.0))
+        add(txt(bx+60, 123, lab, size=9.8, anchor="middle"))
+    add(arrow(1058, 134, 1058, 158))
+    # shared core
+    add(box(930, 162, 256, 42, rx=6, fill="#eef3f8", stroke=INK, sw=1.3))
+    add(txt(1058, 180, "AMICA core — EM (model in A/B)", size=10.5, anchor="middle", weight="bold"))
+    add(txt(1058, 196, "fit math shared across backends", size=9, anchor="middle", fill=SUB, style="italic"))
+    add(arrow(1058, 204, 1058, 228))
+    # three backends (same blue hue, differ by icon)
+    for i, (lab, col, icon, mem) in enumerate([
+            ("JAX-GPU", B_GPU, "sq_f", "full / chunked"),
+            ("JAX-CPU", B_CPU, "sq_o", "full / chunked"),
+            ("NumPy-CPU", B_NPY, "tri_o", "reference")]):
+        bx = 874 + i*138
+        add(box(bx, 234, 126, 50, rx=6, fill="#fff", stroke=col, sw=1.5))
+        backend_icon(bx+16, 259, icon, col)
+        add(txt(bx+72, 255, lab, size=10, anchor="middle", weight="bold", fill=col))
+        add(txt(bx+72, 272, mem, size=8.4, anchor="middle", fill=SUB))
+    add(txt(1058, 300, "chunked path bounds peak memory (full = chunked numerically)", size=8.8, anchor="middle", fill=SUB, style="italic"))
+    add(arrow(1058, 306, 1058, 330))
+    # outputs
+    add(box(906, 334, 304, 50, rx=6, fill="#f4f7fb", stroke=INK, sw=1.1))
+    add(txt(1058, 353, "mne.preprocessing.ICA  +  AmicaResult", size=10.5, anchor="middle", weight="bold"))
+    add(txt(1058, 371, "W · maps A · LL · posteriors p(h|t)", size=9, anchor="middle", fill=SUB))
+    add(txt(1058, 400, "feeds ICLabel · dipole fit · standard MNE-Python tooling", size=9.4, anchor="middle", fill=SUB, style="italic"))
 
 
-# ================= BLOCK D : VALIDATION LADDER =================
-blocklabel(854, 446, "D", "Validation ladder")
-add(txt(880, 482, "each layer checked before the next claim", size=11, weight="bold"))
-rungs = [
-    ("Fortran AMICA 1.7 parity", "matched-source |r| > 0.9999"),
-    ("MNE + cross-backend parity", "GPU = CPU = NumPy; round-trip"),
-    ("Real-EEG MIR advantage", "3 datasets · 96 subjects (Fig. 2)"),
-    ("Multi-model regimes", "exploratory, in-sample (Fig. 5)"),
-]
-y_bot = 742
-for i, (title, sub) in enumerate(rungs):
-    yy = y_bot - i*52
-    xx = 902 + i*12
-    add(box(xx, yy-36, 388, 42, rx=6, fill=lerp("#eef3f8", "#cfe0f0", i/3), stroke=INK, sw=1.1))
-    add(txt(xx+14, yy-19, f"{i+1}.  {title}", size=10.4, weight="bold"))
-    add(txt(xx+14, yy-5, sub, size=8.8, fill=SUB))
-# upward scope/confidence arrow on the left
-add(f'<line x1="880" y1="744" x2="880" y2="540" stroke="{INK}" stroke-width="1.6" marker-end="url(#ahup)"/>')
-add(f'<text x="872" y="616" font-size="9.5" fill="{SUB}" text-anchor="middle" font-style="italic" '
-    f'font-family="Helvetica, Arial, sans-serif" transform="rotate(-90 872 616)">increasing scope + confidence</text>')
+    # ================= BLOCK D : VALIDATION LADDER =================
+    blocklabel(854, 446, "D", "Validation ladder")
+    add(txt(880, 482, "each layer checked before the next claim", size=11, weight="bold"))
+    rungs = [
+        ("Fortran AMICA 1.7 parity", "matched-source |r| > 0.9999"),
+        ("MNE + cross-backend parity", "GPU = CPU = NumPy; round-trip"),
+        ("Real-EEG MIR advantage", "3 datasets · 96 subjects (Fig. 2)"),
+        ("Multi-model regimes", "exploratory, in-sample (Fig. 5)"),
+    ]
+    y_bot = 742
+    for i, (title, sub) in enumerate(rungs):
+        yy = y_bot - i*52
+        xx = 902 + i*12
+        add(box(xx, yy-36, 388, 42, rx=6, fill=lerp("#eef3f8", "#cfe0f0", i/3), stroke=INK, sw=1.1))
+        add(txt(xx+14, yy-19, f"{i+1}.  {title}", size=10.4, weight="bold"))
+        add(txt(xx+14, yy-5, sub, size=8.8, fill=SUB))
+    # upward scope/confidence arrow on the left
+    add(f'<line x1="880" y1="744" x2="880" y2="540" stroke="{INK}" stroke-width="1.6" marker-end="url(#ahup)"/>')
+    add(f'<text x="872" y="616" font-size="9.5" fill="{SUB}" text-anchor="middle" font-style="italic" '
+        f'font-family="Helvetica, Arial, sans-serif" transform="rotate(-90 872 616)">increasing scope + confidence</text>')
 
 
-add('</svg>')
-OUT.write_text("\n".join(S) + "\n", encoding="utf-8", newline="\n")
-print("wrote", OUT, f"({len(S)} elements, {OUT.stat().st_size} bytes)")
+    add('</svg>')
+    return "\n".join(S) + "\n"
+
+
+def main(argv: list[str] | None = None) -> Path:
+    ap = argparse.ArgumentParser(description="Generate Figure 1 AMICA workflow SVG.")
+    add_path_args(ap)
+    args = ap.parse_args(argv)
+    _, out_root = configure_paths(args.results_root, args.out)
+    out_root.mkdir(parents=True, exist_ok=True)
+    out_svg = out_root / "fig_amica_workflow.svg"
+    svg_text = build_svg()
+    out_svg.write_text(svg_text, encoding="utf-8", newline="\n")
+    print("wrote", out_svg, f"({len(S)} elements, {out_svg.stat().st_size} bytes)")
+    return out_svg
+
+
+if __name__ == "__main__":
+    main()

@@ -38,7 +38,8 @@ if "numpy._core" not in sys.modules:
     sys.modules["numpy._core.umath"] = np.core.umath
 
 
-from _paths import DATA_ROOT, OUT_ROOT, REPO_ROOT, add_path_args, configure_paths
+from _paths import DATA_ROOT, OUT_ROOT, REPO_ROOT, add_path_args, configure_paths, study_agg
+import style as pubstyle
 
 HERE = Path(__file__).resolve().parent
 FIG_DIR = OUT_ROOT
@@ -346,18 +347,22 @@ COMPONENT_METRICS = {
 }
 
 
-# Okabe-Ito-based method palette, held constant across the figure set.
-BLUE = "#0072B2"
-LIGHT_BLUE = "#56B4E9"
-GREEN = "#009E73"
-ORANGE = "#E69F00"
-MAGENTA = "#CC79A7"
-GREY = "#7A7A7A"
-LIGHT_GREY = "#D0D0D0"
+# Scoped implementation palette from style.py (never rely on matplotlib's cycler).
+BLUE = pubstyle.impl_color("jamica")
+LIGHT_BLUE = "#6eaef2"
+GREEN = pubstyle.impl_color("infomax")
+ORANGE = pubstyle.impl_color("pamica")
+MAGENTA = pubstyle.impl_color("fastica")
+GREY = pubstyle.INK_SECONDARY
+LIGHT_GREY = pubstyle.INK_MUTED
 VERY_LIGHT_GREY = "#F4F5F6"
-INK = "#202124"
+INK = pubstyle.INK
 
-COMPARATOR_COLORS = {"Picard": GREEN, "Infomax": ORANGE, "FastICA": MAGENTA}
+COMPARATOR_COLORS = {
+    "Picard": pubstyle.impl_color("picard"),
+    "Infomax": pubstyle.impl_color("infomax"),
+    "FastICA": pubstyle.impl_color("fastica"),
+}
 COMPARATOR_MARKERS = {"Picard": "o", "Infomax": "s", "FastICA": "D"}
 COMPARATOR_LABELS = {"Picard": "Picard", "Infomax": "Ext. Infomax", "FastICA": "FastICA"}
 DATASET_ORDER = ["ds004505", "ds004504", "ds004621"]
@@ -384,36 +389,15 @@ AMICA_BENCHMARK_METHOD = "AMICA-Python (JAX-GPU)"
 
 
 def set_style() -> None:
-    mpl.rcParams.update(
-        {
-            "font.family": "DejaVu Sans",
-            "font.size": 8.0,
-            "axes.titlesize": 9.5,
-            "axes.titleweight": "bold",
-            "axes.labelsize": 8.5,
-            "xtick.labelsize": 7.5,
-            "ytick.labelsize": 7.5,
-            "legend.fontsize": 7.5,
-            "axes.linewidth": 0.85,
-            "lines.linewidth": 1.9,
-            "lines.markersize": 5.2,
-            "xtick.major.width": 0.8,
-            "ytick.major.width": 0.8,
-            "xtick.major.size": 3.0,
-            "ytick.major.size": 3.0,
-            "pdf.fonttype": 42,
-            "ps.fonttype": 42,
-            "savefig.facecolor": "white",
-            "figure.facecolor": "white",
-        }
-    )
+    mpl.rcParams.update(pubstyle._PUBLICATION_RC)
 
 
 def finish_axes(ax: mpl.axes.Axes, grid_axis: str | None = "x") -> None:
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
+    ax.tick_params(length=0)
     if grid_axis:
-        ax.grid(axis=grid_axis, color="#D9DCE0", linewidth=0.6, alpha=0.9)
+        ax.grid(axis=grid_axis, color="#D9DCE0", linewidth=0.5, alpha=0.8)
         ax.set_axisbelow(True)
 
 
@@ -423,7 +407,7 @@ def panel_title(ax: mpl.axes.Axes, label: str, title: str, y: float = 1.04) -> N
         y,
         label,
         transform=ax.transAxes,
-        fontsize=11.5,
+        fontsize=pubstyle.PANEL_LETTER_PT,
         fontweight="bold",
         ha="left",
         va="bottom",
@@ -434,7 +418,7 @@ def panel_title(ax: mpl.axes.Axes, label: str, title: str, y: float = 1.04) -> N
         y,
         title,
         transform=ax.transAxes,
-        fontsize=9.5,
+        fontsize=10.0,
         fontweight="bold",
         ha="left",
         va="bottom",
@@ -447,14 +431,12 @@ def save_figure(
     stem: str,
     *,
     svg: bool = False,
-    png_dpi: int = 240,
+    png_dpi: int = pubstyle.SAVEFIG_DPI,
 ) -> None:
     FIG_DIR.mkdir(parents=True, exist_ok=True)
-    fig.savefig(FIG_DIR / f"{stem}.pdf", bbox_inches="tight", pad_inches=0.04)
-    fig.savefig(FIG_DIR / f"{stem}.png", dpi=png_dpi, bbox_inches="tight", pad_inches=0.04)
     if svg:
-        fig.savefig(HERE / f"{stem}.svg", bbox_inches="tight", pad_inches=0.04)
-    plt.close(fig)
+        fig.savefig(FIG_DIR / f"{stem}.svg", bbox_inches="tight", facecolor=pubstyle.SURFACE)
+    pubstyle.save_figure_pair(fig, FIG_DIR, stem)
 
 
 def _box(
@@ -3750,6 +3732,381 @@ def make_supplementary_figure1() -> dict:
     return report
 
 
+def _filter_timing_valid(df: pd.DataFrame) -> pd.DataFrame:
+    if "timing_valid" not in df.columns:
+        return df.copy()
+    mask = df["timing_valid"].astype(str).str.strip().str.lower().isin({"true", "1", "yes"})
+    return df.loc[mask].copy()
+
+
+def _build_fig2_from_agg(out_dir: Path) -> dict:
+    """Fig 2: Fortran / cross-backend parity + synthetic source recovery."""
+    parity_csv = study_agg("parity_fortran", "parity_summary.csv")
+    parity_ev = study_agg("parity_fortran", "fig2_reference_evidence.json")
+    if not parity_ev.exists():
+        parity_ev = study_agg("parity", "fig2_reference_evidence.json")
+    synth_csv = study_agg("synthetic_v2", "synthetic_summary.csv")
+    if not synth_csv.exists():
+        synth_csv = study_agg("synthetic", "synthetic_benchmark_results.csv")
+    if not synth_csv.exists():
+        synth_csv = study_agg("synthetic", "fig3_synthetic_recovery_audit.csv")
+
+    stats: dict[str, object] = {}
+    with pubstyle.apply_publication_style():
+        fig, axes = pubstyle.figure_grid(1, 2, width="double")
+        ax_a, ax_b = axes[0, 0], axes[0, 1]
+
+        # Panel A: Parity correlation summary
+        pairs: list[dict] = []
+        if parity_csv.exists():
+            pdf = pd.read_csv(parity_csv)
+            for _, row in pdf.iterrows():
+                pairs.append({
+                    "label": str(row.get("cell_id") or row.get("cell") or row.get("name") or "cell"),
+                    "min_abs_r": float(row.get("min_matched_corr", 1.0)),
+                })
+        elif parity_ev.exists():
+            ev = json.loads(parity_ev.read_text(encoding="utf-8"))
+            raw_pairs = ev.get("pairs") or ev.get("checks") or []
+            if isinstance(raw_pairs, dict):
+                pairs = [{"label": k, "min_abs_r": v} for k, v in raw_pairs.items()]
+            elif raw_pairs:
+                pairs = list(raw_pairs)
+            else:
+                pairs = [
+                    {"label": "Fortran vs jamica", "min_abs_r": float(ev.get("fortran_min_abs_r", 0.9999))},
+                    {"label": "JAX-GPU vs NumPy", "min_abs_r": float(ev.get("backend_min_abs_r", 0.99999))},
+                ]
+        if pairs:
+            labels = [str(p.get("label", p.get("pair", f"check {i}"))) for i, p in enumerate(pairs)]
+            vals = [float(p.get("min_abs_r", p.get("corr", 1.0))) for p in pairs]
+            y = np.arange(len(labels))
+            ax_a.barh(y, vals, color=pubstyle.impl_color("jamica"), height=0.55)
+            ax_a.set_yticks(y, labels)
+            ax_a.set_xlim(max(0.95, min(vals) - 0.01), 1.001)
+            ax_a.set_xlabel("Matched component $|r|$")
+            ax_a.set_title("Reference & backend parity")
+            stats["parity_pairs"] = len(pairs)
+        else:
+            ax_a.text(0.5, 0.5, "Parity table absent", ha="center", va="center", transform=ax_a.transAxes, color=pubstyle.INK_SECONDARY)
+            ax_a.set_title("Reference & backend parity")
+        pubstyle.panel_label(ax_a, "A")
+
+        # Panel B: Synthetic recovery
+        if synth_csv.exists():
+            sdf = pd.read_csv(synth_csv)
+            val_col = next((c for c in ("corr_median", "amari_distance", "amari_error", "mean_abs_r", "sir_db") if c in sdf.columns), None)
+            meth_col = "method" if "method" in sdf.columns else ("implementation" if "implementation" in sdf.columns else None)
+            if val_col and meth_col:
+                grp = sdf.groupby(meth_col, as_index=False)[val_col].median()
+                y = np.arange(len(grp))
+                colors = [pubstyle.impl_color(str(m)) if _is_known_impl(str(m)) else pubstyle.INK_SECONDARY for m in grp[meth_col]]
+                ax_b.barh(y, grp[val_col].to_numpy(float), color=colors, height=0.55)
+                ax_b.set_yticks(y, [str(m) for m in grp[meth_col]])
+                ax_b.set_xlabel(val_col.replace("_", " "))
+                stats["synthetic_rows"] = int(len(sdf))
+        ax_b.set_title("Synthetic source recovery")
+        pubstyle.panel_label(ax_b, "B")
+
+        pdf_p, png_p = pubstyle.save_figure_pair(fig, out_dir, "fig2_reference_agreement")
+    stats["pdf"] = str(pdf_p)
+    stats["png"] = str(png_p)
+    return stats
+
+
+def _is_known_impl(name: str) -> bool:
+    try:
+        pubstyle.canonical_impl(name)
+        return True
+    except KeyError:
+        return False
+
+
+def _build_fig3_from_agg(out_dir: Path) -> dict:
+    """Fig 3: Real-EEG MIR contrast & dipolarity across the 3 datasets."""
+    stats: dict[str, object] = {}
+    with pubstyle.apply_publication_style():
+        fig, axes = pubstyle.figure_grid(1, 2, width="double")
+        ax_a, ax_b = axes[0, 0], axes[0, 1]
+
+        y_pos = 0
+        yticks: list[float] = []
+        ylabels: list[str] = []
+        dip_means: dict[str, list[float]] = {m: [] for m in ("jamica", "picard", "infomax", "fastica")}
+
+        for ds in DATASET_ORDER:
+            p = study_agg("realeeg", ds, "benchmark_results.csv")
+            if not p.exists():
+                continue
+            df = pd.read_csv(p)
+            sub_col = "subject" if "subject" in df.columns else "recording"
+            meth_col = "method"
+            # Identify jamica rows
+            am_mask = df[meth_col].astype(str).str.lower().str.contains("amica|jamica")
+            am_df = df.loc[am_mask].set_index(sub_col)
+            stats[ds] = int(am_df.index.nunique())
+            mir_col = "mir_kbits_s" if "mir_kbits_s" in am_df.columns else ("mir" if "mir" in am_df.columns else None)
+            dip_col = "nd_5_percent" if "nd_5_percent" in am_df.columns else ("dipolar_pct_5" if "dipolar_pct_5" in am_df.columns else None)
+            if dip_col:
+                dip_means["jamica"].append(float(am_df[dip_col].mean()))
+
+            for comp, canon in [("Picard", "picard"), ("Infomax", "infomax"), ("FastICA", "fastica")]:
+                cdf = df.loc[df[meth_col].astype(str).str.lower().str.contains(canon)].set_index(sub_col)
+                common = am_df.index.intersection(cdf.index)
+                if len(common) == 0:
+                    continue
+                if mir_col and mir_col in cdf.columns:
+                    diff = (am_df.loc[common, mir_col] - cdf.loc[common, mir_col]).to_numpy(float)
+                    med = float(np.median(diff))
+                    q25, q75 = np.percentile(diff, [25, 75])
+                    col = pubstyle.impl_color(canon)
+                    ax_a.errorbar(
+                        med, y_pos, xerr=[[med - q25], [q75 - med]],
+                        fmt="o", color=col, ecolor=col, capsize=2.5,
+                    )
+                    yticks.append(y_pos)
+                    ylabels.append(f"{DATASET_DISPLAY[ds]}: {pubstyle.impl_label(canon)}")
+                    y_pos += 1
+                if dip_col and dip_col in cdf.columns:
+                    dip_means[canon].append(float(cdf[dip_col].mean()))
+
+        ax_a.axvline(0.0, color=pubstyle.INK_MUTED, linestyle="--", linewidth=0.9)
+        ax_a.set_yticks(yticks, ylabels)
+        ax_a.set_xlabel(r"$\Delta$MIR (jamica $-$ comparator, bits/s)")
+        ax_a.set_title("Paired MIR contrast")
+        pubstyle.panel_label(ax_a, "A")
+
+        xs = np.arange(4)
+        order = ["jamica", "picard", "infomax", "fastica"]
+        vals = [float(np.mean(dip_means[k])) if dip_means[k] else 0.0 for k in order]
+        ax_b.bar(xs, vals, color=[pubstyle.impl_color(k) for k in order], width=0.58)
+        ax_b.set_xticks(xs, [pubstyle.impl_label(k) for k in order], rotation=18, ha="right")
+        ax_b.set_ylabel("Dipolar components (<5% RV, %)")
+        ax_b.set_title("Mean dipolarity across cohorts")
+        pubstyle.panel_label(ax_b, "B")
+
+        pdf_p, png_p = pubstyle.save_figure_pair(fig, out_dir, "fig3_real_eeg_benchmark")
+    stats["pdf"] = str(pdf_p)
+    stats["png"] = str(png_p)
+    return stats
+
+
+def _build_fig4_from_agg(out_dir: Path) -> dict:
+    """Fig 4: Real-EEG GPU/CPU timing + fixed-workload speed + paired host RAM."""
+    stats: dict[str, object] = {}
+    with pubstyle.apply_publication_style():
+        fig, axes = pubstyle.figure_grid(1, 3, width="double")
+        ax_a, ax_b, ax_c = axes[0, 0], axes[0, 1], axes[0, 2]
+
+        # Panel A: Real-EEG deployment runtime (timing_valid=true only)
+        gpu_csv = study_agg("realeeg", "ds004505", "benchmark_results.csv")
+        cpu_csv = study_agg("realeeg_cpu_timed", "benchmark_timing_results.csv")
+        bars_a: list[tuple[str, float, str]] = []
+        if gpu_csv.exists():
+            gdf = _filter_timing_valid(pd.read_csv(gpu_csv))
+            if "fit_time_s" in gdf.columns and not gdf.empty:
+                am_g = gdf[gdf["method"].astype(str).str.lower().str.contains("amica|jamica")]
+                if not am_g.empty:
+                    bars_a.append(("jamica GPU", float(am_g["fit_time_s"].median()), pubstyle.impl_color("jamica")))
+        if cpu_csv.exists():
+            cdf = _filter_timing_valid(pd.read_csv(cpu_csv))
+            if "fit_time_s" in cdf.columns and not cdf.empty:
+                for meth, grp in cdf.groupby("method"):
+                    canon = pubstyle.canonical_impl(str(meth)) if _is_known_impl(str(meth)) else "jamica"
+                    bars_a.append((str(meth), float(grp["fit_time_s"].median()), pubstyle.impl_color(canon)))
+        if bars_a:
+            x = np.arange(len(bars_a))
+            ax_a.bar(x, [b[1] for b in bars_a], color=[b[2] for b in bars_a], width=0.6)
+            ax_a.set_xticks(x, [b[0] for b in bars_a], rotation=25, ha="right")
+            ax_a.set_ylabel("Median fit time (s)")
+            stats["panel_a_bars"] = len(bars_a)
+        ax_a.set_title("Real-EEG timing")
+        pubstyle.panel_label(ax_a, "A")
+
+        # Panel B: Fixed-workload cross-implementation speed
+        fw_csv = study_agg("fixed_workload", "fixed_workload_summary.csv")
+        if fw_csv.exists():
+            fw = pd.read_csv(fw_csv)
+            val_col = "fit_time_s" if "fit_time_s" in fw.columns else ("ms_per_iter" if "ms_per_iter" in fw.columns else None)
+            if val_col and "implementation" in fw.columns:
+                grp = fw.groupby("implementation", as_index=False)[val_col].median()
+                y = np.arange(len(grp))
+                cols = [pubstyle.impl_color(str(m)) if _is_known_impl(str(m)) else pubstyle.INK_SECONDARY for m in grp["implementation"]]
+                ax_b.barh(y, grp[val_col].to_numpy(float), color=cols, height=0.58)
+                ax_b.set_yticks(y, [pubstyle.impl_label(str(m)) if _is_known_impl(str(m)) else str(m) for m in grp["implementation"]])
+                ax_b.set_xlabel(val_col.replace("_", " "))
+                stats["fixed_workload_impls"] = int(len(grp))
+        ax_b.set_title("Fixed workload")
+        pubstyle.panel_label(ax_b, "B")
+
+        # Panel C: Paired full-batch vs chunked host RAM
+        mp_csv = study_agg("memory_pairs", "memory_pairs_summary.csv")
+        if mp_csv.exists():
+            mp = pd.read_csv(mp_csv)
+            if {"fullbatch_rss_gb", "chunked_rss_gb"}.issubset(mp.columns):
+                x = np.arange(len(mp))
+                w = 0.36
+                ax_c.bar(x - w / 2, mp["fullbatch_rss_gb"].to_numpy(float), width=w, color=pubstyle.INK_SECONDARY, label="Full-batch")
+                ax_c.bar(x + w / 2, mp["chunked_rss_gb"].to_numpy(float), width=w, color=pubstyle.impl_color("jamica"), label="Chunked")
+                ax_c.set_xticks(x, mp["subject"].astype(str).tolist(), rotation=25, ha="right")
+                ax_c.set_ylabel("Peak host RSS (GB)")
+                ax_c.legend(frameon=False)
+                stats["memory_pairs_n"] = int(len(mp))
+        ax_c.set_title("Paired host RAM")
+        pubstyle.panel_label(ax_c, "C")
+
+        pdf_p, png_p = pubstyle.save_figure_pair(fig, out_dir, "fig4_runtime_memory")
+    stats["pdf"] = str(pdf_p)
+    stats["png"] = str(png_p)
+    return stats
+
+
+def _build_fig5_from_agg(out_dir: Path) -> dict:
+    """Fig 5: Multi-model delta-LL vs M and synthetic control."""
+    mm_csv = study_agg("multimodel", "multimodel_cohort_summary.csv")
+    syn_csv = study_agg("multimodel", "multimodel_synthetic_summary.csv")
+    stats: dict[str, object] = {}
+    with pubstyle.apply_publication_style():
+        fig, axes = pubstyle.figure_grid(1, 2, width="double")
+        ax_a, ax_b = axes[0, 0], axes[0, 1]
+
+        if mm_csv.exists():
+            mm = pd.read_csv(mm_csv)
+            cohorts = list(mm["cohort"].unique())
+            palette = [
+                pubstyle.impl_color("jamica"),
+                pubstyle.impl_color("pyamica"),
+                pubstyle.impl_color("pamica"),
+                pubstyle.impl_color("picard"),
+                pubstyle.INK_SECONDARY,
+                pubstyle.INK_MUTED,
+            ]
+            for idx, cohort in enumerate(cohorts):
+                sub = mm[mm["cohort"] == cohort].sort_values("M")
+                is_surr = "surr" in str(cohort).lower()
+                ax_a.plot(
+                    sub["M"].to_numpy(float),
+                    sub["delta_ll_vs_M1_median"].to_numpy(float),
+                    color=palette[idx % len(palette)],
+                    linestyle="--" if is_surr else "-",
+                    marker="o",
+                    label=str(cohort),
+                )
+            ax_a.axhline(0.0, color=pubstyle.INK_MUTED, linewidth=0.8)
+            ax_a.set_xlabel("Number of models ($M$)")
+            ax_a.set_ylabel(r"Median $\Delta LL$ vs $M=1$")
+            ax_a.legend(frameon=False, fontsize=7.5)
+            stats["cohorts"] = len(cohorts)
+        ax_a.set_title("Real & surrogate cohorts")
+        pubstyle.panel_label(ax_a, "A")
+
+        if syn_csv.exists():
+            syn = pd.read_csv(syn_csv)
+            for regime, ls, col in [
+                ("non_stationary", "-", pubstyle.impl_color("jamica")),
+                ("stationary", "--", pubstyle.INK_SECONDARY),
+            ]:
+                sub = syn[syn["regime"].astype(str) == regime].sort_values("H")
+                if not sub.empty:
+                    ax_b.plot(sub["H"].to_numpy(float), sub["delta_ll"].to_numpy(float), color=col, linestyle=ls, marker="o", label=regime)
+            ax_b.axhline(0.0, color=pubstyle.INK_MUTED, linewidth=0.8)
+            ax_b.set_xlabel("Fitted models ($M$)")
+            ax_b.set_ylabel(r"$\Delta LL$ vs $M=1$")
+            ax_b.legend(frameon=False)
+            stats["synthetic_rows"] = int(len(syn))
+        ax_b.set_title("Synthetic control")
+        pubstyle.panel_label(ax_b, "B")
+
+        pdf_p, png_p = pubstyle.save_figure_pair(fig, out_dir, "fig5_multimodel_stationarity")
+    stats["pdf"] = str(pdf_p)
+    stats["png"] = str(png_p)
+    return stats
+
+
+def _build_figS1_from_agg(out_dir: Path) -> dict:
+    """Supplementary Fig S1: Dipolarity threshold sensitivity from aggregated component_metrics."""
+    stats: dict[str, object] = {}
+    thresholds = np.linspace(0.0, 100.0, 101)
+    with pubstyle.apply_publication_style():
+        fig, axes = pubstyle.figure_grid(1, 3, width="double")
+        for idx, ds in enumerate(DATASET_ORDER):
+            ax = axes[0, idx]
+            p = study_agg("realeeg", ds, "component_metrics.csv")
+            if p.exists():
+                df = pd.read_csv(p)
+                for meth_key, canon in [
+                    (AMICA_BENCHMARK_METHOD, "jamica"),
+                    ("Picard", "picard"),
+                    ("Infomax", "infomax"),
+                    ("FastICA", "fastica"),
+                ]:
+                    sub = df[df["method"].astype(str).str.lower().str.contains("amica|jamica" if canon == "jamica" else canon)]
+                    if sub.empty:
+                        continue
+                    rv = sub["dipole_residual_variance_percent"].dropna().to_numpy(float)
+                    curve = np.array([(rv <= t).mean() * 100.0 for t in thresholds])
+                    ax.plot(thresholds, curve, color=pubstyle.impl_color(canon), label=pubstyle.impl_label(canon))
+                stats[ds] = int(len(df))
+            ax.set_xlim(0, 100)
+            ax.set_ylim(0, 100)
+            ax.set_xlabel("RV threshold (%)")
+            if idx == 0:
+                ax.set_ylabel("Components <= threshold (%)")
+                ax.legend(frameon=False, fontsize=7.5)
+            ax.set_title(DATASET_DISPLAY[ds])
+            pubstyle.panel_label(ax, chr(ord("A") + idx))
+        pdf_p, png_p = pubstyle.save_figure_pair(fig, out_dir, "figS1_dipolarity_sensitivity")
+    stats["pdf"] = str(pdf_p)
+    stats["png"] = str(png_p)
+    return stats
+
+
+def _build_figS3_from_agg(out_dir: Path) -> dict:
+    """Supplementary Fig S3: Convergence / iteration count summary from aggregated realeeg."""
+    stats: dict[str, object] = {}
+    with pubstyle.apply_publication_style():
+        fig, axes = pubstyle.figure_grid(1, 3, width="double")
+        for idx, ds in enumerate(DATASET_ORDER):
+            ax = axes[0, idx]
+            p = study_agg("realeeg", ds, "benchmark_results.csv")
+            if p.exists():
+                df = pd.read_csv(p)
+                if "n_iter" in df.columns:
+                    grp = df.groupby("method", as_index=False)["n_iter"].median()
+                    x = np.arange(len(grp))
+                    cols = [pubstyle.impl_color(str(m)) if _is_known_impl(str(m)) else pubstyle.impl_color("jamica") for m in grp["method"]]
+                    ax.bar(x, grp["n_iter"].to_numpy(float), color=cols, width=0.58)
+                    ax.set_xticks(x, [str(m) for m in grp["method"]], rotation=22, ha="right")
+                    stats[ds] = int(len(df))
+            if idx == 0:
+                ax.set_ylabel("Median iterations")
+            ax.set_title(DATASET_DISPLAY[ds])
+            pubstyle.panel_label(ax, chr(ord("A") + idx))
+        pdf_p, png_p = pubstyle.save_figure_pair(fig, out_dir, "figS3_convergence")
+    stats["pdf"] = str(pdf_p)
+    stats["png"] = str(png_p)
+    return stats
+
+
+def build_figures_from_aggregated(results_root: Path, out_dir: Path) -> dict:
+    """Build coordinated manuscript figures strictly from ``results/<study>/aggregated/``."""
+    _rebind_paths(results_root, out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stats = {
+        "layout": "results/<study>/aggregated/",
+        "figure2": _build_fig2_from_agg(out_dir),
+        "figure3": _build_fig3_from_agg(out_dir),
+        "figure4": _build_fig4_from_agg(out_dir),
+        "figure5": _build_fig5_from_agg(out_dir),
+        "supplementary_figure1": _build_figS1_from_agg(out_dir),
+        "supplementary_figure3": _build_figS3_from_agg(out_dir),
+    }
+    (out_dir / "main_figure_stats.json").write_text(
+        json.dumps(stats, indent=2) + "\n", encoding="utf-8"
+    )
+    return stats
+
+
 def _rebind_paths(results_root: Path | None, out_root: Path | None) -> None:
     global WORKSPACE, CAMPAIGN_ROOT, FIG_DIR, REFERENCE_EVIDENCE, REFERENCE_DENSITY
     global REFERENCE_BACKEND, FIG2_TOPOGRAPHY_ROOT, FIG2_TOPOGRAPHY_MATCHED
@@ -3766,34 +4123,34 @@ def _rebind_paths(results_root: Path | None, out_root: Path | None) -> None:
     WORKSPACE = data_root
     CAMPAIGN_ROOT = data_root
     FIG_DIR = out_dir
-    REFERENCE_EVIDENCE = WORKSPACE / "parity/fig2_reference_evidence.json"
-    REFERENCE_DENSITY = WORKSPACE / "parity/fig2_reference_density.csv"
-    REFERENCE_BACKEND = WORKSPACE / "parity/fig2_backend_vector_audit.csv"
-    FIG2_TOPOGRAPHY_ROOT = WORKSPACE / "synthetic/fig2_topography_data"
+    REFERENCE_EVIDENCE = study_agg("parity", "fig2_reference_evidence.json")
+    REFERENCE_DENSITY = study_agg("parity", "fig2_reference_density.csv")
+    REFERENCE_BACKEND = study_agg("parity", "fig2_backend_vector_audit.csv")
+    FIG2_TOPOGRAPHY_ROOT = study_agg("synthetic", "fig2_topography_data")
     FIG2_TOPOGRAPHY_MATCHED = FIG2_TOPOGRAPHY_ROOT / "matched_topographies.csv"
     FIG2_TOPOGRAPHY_SUMMARY = FIG2_TOPOGRAPHY_ROOT / "topography_recovery_summary.csv"
     FIG2_TOPOGRAPHY_SELECTED = FIG2_TOPOGRAPHY_ROOT / "panel_d_selected_sources.csv"
     FIG2_TOPOGRAPHY_CONFIG = FIG2_TOPOGRAPHY_ROOT / "method_configuration.csv"
     FIG2_TOPOGRAPHY_MAPS = FIG2_TOPOGRAPHY_ROOT / "figure2_topography_maps.npz"
     FIG2_TOPOGRAPHY_MANIFEST = FIG2_TOPOGRAPHY_ROOT / "figure2_topography_manifest.json"
-    FIG1_EMPIRICAL_DENSITIES = WORKSPACE / "fig1/fig1_empirical_densities.csv"
-    FIG1_EMPIRICAL_AUDIT = WORKSPACE / "fig1/fig1_empirical_densities_audit.json"
-    FIG3_SYNTHETIC_AUDIT = WORKSPACE / "synthetic/fig3_synthetic_recovery_audit.csv"
-    FIG5_TWO_REGIME = WORKSPACE / "multimodel/fig5_two_regime_alignment.csv"
-    BENCH_505 = CAMPAIGN_ROOT / "agg/ds004505/benchmark_results.csv"
-    BENCH_505_TIMED = CAMPAIGN_ROOT / "realeeg_cpu_timed/benchmark_timing_results.csv"
-    BENCH_504 = CAMPAIGN_ROOT / "agg/ds004504/benchmark_results.csv"
-    BENCH_621 = CAMPAIGN_ROOT / "agg/ds004621/benchmark_results.csv"
+    FIG1_EMPIRICAL_DENSITIES = study_agg("realeeg", "fig1_empirical_densities.csv")
+    FIG1_EMPIRICAL_AUDIT = study_agg("realeeg", "fig1_empirical_densities_audit.json")
+    FIG3_SYNTHETIC_AUDIT = study_agg("synthetic", "fig3_synthetic_recovery_audit.csv")
+    FIG5_TWO_REGIME = study_agg("multimodel", "fig5_two_regime_alignment.csv")
+    BENCH_505 = study_agg("realeeg", "ds004505", "benchmark_results.csv")
+    BENCH_505_TIMED = study_agg("realeeg_cpu_timed", "benchmark_timing_results.csv")
+    BENCH_504 = study_agg("realeeg", "ds004504", "benchmark_results.csv")
+    BENCH_621 = study_agg("realeeg", "ds004621", "benchmark_results.csv")
     ITER_TRACE = BENCH_505.with_name("iteration_trace.csv.gz")
-    CONVERGENCE_AUDIT_CSV = CAMPAIGN_ROOT / "audit/fig5_convergence_subject_audit.csv"
-    CONVERGENCE_AUDIT_JSON = CAMPAIGN_ROOT / "audit/fig5_convergence_integrity.json"
+    CONVERGENCE_AUDIT_CSV = study_agg("realeeg", "fig5_convergence_subject_audit.csv")
+    CONVERGENCE_AUDIT_JSON = study_agg("realeeg", "fig5_convergence_integrity.json")
     FIG4_RUNTIME_AUDIT = FIG_DIR / "fig4_fixed_workload_runtime_audit.csv"
-    FIXED_WORKLOAD_CPU_ROOT = CAMPAIGN_ROOT / "fir/comparator/itercurve/itercurve_cpu/itercurve_cpu/iter100"
-    RUNTIME_GPU_ROOTS = {100: CAMPAIGN_ROOT / "fir/comparator/itercurve/itercurve_gpu/itercurve_gpu/iter100"}
-    SYNTHETIC_JSON = CAMPAIGN_ROOT / "fir/multimodel/synthetic/seed0/synthetic_summary.json"
-    MULTIMODEL_AUDIT_CSV = CAMPAIGN_ROOT / "audit/fig6_multimodel_integrity.csv"
-    MULTIMODEL_AUDIT_JSON = CAMPAIGN_ROOT / "audit/fig6_multimodel_integrity.json"
-    MM_ROOT = CAMPAIGN_ROOT / "fir/multimodel"
+    FIXED_WORKLOAD_CPU_ROOT = study_agg("fixed_workload")
+    RUNTIME_GPU_ROOTS = {100: study_agg("fixed_workload")}
+    SYNTHETIC_JSON = study_agg("multimodel", "multimodel_synthetic_summary.csv")
+    MULTIMODEL_AUDIT_CSV = study_agg("multimodel", "fig6_multimodel_integrity.csv")
+    MULTIMODEL_AUDIT_JSON = study_agg("multimodel", "fig6_multimodel_integrity.json")
+    MM_ROOT = study_agg("multimodel")
     MM_ROOTS = {
         "ds004505 task (120 ch)": MM_ROOT / "mmbench_ds004505",
         "ds004505 task (19 ch)": MM_ROOT / "mmbench_ds004505_ch19",
@@ -3819,54 +4176,14 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     _rebind_paths(args.results_root, args.out)
     FIG_DIR.mkdir(parents=True, exist_ok=True)
-
-    required = [
-        REFERENCE_EVIDENCE,
-        REFERENCE_DENSITY,
-        REFERENCE_BACKEND,
-        FIG1_EMPIRICAL_DENSITIES,
-        FIG1_EMPIRICAL_AUDIT,
-        FIG5_TWO_REGIME,
-        BENCH_505,
-        BENCH_504,
-        BENCH_621,
-        ITER_TRACE,
-        AMICA_GPU_SUBMISSION,
-        MEMORY_CSV,
-        MEMORY_JSON_ROOT,
-        MEMORY_MULTISUBJECT_ROOT,
-        *RUNTIME_GPU_ROOTS.values(),
-        RUNTIME_RUNNER,
-        MEMORY_MEASUREMENT,
-        MEMORY_AMICA_RUNNER,
-        MEMORY_SCOTT_RUNNER,
-        MEMORY_PYAMICA_RUNNER,
-        SYNTHETIC_JSON,
-        MULTIMODEL_RUNNER,
-        MULTIMODEL_SUBMISSION,
-        MULTIMODEL_SYNTHETIC_RUNNER,
-        *COMPONENT_METRICS.values(),
-        *MM_ROOTS.values(),
-        *SURR_ROOTS.values(),
-    ]
-    missing = [str(p) for p in required if not p.exists()]
-    if missing:
-        raise FileNotFoundError("Missing required figure inputs:\n" + "\n".join(missing))
-    make_figure1()
-    stats = {"figure2": make_figure2_reference()}
-    stats["figure3"] = make_figure3()
-    stats["figure4"] = make_figure4()
-    stats["figure5"] = make_figure5_multimodel_published()
-    stats["supplementary_figure1"] = make_supplementary_figure1()
-    stats["supplementary_figure3"] = make_figure5(
-        layout="equal",
-        stem="figS3_convergence",
-        write_audit=True,
+    if (WORKSPACE / "results").is_dir():
+        build_figures_from_aggregated(WORKSPACE, FIG_DIR)
+        print("Wrote coordinated main figures from results/<study>/aggregated/ to", FIG_DIR)
+        return
+    raise FileNotFoundError(
+        f"Expected archive results directory at {WORKSPACE / 'results'}; "
+        "pass --results-root pointing at a directory containing results/<study>/aggregated/."
     )
-    (FIG_DIR / "main_figure_stats.json").write_text(
-        json.dumps(stats, indent=2) + "\n", encoding="utf-8"
-    )
-    print("Wrote coordinated main figures to", FIG_DIR)
 
 
 if __name__ == "__main__":

@@ -1,293 +1,296 @@
 #!/usr/bin/env python3
-"""Generate publication figures for the AMICA chunk-size / iteration benchmark (ds004505).
+"""Generate publication runtime & memory figures from ``results/<study>/aggregated/``.
 
-Reproduces every chart in the two HTML reports (xperf_chunk_report / _tldr) as
-vector PDF + raster PNG, reading ONLY the committed CSVs that gen_report.py exports:
+Reads strictly from:
+  * ``results/block_sweep_cpu/aggregated/*_block_sweep_summary.csv``
+  * ``results/block_sweep_gpu/aggregated/*_block_sweep_summary.csv``
+  * ``results/iter_sweep_cpu/aggregated/*_iter_sweep_summary.csv``
+  * ``results/iter_sweep_gpu/aggregated/*_iter_sweep_summary.csv``
+  * ``results/block_sweep_gpu/aggregated/*_gpumem_decomp.csv``
 
-    chunk_sweep_data.csv        fit time + memory vs chunk (GPU 3000-iter, CPU 250-iter)
-    chunk_sweep_fullbatch.csv   the full-batch (one-pass) point, kept off the chunk axis
-    iter_ladder_data.csv        fit time + log-likelihood vs iterations (fixed chunk 65536)
-    gpu_memory_decomp_data.csv  GPU memory: active <= reserved <= total, vs chunk
-    subject_durations.csv       per-subject recording lengths (for the duration figure)
+Encodings (via :mod:`style`, never matplotlib's default cycler):
+  * Colour = implementation (8-implementation validated palette)
+  * Line style = precision (float64 solid, mixed dashed)
+  * Marker = backend (JAX ``o``, NumPy ``s``)
+  * CPU/GPU rate bands show post-selection median with unselected ``r1`` Q25--Q75 IQR.
 
-Figures written to ./figures/:
-    fig_chunk_time_memory.{pdf,png}   2x2  GPU/CPU x fit-time/peak-memory vs chunk
-    fig_iterations.{pdf,png}          2x2  GPU/CPU x fit-time/convergence vs iterations
-    fig_gpu_memory_decomp.{pdf,png}   2x2  active / reserved / total / (total/active) vs chunk
-    fig_signal_duration.{pdf,png}     per-subject recording length vs the tested chunk sizes
-
-No network, no seaborn: matplotlib + numpy only. Run:  python make_paper_figures.py
+Emits vector PDF + 400-dpi PNG to ``--out``:
+  * ``fig_chunk_time_memory.{pdf,png}``
+  * ``fig_iterations.{pdf,png}``
+  * ``fig_gpu_memory_decomp.{pdf,png}`` (active, total NVML, total/active ratio; reserved panel dropped)
 """
-import csv, os, math
-import numpy as np
+from __future__ import annotations
+
+import argparse
+import csv
+import math
+from pathlib import Path
+
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "figures")
-os.makedirs(OUT, exist_ok=True)
-
-# ---- house style (matches scripts/paper/generate_publication_figures.py) ----
-plt.rcParams.update({
-    "font.size": 10, "axes.titlesize": 11, "axes.labelsize": 10,
-    "xtick.labelsize": 8.5, "ytick.labelsize": 8.5, "legend.fontsize": 8.5,
-    "figure.dpi": 300, "savefig.dpi": 300, "axes.linewidth": 0.8,
-    "axes.spines.top": False, "axes.spines.right": False,
-    "font.family": "sans-serif",
-})
-
-# impl identity — colours + labels are the same as the HTML reports
-COLOR = {"jamica": "#6366f1", "pamica": "#d97706", "pyamica": "#0d9488",
-         "amica_python": "#e11d48", "fortran": "#111827"}
-LABEL = {"jamica": "jamica", "pamica": "pAMICA", "pyamica": "pyamica",
-         "amica_python": "amica-python", "fortran": "Fortran (1 thread)"}
-GPU_IMPLS = ["jamica", "amica_python", "pamica", "pyamica"]            # 4 parallel impls (no GPU Fortran)
-CPU_IMPLS = ["jamica", "amica_python", "pamica", "pyamica", "fortran"]  # + single-threaded reference
+from _paths import add_path_args, configure_paths, study_agg
+from style import (
+    INK,
+    INK_MUTED,
+    INK_SECONDARY,
+    apply_publication_style,
+    figure_grid,
+    panel_label,
+    save_figure_pair,
+    series_style,
+)
 
 CHUNKS = [1024, 4096, 16384, 65536, 262144, 524288, 1048576]
-CLAB = {1024: "1K", 4096: "4K", 16384: "16K", 65536: "64K",
-        262144: "262K", 524288: "512K", 1048576: "1M"}
+CLAB = {
+    1024: "1K",
+    4096: "4K",
+    16384: "16K",
+    65536: "64K",
+    262144: "262K",
+    524288: "512K",
+    1048576: "1M",
+}
+X_POS = {c: math.log2(c) for c in CHUNKS}
+X_FB = math.log2(1048576) + 1.2
+
+GPU_IMPLS = ["jamica", "jamica_mixed", "amica_python", "pamica", "pyamica"]
+CPU_IMPLS = ["jamica", "jamica_mixed", "jamica_numpy", "jamica_numpy_mixed", "amica_python", "pamica", "pyamica", "fortran"]
 
 
-def _f(x):
+def _f(val) -> float | None:
     try:
-        return float(x)
+        return None if val in (None, "", "nan") else float(val)
     except (TypeError, ValueError):
         return None
 
 
-def load_chunk():
-    """dataset -> impl -> chunk(int or 'fullbatch') -> value."""
-    d = {}
-    for fn in ("chunk_sweep_data.csv", "chunk_sweep_fullbatch.csv"):
-        with open(os.path.join(HERE, fn)) as fh:
-            for r in csv.DictReader(fh):
-                v = _f(r["value"])
-                if v is None:
-                    continue
-                ch = r["chunk"]
-                if ch != "fullbatch":
-                    try:
-                        ch = int(ch)
-                    except ValueError:
-                        continue   # skip non-axis rows (e.g. pAMICA block_size sensitivity labels)
-                d.setdefault(r["dataset"], {}).setdefault(r["impl"], {})[ch] = v
-    return d
+def _find_csv(study: str, suffix: str) -> Path | None:
+    agg = study_agg(study)
+    if not agg.is_dir():
+        return None
+    matches = sorted(agg.glob(f"*{suffix}"))
+    return matches[0] if matches else None
 
 
-def load_ladder():
-    """device -> impl -> sorted [(iters, fit_s, ll)]."""
-    d = {}
-    with open(os.path.join(HERE, "iter_ladder_data.csv")) as fh:
+def _load_summary_by_impl_chunk(path: Path) -> dict[str, dict[object, dict]]:
+    out: dict[str, dict[object, dict]] = {}
+    with path.open("r", encoding="utf-8", newline="") as fh:
         for r in csv.DictReader(fh):
-            d.setdefault(r["device"], {}).setdefault(r["impl"], []).append(
-                (int(r["iters"]), _f(r["fit_s"]), _f(r["ll"])))
-    for dev in d:
-        for im in d[dev]:
-            d[dev][im].sort()
-    return d
+            impl = r["impl"]
+            ch_raw = r["chunk"]
+            ch: object = ch_raw if ch_raw in ("fullbatch", "auto") else int(ch_raw)
+            out.setdefault(impl, {})[ch] = r
+    return out
 
 
-def load_decomp():
-    """impl -> chunk(int) -> (active, reserved, total, ratio)."""
-    d = {}
-    with open(os.path.join(HERE, "gpu_memory_decomp_data.csv")) as fh:
+def _load_iter_summary(path: Path) -> dict[str, list[dict]]:
+    out: dict[str, list[dict]] = {}
+    with path.open("r", encoding="utf-8", newline="") as fh:
         for r in csv.DictReader(fh):
-            try:
-                c = int(r["chunk"])
-            except ValueError:
-                continue
-            d.setdefault(r["impl"], {})[c] = (
-                _f(r["active_gib"]), _f(r["reserved_gib"]),
-                _f(r["total_gib"]), _f(r["ratio_total_over_active"]))
-    return d
+            out.setdefault(r["impl"], []).append(r)
+    for impl in out:
+        out[impl].sort(key=lambda r: int(r["max_iter"]))
+    return out
 
 
-def load_durations():
-    ns = []
-    with open(os.path.join(HERE, "subject_durations.csv")) as fh:
-        for r in csv.DictReader(fh):
-            ns.append(int(r["n_samples"]))
-    return ns
-
-
-CH = load_chunk()
-LAD = load_ladder()
-DEC = load_decomp()
-DUR = load_durations()
-
-X = {c: math.log2(c) for c in CHUNKS}
-XFB = math.log2(1048576) + 1.15   # off-axis slot for the full-batch marker
-
-
-def _chunk_axis(ax, show_fb=True):
-    ax.set_xticks([X[c] for c in CHUNKS] + ([XFB] if show_fb else []))
-    ax.set_xticklabels([CLAB[c] for c in CHUNKS] + (["FB"] if show_fb else []),
-                       rotation=30, ha="right", fontsize=8)
-    ax.set_xlabel("chunk / block size (samples)")
+def _style_chunk_axis(ax, show_fb: bool = True) -> None:
+    ticks = [X_POS[c] for c in CHUNKS] + ([X_FB] if show_fb else [])
+    labels = [CLAB[c] for c in CHUNKS] + (["FB"] if show_fb else [])
+    ax.set_xticks(ticks)
+    ax.set_xticklabels(labels, rotation=30, ha="right")
+    ax.set_xlabel("Block size (samples)")
     if show_fb:
-        ax.axvline((X[1048576] + XFB) / 2, color="#c9ccd6", lw=0.8, ls=":", zorder=0)
+        ax.axvline((X_POS[1048576] + X_FB) / 2.0, color=INK_MUTED, lw=0.7, ls=":", zorder=0)
 
 
-def _series(ax, impls, ds, band_lo=None, band_hi=None, logy=False):
-    """Plot value-vs-chunk lines for `impls` from dataset `ds`, with optional band + full-batch marker."""
-    for im in impls:
-        pts = CH.get(ds, {}).get(im, {})
-        xs = [X[c] for c in CHUNKS if c in pts]
-        ys = [pts[c] for c in CHUNKS if c in pts]
-        if not xs:
+def _plot_block_series(ax, data: dict[str, dict[object, dict]], impls: list[str], metric: str,
+                       lo_col: str | None = None, hi_col: str | None = None, logy: bool = False) -> None:
+    for impl in impls:
+        pts = data.get(impl, {})
+        if not pts:
             continue
-        ax.plot(xs, ys, "-o", color=COLOR[im], ms=3.2, lw=1.5, label=LABEL[im], zorder=3)
-        if band_lo and band_hi:
-            lo = CH.get(band_lo, {}).get(im, {})
-            hi = CH.get(band_hi, {}).get(im, {})
-            bx = [X[c] for c in CHUNKS if c in lo and c in hi]
-            bl = [lo[c] for c in CHUNKS if c in lo and c in hi]
-            bh = [hi[c] for c in CHUNKS if c in lo and c in hi]
-            if bx:
-                ax.fill_between(bx, bl, bh, color=COLOR[im], alpha=0.12, lw=0, zorder=1)
-        fb = pts.get("fullbatch")
-        if fb is not None:
-            ax.plot([XFB], [fb], marker="*", color=COLOR[im], ms=8, lw=0, zorder=4)
+        st = series_style(impl)
+        xs = [X_POS[c] for c in CHUNKS if c in pts and _f(pts[c].get(metric)) is not None]
+        ys = [_f(pts[c].get(metric)) for c in CHUNKS if c in pts and _f(pts[c].get(metric)) is not None]
+        if xs:
+            ax.plot(xs, ys, color=st["color"], linestyle=st["linestyle"], marker=st["marker"],
+                    label=st["label"], zorder=3)
+            if lo_col and hi_col:
+                bxs = [X_POS[c] for c in CHUNKS if c in pts and _f(pts[c].get(lo_col)) is not None and _f(pts[c].get(hi_col)) is not None]
+                bls = [_f(pts[c].get(lo_col)) for c in CHUNKS if c in pts and _f(pts[c].get(lo_col)) is not None and _f(pts[c].get(hi_col)) is not None]
+                bhs = [_f(pts[c].get(hi_col)) for c in CHUNKS if c in pts and _f(pts[c].get(lo_col)) is not None and _f(pts[c].get(hi_col)) is not None]
+                if bxs:
+                    ax.fill_between(bxs, bls, bhs, color=st["color"], alpha=0.14, lw=0, zorder=1)
+        # Full-batch marker (including jamica_fullbatch / jamica_mixed_fullbatch mapped onto jamica)
+        fb_row = pts.get("fullbatch")
+        if fb_row is None and impl == "jamica":
+            fb_row = data.get("jamica_fullbatch", {}).get("fullbatch")
+        elif fb_row is None and impl == "jamica_mixed":
+            fb_row = data.get("jamica_mixed_fullbatch", {}).get("fullbatch")
+        if fb_row is not None and _f(fb_row.get(metric)) is not None:
+            ax.plot([X_FB], [_f(fb_row.get(metric))], marker="*", color=st["color"], ms=8, lw=0, zorder=4)
+        # Auto block point (e.g. jamica_numpy at auto)
+        auto_row = pts.get("auto")
+        if auto_row is not None and _f(auto_row.get(metric)) is not None:
+            ax.plot([X_POS[4096]], [_f(auto_row.get(metric))], marker=st["marker"], color=st["color"],
+                    ms=6, lw=0, zorder=4, label=f"{st['label']} (auto)")
     if logy:
         ax.set_yscale("log")
 
 
-def _legend(fig, impls, show_fb=True, ncol=None):
-    handles = [Line2D([0], [0], color=COLOR[im], marker="o", ms=4, lw=1.6, label=LABEL[im])
-               for im in impls]
-    if show_fb:
-        handles.append(Line2D([0], [0], color="#555", marker="*", ms=8, lw=0, label="full-batch (FB)"))
-    fig.legend(handles=handles, loc="lower center", ncol=ncol or len(handles),
-               frameon=False, bbox_to_anchor=(0.5, -0.02))
+def build_chunk_figure(cpu_csv: Path | None, gpu_csv: Path | None, out_dir: Path) -> tuple[Path, Path]:
+    cpu = _load_summary_by_impl_chunk(cpu_csv) if cpu_csv else {}
+    gpu = _load_summary_by_impl_chunk(gpu_csv) if gpu_csv else {}
+
+    with apply_publication_style():
+        fig, axes = figure_grid(2, 2, width="double", panel_height_in=2.85)
+        a00, a01 = axes[0, 0], axes[0, 1]
+        a10, a11 = axes[1, 0], axes[1, 1]
+
+        _plot_block_series(a00, gpu, GPU_IMPLS, "s_per_iter_per_1m_median",
+                           "s_per_iter_per_1m_p25_r1", "s_per_iter_per_1m_p75_r1", logy=True)
+        a00.set_title("GPU speed vs block size")
+        a00.set_ylabel("s/iter per 1M samples (log)")
+        panel_label(a00, "A")
+
+        _plot_block_series(a01, gpu, GPU_IMPLS, "mem_median")
+        for gib in (24, 40, 80):
+            a01.axhline(gib, color=INK_MUTED, lw=0.7, ls="--", zorder=0)
+        a01.set_title("GPU peak memory vs block size")
+        a01.set_ylabel("NVML peak VRAM (GiB)")
+        panel_label(a01, "B")
+
+        _plot_block_series(a10, cpu, CPU_IMPLS, "s_per_iter_per_1m_median",
+                           "s_per_iter_per_1m_p25_r1", "s_per_iter_per_1m_p75_r1", logy=True)
+        a10.set_title("CPU speed vs block size (64 cores)")
+        a10.set_ylabel("s/iter per 1M samples (log)")
+        panel_label(a10, "C")
+
+        _plot_block_series(a11, cpu, CPU_IMPLS, "mem_median")
+        a11.set_title("CPU peak memory vs block size")
+        a11.set_ylabel("Peak RSS (GiB)")
+        panel_label(a11, "D")
+
+        for ax in (a00, a01, a10, a11):
+            _style_chunk_axis(ax, show_fb=True)
+
+        handles = [
+            Line2D([0], [0], color=series_style(im)["color"], linestyle=series_style(im)["linestyle"],
+                   marker=series_style(im)["marker"], label=series_style(im)["label"])
+            for im in CPU_IMPLS if im in cpu or im in gpu
+        ]
+        handles.append(Line2D([0], [0], color=INK_SECONDARY, marker="*", ms=8, lw=0, label="Full batch (FB)"))
+        fig.legend(handles=handles, loc="outside lower center", ncol=4, frameon=False)
+        return save_figure_pair(fig, out_dir, "fig_chunk_time_memory")
 
 
-def save(fig, name):
-    fig.savefig(os.path.join(OUT, name + ".pdf"), bbox_inches="tight")
-    fig.savefig(os.path.join(OUT, name + ".png"), bbox_inches="tight", dpi=300)
-    plt.close(fig)
-    print("wrote figures/%s.pdf + .png" % name)
+def build_iter_figure(cpu_iter_csv: Path | None, gpu_iter_csv: Path | None, out_dir: Path) -> tuple[Path, Path]:
+    cpu = _load_iter_summary(cpu_iter_csv) if cpu_iter_csv else {}
+    gpu = _load_iter_summary(gpu_iter_csv) if gpu_iter_csv else {}
+
+    with apply_publication_style():
+        fig, axes = figure_grid(2, 2, width="double", panel_height_in=2.85)
+        panels = [
+            (axes[0, 0], gpu, GPU_IMPLS, "t_subj_median", "Fit time (s)", "GPU fit time vs iterations", "A"),
+            (axes[0, 1], gpu, GPU_IMPLS, "ll_median", "Final log-likelihood", "GPU convergence vs iterations", "B"),
+            (axes[1, 0], cpu, CPU_IMPLS, "t_subj_median", "Fit time (s)", "CPU fit time vs iterations", "C"),
+            (axes[1, 1], cpu, CPU_IMPLS, "ll_median", "Final log-likelihood", "CPU convergence vs iterations", "D"),
+        ]
+        for ax, data, impls, col, ylab, title, letter in panels:
+            for im in impls:
+                rs = data.get(im, [])
+                xs = [int(r["max_iter"]) for r in rs if _f(r.get(col)) is not None]
+                ys = [_f(r.get(col)) for r in rs if _f(r.get(col)) is not None]
+                if xs:
+                    st = series_style(im)
+                    ax.plot(xs, ys, color=st["color"], linestyle=st["linestyle"], marker=st["marker"], label=st["label"])
+            ax.set_xlabel("Iterations (block size 65,536)")
+            ax.set_ylabel(ylab)
+            ax.set_title(title)
+            panel_label(ax, letter)
+
+        handles = [
+            Line2D([0], [0], color=series_style(im)["color"], linestyle=series_style(im)["linestyle"],
+                   marker=series_style(im)["marker"], label=series_style(im)["label"])
+            for im in CPU_IMPLS if im in cpu or im in gpu
+        ]
+        fig.legend(handles=handles, loc="outside lower center", ncol=4, frameon=False)
+        return save_figure_pair(fig, out_dir, "fig_iterations")
 
 
-# ============================ Figure 1: chunk size ============================
-def fig_chunk():
-    fig, ax = plt.subplots(2, 2, figsize=(9.0, 6.6))
-    (a00, a01), (a10, a11) = ax
+def build_gpu_decomp_figure(decomp_csv: Path, out_dir: Path) -> tuple[Path, Path]:
+    """3-panel GPU memory decomposition (active, total NVML, ratio; reserved dropped)."""
+    by_impl: dict[str, dict[int, tuple[float | None, float | None, float | None]]] = {}
+    with decomp_csv.open("r", encoding="utf-8", newline="") as fh:
+        for r in csv.DictReader(fh):
+            try:
+                ch = int(r["chunk"])
+            except ValueError:
+                continue
+            active = _f(r.get("live_alloc_gb") or r.get("active_gib"))
+            total = _f(r.get("nvml_total_gb") or r.get("total_gib"))
+            ratio = (total / active) if (active and total and active > 0) else _f(r.get("ratio_total_over_active"))
+            by_impl.setdefault(r["impl"], {})[ch] = (active, total, ratio)
 
-    _series(a00, GPU_IMPLS, "gpu_fit_s_median", "gpu_fit_s_p25", "gpu_fit_s_p75", logy=True)
-    a00.set_title("GPU · fit time vs chunk"); a00.set_ylabel("fit time (s, log)")
+    with apply_publication_style():
+        fig, axes = figure_grid(1, 3, width="double", panel_height_in=2.85)
+        specs = [
+            (axes[0, 0], 0, "Active VRAM (GiB)", "Active memory", "A"),
+            (axes[0, 1], 1, "Total NVML VRAM (GiB)", "Total GPU memory", "B"),
+            (axes[0, 2], 2, "Total / active ratio (x)", "Allocator overhead ratio", "C"),
+        ]
+        for ax, idx, ylab, title, letter in specs:
+            for im in GPU_IMPLS:
+                pts = by_impl.get(im, {})
+                xs = [X_POS[c] for c in CHUNKS if c in pts and pts[c][idx] is not None]
+                ys = [pts[c][idx] for c in CHUNKS if c in pts and pts[c][idx] is not None]
+                if xs:
+                    st = series_style(im)
+                    ax.plot(xs, ys, color=st["color"], linestyle=st["linestyle"], marker=st["marker"], label=st["label"])
+            _style_chunk_axis(ax, show_fb=False)
+            ax.set_ylabel(ylab)
+            ax.set_title(title)
+            panel_label(ax, letter)
 
-    _series(a01, GPU_IMPLS, "gpu_vram_gib_nvml")
-    for gib, lab in [(24, "24 GiB"), (40, "40 GiB"), (80, "80 GiB")]:
-        a01.axhline(gib, color="#9aa0ad", lw=0.8, ls="--", zorder=0)
-        a01.text(X[1024], gib + 0.6, lab, fontsize=7, color="#7a8090")
-    a01.set_title("GPU · peak memory vs chunk"); a01.set_ylabel("GPU memory used (GiB)")
-    a01.set_ylim(0, 84)
-
-    _series(a10, CPU_IMPLS, "cpu_fit_s_bysubj_median", "cpu_fit_s_bysubj_p25", "cpu_fit_s_bysubj_p75", logy=True)
-    a10.set_title("CPU · fit time vs chunk"); a10.set_ylabel("fit time (s, log)")
-
-    _series(a11, CPU_IMPLS, "cpu_rss_gib_median")
-    a11.set_title("CPU · peak memory vs chunk"); a11.set_ylabel("peak RSS (GiB)")
-
-    for a in (a00, a01, a10, a11):
-        _chunk_axis(a)
-        a.grid(axis="y", color="#eceef2", lw=0.7, zorder=0)
-    fig.suptitle("Fit time and peak memory vs the batch/chunk-size setting  ·  ds004505 (real EEG), 25 subjects",
-                 fontsize=11, y=0.995)
-    _legend(fig, CPU_IMPLS)
-    fig.tight_layout(rect=(0, 0.03, 1, 0.98))
-    save(fig, "fig_chunk_time_memory")
-
-
-# ============================ Figure 2: iterations ============================
-def fig_iters():
-    fig, ax = plt.subplots(2, 2, figsize=(9.0, 6.6))
-    (a00, a01), (a10, a11) = ax
-
-    def plot(ax_, dev, impls, idx, ylab, title):
-        for im in impls:
-            pts = LAD.get(dev, {}).get(im, [])
-            xs = [p[0] for p in pts if p[idx] is not None]
-            ys = [p[idx] for p in pts if p[idx] is not None]
-            if xs:
-                ax_.plot(xs, ys, "-o", color=COLOR[im], ms=3.2, lw=1.5, label=LABEL[im])
-        ax_.set_xlabel("iterations"); ax_.set_ylabel(ylab); ax_.set_title(title)
-        ax_.grid(color="#eceef2", lw=0.7, zorder=0)
-
-    plot(a00, "gpu", GPU_IMPLS, 1, "fit time (s)", "GPU · fit time vs iterations")
-    plot(a01, "gpu", GPU_IMPLS, 2, "final log-likelihood", "GPU · convergence vs iterations")
-    plot(a10, "cpu", CPU_IMPLS, 1, "fit time (s)", "CPU · fit time vs iterations")
-    plot(a11, "cpu", CPU_IMPLS, 2, "final log-likelihood", "CPU · convergence vs iterations")
-    a00.set_xlim(0, 3100); a01.set_xlim(0, 3100)
-    a10.set_xlim(0, 520); a11.set_xlim(0, 520)
-
-    fig.suptitle("Fit time and convergence vs iterations  ·  fixed chunk 65536  ·  higher log-likelihood is better",
-                 fontsize=11, y=0.995)
-    _legend(fig, CPU_IMPLS, show_fb=False)
-    fig.tight_layout(rect=(0, 0.03, 1, 0.98))
-    save(fig, "fig_iterations")
+        handles = [
+            Line2D([0], [0], color=series_style(im)["color"], linestyle=series_style(im)["linestyle"],
+                   marker=series_style(im)["marker"], label=series_style(im)["label"])
+            for im in GPU_IMPLS if im in by_impl
+        ]
+        fig.legend(handles=handles, loc="outside lower center", ncol=len(handles) or 1, frameon=False)
+        return save_figure_pair(fig, out_dir, "fig_gpu_memory_decomp")
 
 
-# ==================== Figure 3: GPU memory decomposition =====================
-def fig_decomp():
-    fig, ax = plt.subplots(2, 2, figsize=(9.0, 6.6))
-    (a00, a01), (a10, a11) = ax
-    panels = [(a00, 0, "in active use (GiB)", "GPU · memory in active use"),
-              (a01, 1, "reserved (GiB)", "GPU · reserved (allocator pool)"),
-              (a10, 2, "total GPU memory (GiB)", "GPU · total memory used (NVML)"),
-              (a11, 3, "total ÷ active (×)", "GPU · how much 'active' understates total")]
-    for ax_, idx, ylab, title in panels:
-        for im in GPU_IMPLS:
-            pts = DEC.get(im, {})
-            xs = [X[c] for c in CHUNKS if c in pts and pts[c][idx] is not None]
-            ys = [pts[c][idx] for c in CHUNKS if c in pts and pts[c][idx] is not None]
-            if xs:
-                ax_.plot(xs, ys, "-o", color=COLOR[im], ms=3.2, lw=1.5, label=LABEL[im])
-        _chunk_axis(ax_, show_fb=False)
-        ax_.set_ylabel(ylab); ax_.set_title(title)
-        ax_.grid(axis="y", color="#eceef2", lw=0.7, zorder=0)
-    fig.suptitle("GPU memory decomposition vs chunk  ·  active ≤ reserved ≤ total (NVML)  ·  per-subject median",
-                 fontsize=11, y=0.995)
-    _legend(fig, GPU_IMPLS, show_fb=False)
-    fig.tight_layout(rect=(0, 0.03, 1, 0.98))
-    save(fig, "fig_gpu_memory_decomp")
-
-
-# ======================= Figure 4: signal duration ==========================
-def fig_duration():
-    ns = np.array(sorted(DUR))
-    med = float(np.median(ns))
-    fig, ax = plt.subplots(figsize=(7.2, 3.4))
-    ax.bar(range(1, len(ns) + 1), ns / 1e6, color="#6366f1", alpha=0.55, width=0.8)
-    for c in (65536, 262144, 1048576):
-        ax.axhline(c / 1e6, color="#e11d48", lw=1.2, ls="--")
-        ax.text(len(ns) + 0.8, c / 1e6, "%s (%d%%)" % (CLAB[c], round(100 * c / med)),
-                fontsize=7.5, color="#e11d48", va="center", ha="left",
-                bbox=dict(facecolor="white", edgecolor="none", pad=1.0))
-    ax.set_xlabel("subjects, sorted by recording length →")
-    ax.set_ylabel("samples (millions)")
-    ax.set_title("Per-subject recording length (ds004505, 25 subjects @250 Hz) vs the tested chunk sizes")
-    ax.set_xlim(0.3, len(ns) + 5.5)
-    ax.grid(axis="y", color="#eceef2", lw=0.7, zorder=0)
-    fig.tight_layout()
-    save(fig, "fig_signal_duration")
-
-
-def _parse_cli_paths(argv=None):
-    import argparse
-    from _paths import add_path_args, configure_paths
-    ap = argparse.ArgumentParser()
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
     add_path_args(ap)
     args, _ = ap.parse_known_args(argv)
-    return configure_paths(args.results_root, args.out)
+    _, out_root = configure_paths(args.results_root, args.out)
+    out_root.mkdir(parents=True, exist_ok=True)
+
+    cpu_block = _find_csv("block_sweep_cpu", "_block_sweep_summary.csv") or _find_csv("sweep_cpu", "_block_sweep_summary.csv")
+    gpu_block = _find_csv("block_sweep_gpu", "_block_sweep_summary.csv") or _find_csv("sweep_gpu", "_block_sweep_summary.csv")
+    cpu_iter = _find_csv("iter_sweep_cpu", "_iter_sweep_summary.csv") or _find_csv("sweep_cpu", "_iter_sweep_summary.csv")
+    gpu_iter = _find_csv("iter_sweep_gpu", "_iter_sweep_summary.csv") or _find_csv("sweep_gpu", "_iter_sweep_summary.csv")
+    gpu_decomp = _find_csv("block_sweep_gpu", "_gpumem_decomp.csv") or _find_csv("sweep_gpu", "_gpumem_decomp.csv")
+
+    if not any((cpu_block, gpu_block, cpu_iter, gpu_iter, gpu_decomp)):
+        raise FileNotFoundError(
+            f"No aggregated sweep CSVs found under {study_agg('block_sweep_cpu').parent.parent}"
+        )
+
+    if cpu_block or gpu_block:
+        build_chunk_figure(cpu_block, gpu_block, out_root)
+    if cpu_iter or gpu_iter:
+        build_iter_figure(cpu_iter, gpu_iter, out_root)
+    if gpu_decomp:
+        build_gpu_decomp_figure(gpu_decomp, out_root)
+    print(f"wrote sweep figures to {out_root}")
+    return 0
+
 
 if __name__ == "__main__":
-    _parse_cli_paths()
-    fig_chunk()
-    fig_iters()
-    fig_decomp()
-    fig_duration()
-    print("\nAll figures written to", OUT)
+    raise SystemExit(main())

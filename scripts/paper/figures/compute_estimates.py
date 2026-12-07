@@ -17,9 +17,10 @@ import numpy as np
 import pandas as pd
 from scipy import stats as sstats
 
-from _paths import add_path_args, configure_paths
+from _paths import add_path_args, configure_paths, study_agg
 
 AMICA = "AMICA-Python (JAX-GPU)"
+AMICA_ALIASES = ("AMICA-Python (JAX-GPU)", "jamica (JAX-GPU)", "jamica")
 COMPARATORS = ["Picard", "Infomax", "FastICA"]
 METRICS = {
     "mir_kbits_s": +1,
@@ -27,6 +28,30 @@ METRICS = {
     "nd_5_percent": +1,
     "nd_10_percent": +1,
 }
+
+
+def _load_realeeg_by_dataset() -> dict[str, pd.DataFrame]:
+    """Load real-EEG quality tables from ``results/realeeg/aggregated/``."""
+    agg = study_agg("realeeg")
+    out: dict[str, pd.DataFrame] = {}
+    for ds in ("ds004505", "ds004504", "ds004621"):
+        p = agg / ds / "benchmark_results.csv"
+        if p.is_file():
+            out[ds] = pd.read_csv(p)
+    if out:
+        return out
+    unified = agg / "benchmark_results.csv"
+    if unified.is_file():
+        df = pd.read_csv(unified)
+        if "dataset" in df.columns:
+            for ds, sub in df.groupby("dataset", sort=False):
+                out[str(ds)] = sub.copy()
+            return out
+        return {"ds004505": df}
+    raise FileNotFoundError(
+        f"No real-EEG benchmark_results.csv under {agg} "
+        "(expected results/realeeg/aggregated/<dataset>/benchmark_results.csv or benchmark_results.csv)"
+    )
 
 
 def _bootstrap_ci(
@@ -85,18 +110,13 @@ def main(argv: list[str] | None = None) -> None:
     data_root, out_root = configure_paths(args.results_root, args.out)
     out_root.mkdir(parents=True, exist_ok=True)
 
-    datasets = {
-        "ds004505": data_root / "agg/ds004505/benchmark_results.csv",
-        "ds004504": data_root / "agg/ds004504/benchmark_results.csv",
-        "ds004621": data_root / "agg/ds004621/benchmark_results.csv",
-    }
+    datasets = _load_realeeg_by_dataset()
 
     rows = []
-    for ds, path in datasets.items():
-        df = pd.read_csv(path)
-        df = df[["subject", "method", *METRICS]].copy()
+    for ds, raw_df in datasets.items():
+        df = raw_df[["subject", "method", *METRICS]].copy()
         for metric, hib in METRICS.items():
-            a = df[df.method == AMICA].set_index("subject")[metric]
+            a = df[df.method.isin(AMICA_ALIASES)].set_index("subject")[metric]
             for comp in COMPARATORS:
                 c = df[df.method == comp].set_index("subject")[metric]
                 diff, n = _paired(a, c)

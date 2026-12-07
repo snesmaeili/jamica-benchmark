@@ -83,6 +83,16 @@ def data(*parts: str) -> Path:
     return DATA_ROOT.joinpath(*parts)
 
 
+def study_agg(study: str, *parts: str) -> Path:
+    """Resolve ``<DATA_ROOT>/results/<study>/aggregated/<parts...>``."""
+    return DATA_ROOT / "results" / study / "aggregated" / Path(*parts) if parts else (DATA_ROOT / "results" / study / "aggregated")
+
+
+def study_md(study: str) -> Path:
+    """Resolve ``<DATA_ROOT>/results/<study>/STUDY.md``."""
+    return DATA_ROOT / "results" / study / "STUDY.md"
+
+
 def out(name: str) -> Path:
     """Resolve an emitted asset name against ``OUT_ROOT``, creating the dir."""
     OUT_ROOT.mkdir(parents=True, exist_ok=True)
