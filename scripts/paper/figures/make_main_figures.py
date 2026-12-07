@@ -178,16 +178,16 @@ COMPARATOR_LABELS = load_comparator_version_labels()
 _IMPL_LABEL_SPEC: dict[str, dict[str, object]] = {
     "amica_python_jax_chunked": {
         "pins_key": None,
-        "display_base": "amica JAX-GPU (chunked)",
-        "axis_base": "jamica JAX-GPU\n(chunked)",
+        "display_base": "jamica JAX (GPU, chunked)",
+        "axis_base": "jamica JAX (GPU)\n(chunked)",
         "include_version": False,
         "version_keys": ("package_version", "jamica_version", "version"),
         "prov_dists": ("jamica",),
     },
     "amica_python_jax": {
         "pins_key": None,
-        "display_base": "amica JAX-CPU",
-        "axis_base": "jamica JAX-CPU",
+        "display_base": "jamica JAX (CPU)",
+        "axis_base": "jamica JAX (CPU)",
         "include_version": False,
         "version_keys": ("package_version", "jamica_version", "version"),
         "prov_dists": ("jamica",),
@@ -488,19 +488,13 @@ def _arrow(
 # ---------------------------------------------------------------------------
 def make_figure1() -> None:
     set_style()
-    fig, axes = plt.subplots(1, 2, figsize=(7.2, 3.25))
+    fig, axes = plt.subplots(1, 2, figsize=(7.2, 3.15))
     fig.subplots_adjust(
-        left=0.035,
+        left=0.025,
         right=0.985,
-        bottom=0.055,
-        top=0.88,
-        wspace=0.10,
-    )
-    fig.suptitle(
-        "AMICA model and optimisation workflow",
-        fontsize=10.8,
-        fontweight="bold",
-        y=0.985,
+        bottom=0.04,
+        top=0.87,
+        wspace=0.08,
     )
     for ax in axes.ravel():
         ax.set_xlim(0, 1)
@@ -521,13 +515,12 @@ def make_figure1() -> None:
 
     # A: generative model and default density range
     ax = axes[0]
-    panel_title(ax, "A", "Generative AMICA model", y=0.92)
-    ax.add_patch(Circle((0.075, 0.68), 0.050, facecolor="white", edgecolor=INK, linewidth=1.0))
-    ax.text(0.075, 0.68, r"$z_t$", ha="center", va="center", fontsize=8.7)
-    ax.text(0.075, 0.595, r"$z_t\sim\mathrm{Cat}(\pi)$", ha="center", va="top", fontsize=pubstyle.DENSE_PT, color=GREY)
+    ax.add_patch(Circle((0.075, 0.72), 0.050, facecolor="white", edgecolor=INK, linewidth=1.0))
+    ax.text(0.075, 0.72, r"$z_t$", ha="center", va="center", fontsize=8.7, color=INK)
+    ax.text(0.075, 0.635, r"$z_t\sim\mathrm{Cat}(\pi)$", ha="center", va="top", fontsize=pubstyle.DENSE_PT, color=GREY)
     for dx, dy, alpha in [(0.018, 0.025, 0.45), (0.009, 0.012, 0.7), (0, 0, 1.0)]:
         patch = FancyBboxPatch(
-            (0.19 + dx, 0.605 + dy),
+            (0.19 + dx, 0.645 + dy),
             0.225,
             0.145,
             boxstyle="round,pad=0.012,rounding_size=0.02",
@@ -537,33 +530,25 @@ def make_figure1() -> None:
             alpha=alpha,
         )
         ax.add_patch(patch)
-    ax.text(0.302, 0.702, "model h", ha="center", va="center", fontsize=8.2, fontweight="bold")
-    ax.text(0.302, 0.647, r"$W^{(h)}, c^{(h)}, \pi^{(h)}$", ha="center", va="center", fontsize=pubstyle.DENSE_PT)
-    _arrow(ax, (0.128, 0.68), (0.18, 0.68))
-    _arrow(ax, (0.43, 0.68), (0.475, 0.68))
+    ax.text(0.302, 0.742, "model h", ha="center", va="center", fontsize=8.2, fontweight="bold", color=INK)
+    ax.text(0.302, 0.687, r"$W^{(h)}, c^{(h)}, \pi^{(h)}$", ha="center", va="center", fontsize=pubstyle.DENSE_PT, color=INK)
+    _arrow(ax, (0.128, 0.72), (0.18, 0.72))
+    _arrow(ax, (0.43, 0.72), (0.475, 0.72))
     rng = np.random.default_rng(7)
     t = np.linspace(0, 1, 45)
-    for offset in (0.735, 0.68, 0.625):
+    for offset in (0.775, 0.72, 0.665):
         y = offset + 0.018 * np.cumsum(rng.normal(size=t.size)) / np.sqrt(t.size)
         ax.plot(0.475 + 0.13 * t, y, color=GREY, linewidth=0.9)
-    ax.text(0.54, 0.785, "sources", ha="center", fontsize=pubstyle.DENSE_PT, color=GREY)
-    _box(ax, (0.635, 0.60), 0.10, 0.16, r"$A^{(h)}$", fc="#E7EBF0", fontsize=9.5, weight="bold")
-    _arrow(ax, (0.61, 0.68), (0.625, 0.68))
-    _arrow(ax, (0.75, 0.68), (0.79, 0.68))
+    ax.text(0.54, 0.825, "sources", ha="center", fontsize=pubstyle.DENSE_PT, color=GREY)
+    _box(ax, (0.635, 0.64), 0.10, 0.16, r"$A^{(h)}$", fc="#E7EBF0", fontsize=9.5, weight="bold")
+    _arrow(ax, (0.61, 0.72), (0.625, 0.72))
+    _arrow(ax, (0.75, 0.72), (0.79, 0.72))
     x1 = rng.normal(size=120)
     x2 = 0.60 * x1 + rng.normal(scale=0.55, size=120)
-    ax.scatter(0.885 + 0.034 * x1, 0.68 + 0.034 * x2, s=3.0, color=pubstyle.impl_color("jamica"), alpha=0.38, linewidths=0)
-    ax.text(0.885, 0.79, r"observed $x_t$", ha="center", fontsize=7.5, fontweight="bold")
-    ax.text(0.69, 0.535, r"$x_t=A^{(h)}s_t+c^{(h)}$", ha="center", fontsize=8.0)
-    ax.text(0.055, 0.435, "Empirical adaptive densities", fontsize=8.2, fontweight="bold")
-    ax.text(
-        0.945,
-        0.397,
-        r"Table tennis sub-01; default $1\leq\rho\leq2$",
-        ha="right",
-        fontsize=pubstyle.DENSE_PT,
-        color=GREY,
-    )
+    ax.scatter(0.885 + 0.034 * x1, 0.72 + 0.034 * x2, s=3.0, color=pubstyle.impl_color("jamica"), alpha=0.38, linewidths=0)
+    ax.text(0.885, 0.83, r"observed $x_t$", ha="center", fontsize=7.5, fontweight="bold", color=INK)
+    ax.text(0.69, 0.575, r"$x_t=A^{(h)}s_t+c^{(h)}$", ha="center", fontsize=8.0, color=INK)
+    ax.text(0.055, 0.455, "Empirical adaptive densities", fontsize=8.2, fontweight="bold", color=INK)
     empirical = pd.read_csv(FIG1_EMPIRICAL_DENSITIES)
     _require_columns(
         empirical,
@@ -576,7 +561,7 @@ def make_figure1() -> None:
         .sort_values("mean_rho")
     )
     for index, row in enumerate(components.itertuples(index=False)):
-        inset = ax.inset_axes([0.055 + 0.31 * index, 0.080, 0.27, 0.235])
+        inset = ax.inset_axes([0.055 + 0.31 * index, 0.085, 0.27, 0.265])
         values = empirical[empirical.component == row.component]
         width = float(np.median(np.diff(values.activation)))
         inset.bar(
@@ -593,31 +578,22 @@ def make_figure1() -> None:
         inset.set_xticks([])
         inset.set_yticks([])
         inset.tick_params(which="both", length=0)
-        inset.set_title(rf"IC {int(row.component)}  $\bar{{\rho}}={row.mean_rho:.2f}$", fontsize=pubstyle.DENSE_PT, pad=1.5)
+        inset.set_title(rf"IC {int(row.component)}  $\bar{{\rho}}={row.mean_rho:.2f}$", fontsize=pubstyle.DENSE_PT, pad=2.0, color=INK)
         for spine in inset.spines.values():
             spine.set_color("#B8BCC1")
             spine.set_linewidth(0.55)
-    ax.text(
-        0.50,
-        0.030,
-        "grey: empirical activations   blue: fitted mixture density",
-        ha="center",
-        fontsize=pubstyle.DENSE_PT,
-        color=GREY,
-    )
 
     # B: optimisation path
     ax = axes[1]
-    panel_title(ax, "B", "Optimisation path", y=0.92)
     rng = np.random.default_rng(13)
     heat = rng.normal(size=(8, 10))
-    ax.imshow(heat, extent=(0.030, 0.135, 0.60, 0.79), cmap="GnBu", aspect="auto", interpolation="nearest")
-    ax.add_patch(Rectangle((0.030, 0.60), 0.105, 0.19, fill=False, edgecolor=INK, linewidth=0.8))
-    ax.text(0.0825, 0.82, "EEG", ha="center", fontsize=7.6, fontweight="bold")
-    _arrow(ax, (0.145, 0.695), (0.163, 0.695))
+    ax.imshow(heat, extent=(0.030, 0.135, 0.63, 0.82), cmap="GnBu", aspect="auto", interpolation="nearest")
+    ax.add_patch(Rectangle((0.030, 0.63), 0.105, 0.19, fill=False, edgecolor=INK, linewidth=0.8))
+    ax.text(0.0825, 0.85, "EEG", ha="center", fontsize=7.6, fontweight="bold", color=INK)
+    _arrow(ax, (0.145, 0.725), (0.163, 0.725))
     _box(
         ax,
-        (0.173, 0.615),
+        (0.173, 0.645),
         0.295,
         0.14,
         "centre + sphere\nPCA rank $N$",
@@ -625,9 +601,9 @@ def make_figure1() -> None:
         fontsize=pubstyle.DENSE_PT,
         weight="bold",
     )
-    _arrow(ax, (0.488, 0.695), (0.506, 0.695))
+    _arrow(ax, (0.488, 0.725), (0.506, 0.725))
     outer = FancyBboxPatch(
-        (0.516, 0.515),
+        (0.516, 0.545),
         0.462,
         0.31,
         boxstyle="round,pad=0.012,rounding_size=0.02",
@@ -637,16 +613,16 @@ def make_figure1() -> None:
         linewidth=0.9,
     )
     ax.add_patch(outer)
-    ax.text(0.747, 0.785, "EM loop", ha="center", fontsize=8.1, fontweight="bold")
-    _box(ax, (0.545, 0.625), 0.165, 0.105, "E-step\n$p(k,h\\mid x)$", fc="#F2F6FA", fontsize=pubstyle.DENSE_PT, weight="bold")
-    _box(ax, (0.762, 0.61), 0.19, 0.13, "M-step\nupdate $W$\nand density", fc="#F2F6FA", fontsize=pubstyle.DENSE_PT, weight="bold")
-    _arrow(ax, (0.726, 0.678), (0.748, 0.678))
-    ax.text(0.747, 0.555, "natural-gradient / Newton", ha="center", fontsize=pubstyle.DENSE_PT, color=GREY)
+    ax.text(0.747, 0.815, "EM loop", ha="center", fontsize=8.1, fontweight="bold", color=INK)
+    _box(ax, (0.545, 0.655), 0.165, 0.105, "E-step\n$p(k,h\\mid x)$", fc="#F2F6FA", fontsize=pubstyle.DENSE_PT, weight="bold")
+    _box(ax, (0.762, 0.64), 0.19, 0.13, "M-step\nupdate $W$\nand density", fc="#F2F6FA", fontsize=pubstyle.DENSE_PT, weight="bold")
+    _arrow(ax, (0.726, 0.708), (0.748, 0.708))
+    ax.text(0.747, 0.585, "natural-gradient / Newton", ha="center", fontsize=pubstyle.DENSE_PT, color=GREY)
 
-    _arrow(ax, (0.747, 0.50), (0.747, 0.445))
+    _arrow(ax, (0.747, 0.53), (0.747, 0.475))
     _box(
         ax,
-        (0.39, 0.335),
+        (0.39, 0.365),
         0.58,
         0.105,
         "iterate until\ntolerance or iteration cap",
@@ -657,7 +633,7 @@ def make_figure1() -> None:
     )
     _box(
         ax,
-        (0.045, 0.335),
+        (0.045, 0.365),
         0.255,
         0.075,
         "optional rejection",
@@ -666,22 +642,18 @@ def make_figure1() -> None:
         fontsize=pubstyle.DENSE_PT,
         text_color=GREY,
     )
-    ax.plot([0.30, 0.38], [0.373, 0.373], color="#8A8A8A", linewidth=0.8, linestyle=":")
-    _arrow(ax, (0.68, 0.325), (0.68, 0.248))
-    # _box() inflates its rectangle by the boxstyle pad (0.012) on every side, so the
-    # drawn top of these boxes is y + height + 0.012; the arrows must stop above that.
-    # FancyArrowPatch sizes its head in points, independently of the shaft, so a
-    # short drop is consumed almost entirely by the head and reads as a floating
-    # arrowhead rather than an arrow. These two boxes sit lower than the drop
-    # from the EM loop needs, which leaves the branch arrows room to match it:
-    # each now spans 0.078 against the 0.077 of the arrow above. The boxes are
-    # drawn to y+height+0.012 = 0.165, so the shafts stop just above that.
-    _box(ax, (0.24, 0.048), 0.26, 0.105, "stopping\nstatus", fc="#F2F6FA", fontsize=pubstyle.DENSE_PT, weight="bold")
-    _box(ax, (0.58, 0.048), 0.30, 0.105, "full likelihood\ntrajectory", fc="#F2F6FA", fontsize=pubstyle.DENSE_PT, weight="bold")
-    ax.plot([0.37, 0.73], [0.245, 0.245], color=INK, linewidth=0.8)
-    _arrow(ax, (0.37, 0.245), (0.37, 0.167), lw=0.8)
-    _arrow(ax, (0.73, 0.245), (0.73, 0.167), lw=0.8)
+    ax.plot([0.30, 0.38], [0.403, 0.403], color="#8A8A8A", linewidth=0.8, linestyle=":")
+    _arrow(ax, (0.68, 0.355), (0.68, 0.278))
+    _box(ax, (0.24, 0.078), 0.26, 0.105, "stopping\nstatus", fc="#F2F6FA", fontsize=pubstyle.DENSE_PT, weight="bold")
+    _box(ax, (0.58, 0.078), 0.30, 0.105, "full likelihood\ntrajectory", fc="#F2F6FA", fontsize=pubstyle.DENSE_PT, weight="bold")
+    ax.plot([0.37, 0.73], [0.275, 0.275], color=INK, linewidth=0.8)
+    _arrow(ax, (0.37, 0.275), (0.37, 0.197), lw=0.8)
+    _arrow(ax, (0.73, 0.275), (0.73, 0.197), lw=0.8)
 
+    pubstyle.add_panel_letters(
+        fig,
+        [[("A", "Generative AMICA model", axes[0]), ("B", "Optimisation path", axes[1])]],
+    )
     save_figure(fig, "fig_amica_workflow", svg=True)
 
 
@@ -784,31 +756,29 @@ def add_dataset_bands(
     *,
     label_mode: str | None,
     label_offset: float = 0.95,
-    label_x: float = 0.98,
-    label_ha: str = "right",
-    label_fontsize: float = 6.7,
+    label_x: float = 0.02,
+    label_ha: str = "left",
+    label_fontsize: float = 7.5,
+    show_dataset_labels: bool = True,
 ) -> None:
     dataset_ns = {row["dataset"]: row["n"] for row in contrasts}
     for idx, ds in enumerate(DATASET_ORDER):
         group_y = REAL_CONTRAST_Y[idx * len(COMPARATOR_ORDER) : (idx + 1) * len(COMPARATOR_ORDER)]
         if idx % 2 == 0:
             ax.axhspan(group_y[0] - 0.45, group_y[-1] + 0.45, color="#F1F3F5", zorder=-20)
-        # Two lines: the task-descriptive name is wider than the old accession and
-        # would otherwise overrun these four narrow panels.
-        ax.text(
-            label_x,
-            group_y[0] - label_offset,
-            f"{DATASET_DISPLAY[ds]}\n" + rf"$n={dataset_ns[ds]}$",
-            transform=ax.get_yaxis_transform(),
-            ha=label_ha,
-            va="center",
-            linespacing=1.25,
-            fontsize=label_fontsize,
-            fontweight="bold",
-            color="#5E6369",
-            bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.72, "pad": 0.6},
-        )
-    ax.set_ylim(REAL_CONTRAST_Y[-1] + 0.55, -1.65)
+        if show_dataset_labels:
+            ax.text(
+                label_x,
+                group_y[0] - label_offset,
+                f"{DATASET_DISPLAY[ds]} ($n={dataset_ns[ds]}$)",
+                transform=ax.get_yaxis_transform(),
+                ha=label_ha,
+                va="center",
+                fontsize=label_fontsize,
+                fontweight="bold",
+                color=INK_SECONDARY if "INK_SECONDARY" in globals() else GREY,
+            )
+    ax.set_ylim(REAL_CONTRAST_Y[-1] + 0.55, -1.55)
     ax.set_yticks(REAL_CONTRAST_Y)
     if label_mode == "mir_counts":
         labels = [
@@ -997,15 +967,12 @@ def make_figure2_reference() -> dict:
     ax_a_w.tick_params(labelleft=False)
     ax_a_ll.set_xlabel("Relative final LL\ndifference (%)", fontsize=7.8)
     ax_a_w.set_xlabel("Worst-row mismatch\n" + r"$1-r_W^{\min}$", fontsize=7.8)
-    ax_a_w.text(0.98, 0.985, "lower is better", transform=ax_a_w.transAxes, fontsize=pubstyle.DENSE_PT, color=GREY, ha="right", va="top")
-    panel_title(ax_a_ll, "A", "Fortran reference parity", y=1.08)
     finish_axes(ax_a_ll, "x")
     finish_axes(ax_a_w, "x")
-    # Header band above the top row so the "lower is better" note clears every marker.
-    ax_a_ll.set_ylim(-0.35, 3.85)
+    ax_a_ll.set_ylim(-0.45, 3.55)
 
     # b: aligned density terms with both correlation and scale-sensitive error.
-    b_grid = top[0, 1].subgridspec(2, 2, wspace=0.34, hspace=0.40)
+    b_grid = top[0, 1].subgridspec(2, 2, wspace=0.34, hspace=0.44)
     density_axes = [fig.add_subplot(b_grid[i, j]) for i in range(2) for j in range(2)]
     parameter_specs = [
         ("alpha", r"Weight, $\alpha$"),
@@ -1030,24 +997,12 @@ def make_figure2_reference() -> dict:
         ax.scatter(x, yy, s=18, color=pubstyle.impl_color("jamica"), alpha=0.78, edgecolors=INK, linewidths=0.35)
         ax.set_xlim(lo - pad, hi + pad)
         ax.set_ylim(lo - pad, hi + pad)
-        ax.set_title(title, fontsize=8.2, pad=2)
-        ax.text(
-            0.04,
-            0.94,
-            f"n=18\nr={corr:.6f}\nnRMSE/IQR={nrmse:.1e}",
-            transform=ax.transAxes,
-            ha="left",
-            va="top",
-            fontsize=pubstyle.DENSE_PT,
-            color=INK,
-            bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.78, "pad": 0.35},
-        )
+        ax.set_title(title, fontsize=8.2, pad=2, color=INK)
         if idx >= 2:
             ax.set_xlabel("Fortran", labelpad=1)
         if idx % 2 == 0:
-            ax.set_ylabel("jamica", labelpad=1)
+            ax.set_ylabel("jamica JAX (CPU)", labelpad=1, fontsize=7.6)
         finish_axes(ax, None)
-    panel_title(density_axes[0], "B", "Density-parameter agreement", y=1.20)
 
     # c: descriptive recovery across all 32 planted maps in one clean fixture.
     ax_c = fig.add_subplot(bottom[0, 0])
@@ -1058,7 +1013,7 @@ def make_figure2_reference() -> dict:
         "extended_infomax",
         "fastica",
     ]
-    method_labels = ["jamica\n3,000", "jamica\n10,000", "Picard", "Ext.\nInfomax", "FastICA"]
+    method_labels = ["jamica JAX\n(GPU) 3k", "jamica JAX\n(GPU) 10k", "Picard", "Ext.\nInfomax", "FastICA"]
     method_colours = [
         pubstyle.impl_color("jamica"),
         pubstyle.impl_color("jamica"),
@@ -1119,28 +1074,14 @@ def make_figure2_reference() -> dict:
     ax_c.set_ylim(0.0, 1.02)
     ax_c.set_xticks(np.arange(len(method_order)), method_labels, rotation=35, ha="right", fontsize=pubstyle.DENSE_PT)
     ax_c.set_ylabel(r"Matched topographic correlation, $|r|$")
-    ax_c.text(
-        0.02,
-        0.04,
-        "one point per planted map\ndiamonds: median; bars: IQR",
-        transform=ax_c.transAxes,
-        fontsize=pubstyle.DENSE_PT,
-        color=GREY,
-        va="bottom",
-    )
-    panel_title(ax_c, "C", "Known-topography recovery", y=1.10)
     finish_axes(ax_c, "y")
 
     # d: the same three prespecified minimax sources across all configurations.
     import mne
 
-    ax_d_header = fig.add_subplot(bottom[0, 1], frame_on=False)
-    ax_d_header.set_axis_off()
-    ax_d_header.patch.set_visible(False)
-    panel_title(ax_d_header, "D", "Common difficult topographies", y=1.10)
     d_grid = bottom[0, 1].subgridspec(3, 6, wspace=0.03, hspace=0.22)
     d_axes = [[fig.add_subplot(d_grid[row, col]) for col in range(6)] for row in range(3)]
-    column_titles = ["Ground\ntruth", "jamica\n3,000", "jamica\n10,000", "Picard", "Ext.\nInfomax", "FastICA"]
+    column_titles = ["Ground\ntruth", "jamica JAX\n(GPU) 3k", "jamica JAX\n(GPU) 10k", "Picard", "Ext.\nInfomax", "FastICA"]
     map_keys = [
         "A_true",
         "A_est_aligned_amica_3000",
@@ -1209,17 +1150,20 @@ def make_figure2_reference() -> dict:
                     fontsize=pubstyle.DENSE_PT,
                     color=INK,
                 )
-    d_axes[-1][-1].text(
-        1.0,
-        -0.28,
-        "centred and independently scaled for display",
-        transform=d_axes[-1][-1].transAxes,
-        ha="right",
-        va="top",
-        fontsize=pubstyle.DENSE_PT,
-        color=GREY,
-    )
 
+    pubstyle.add_panel_letters(
+        fig,
+        [
+            [
+                ("A", "Fortran reference parity", [ax_a_ll, ax_a_w]),
+                ("B", "Density-parameter agreement", density_axes),
+            ],
+            [
+                ("C", "Known-topography recovery", [ax_c]),
+                ("D", "Common difficult topographies", [ax for r in d_axes for ax in r]),
+            ],
+        ],
+    )
     save_figure(fig, "fig2_reference_agreement", png_dpi=600)
     return {
         "inputs": {
@@ -1580,67 +1524,17 @@ def make_figure3() -> dict:
     contrasts = real_contrasts(benchmark_df)
     integrity = _figure3_integrity_stats(benchmark_df, contrasts)
 
-    fig, axes = plt.subplots(1, 4, figsize=(7.15, 3.65), sharey=False)
+    fig, axes = plt.subplots(1, 4, figsize=(7.55, 3.55), sharey=False)
     fig.subplots_adjust(
         left=0.115,
-        right=0.992,
-        bottom=0.205,
-        top=0.79,
-        wspace=0.42,
+        right=0.99,
+        bottom=0.19,
+        top=0.87,
+        wspace=0.38,
     )
-    fig.text(
-        0.335,
-        0.965,
-        rf"PRIMARY ENDPOINT — "
-        rf"{integrity['n_subject_comparator_contrasts']}/"
-        rf"{integrity['n_subject_comparator_contrasts']} contrasts positive",
-        ha="center",
-        fontsize=7.6,
-        color=pubstyle.impl_color("jamica"),
-        fontweight="bold",
-    )
-    fig.text(
-        0.775,
-        0.965,
-        "SECONDARY DESCRIPTIVE OUTCOMES",
-        ha="center",
-        fontsize=7.5,
-        color=GREY,
-        fontweight="bold",
-    )
-
-    def stacked_panel_title(
-        ax: mpl.axes.Axes,
-        label: str,
-        title: str,
-    ) -> None:
-        """Keep 1x4 panel headers legible without horizontal collisions."""
-        ax.text(
-            0.0,
-            1.145,
-            label,
-            transform=ax.transAxes,
-            fontsize=11.5,
-            fontweight="bold",
-            ha="left",
-            va="bottom",
-            color=INK,
-        )
-        ax.text(
-            0.0,
-            1.065,
-            title,
-            transform=ax.transAxes,
-            fontsize=9.0,
-            fontweight="bold",
-            ha="left",
-            va="bottom",
-            color=INK,
-        )
 
     # A: subject-level MIR contrasts.
     ax = axes[0]
-    stacked_panel_title(ax, "A", "MIR advantage")
     for y, row in zip(REAL_CONTRAST_Y, contrasts):
         color = COMPARATOR_COLORS[row["comparator"]]
         marker = COMPARATOR_MARKERS[row["comparator"]]
@@ -1660,42 +1554,41 @@ def make_figure3() -> dict:
         )
     ax.axvline(0, color=INK, linewidth=0.8)
     ax.set_xlabel(
-        r"$\Delta$MIR = jamica $-$ comparator" "\n(kbits/s)",
-        fontsize=8.0,
+        r"$\Delta$MIR (kbits/s)" "\n" r"jamica JAX (GPU) $-$ comp.",
+        fontsize=7.8,
     )
     add_dataset_bands(
         ax,
         contrasts,
         label_mode="methods",
         label_offset=0.72,
+        label_x=0.08,
+        label_ha="left",
         label_fontsize=pubstyle.DENSE_PT,
+        show_dataset_labels=True,
     )
     mir_max = max(max(np.max(row["mir"]), row["mir_ci"][1]) for row in contrasts)
     ax.set_xlim(-0.08, mir_max + 0.08)
     finish_axes(ax)
 
-    # B: standardised paired effects. Dataset labels sit in the enlarged
-    # inter-group whitespace so they cannot collide with the top estimate.
+    # B: standardised paired effects.
     ax = axes[1]
-    stacked_panel_title(ax, "B", "Standardised effect")
     for y, row in zip(REAL_CONTRAST_Y, contrasts):
         color = COMPARATOR_COLORS[row["comparator"]]
         marker = COMPARATOR_MARKERS[row["comparator"]]
         _summary_errorbar(ax, row["dz"], row["dz_ci"], y, color, marker, size=5.8)
     ax.axvline(0, color=INK, linewidth=0.8)
-    ax.set_xlabel(r"Cohen's $d_z$" "\n(95% CI)", fontsize=8.0)
+    ax.set_xlabel(r"Cohen's $d_z$" "\n(95% CI)", fontsize=7.8)
     add_dataset_bands(
         ax,
         contrasts,
         label_mode=None,
-        label_offset=0.72,
-        label_fontsize=pubstyle.DENSE_PT,
+        show_dataset_labels=False,
     )
     finish_axes(ax)
 
     # C: remnant pairwise MI.
     ax = axes[2]
-    stacked_panel_title(ax, "C", "Pairwise dependence")
     for y, row in zip(REAL_CONTRAST_Y, contrasts):
         color = COMPARATOR_COLORS[row["comparator"]]
         marker = COMPARATOR_MARKERS[row["comparator"]]
@@ -1714,26 +1607,20 @@ def make_figure3() -> dict:
             ax, row["pmi_mean"], row["pmi_ci"], y, color, marker, size=5.8
         )
     ax.axvline(0, color=INK, linewidth=0.8)
-    # Remnant PMI is a residual-dependence measure, so LOWER is better and a
-    # negative difference favours amica -- the opposite sign convention to
-    # panels A and D. Without this cue a reader cannot tell which side wins,
-    # and this is the one panel where amica loses to Picard on Table tennis.
     ax.set_xlabel(
-        "$\\Delta$ remnant PMI\n(percentage points)\nnegative favours jamica",
-        fontsize=8.0,
+        "$\\Delta$ remnant PMI\n(percentage points)",
+        fontsize=7.8,
     )
     add_dataset_bands(
         ax,
         contrasts,
         label_mode=None,
-        label_offset=0.72,
-        label_fontsize=pubstyle.DENSE_PT,
+        show_dataset_labels=False,
     )
     finish_axes(ax)
 
     # D: paired differences in near-dipolar fractions.
     ax = axes[3]
-    stacked_panel_title(ax, "D", "Dipolarity")
     for y, row in zip(REAL_CONTRAST_Y, contrasts):
         color = COMPARATOR_COLORS[row["comparator"]]
         rng = np.random.default_rng(900 + int(round(10 * y)))
@@ -1765,23 +1652,27 @@ def make_figure3() -> dict:
             ax, row["rv10_mean"], row["rv10_ci"], y + 0.12, color, "D", size=4.7
         )
     ax.axvline(0, color=INK, linewidth=0.8)
-    # Near-dipolarity runs the other way from panel C: a higher fraction is
-    # better, so a positive difference favours amica.
     ax.set_xlabel(
-        "$\\Delta$ near-dipolar fraction\n(percentage points)\npositive favours jamica",
-        fontsize=8.0,
+        "$\\Delta$ near-dipolar fraction\n(percentage points)",
+        fontsize=7.8,
     )
     add_dataset_bands(
         ax,
         contrasts,
         label_mode=None,
-        label_offset=0.72,
-        label_fontsize=pubstyle.DENSE_PT,
+        show_dataset_labels=False,
     )
     finish_axes(ax)
-    # The caption defines the RV-threshold marker shapes. Keeping the key out
-    # of the narrow 1x4 header prevents a collision with the panel-D label.
 
+    pubstyle.add_panel_letters(
+        fig,
+        [[
+            ("A", "MIR advantage", axes[0]),
+            ("B", "Standardised effect", axes[1]),
+            ("C", "Pairwise dependence", axes[2]),
+            ("D", "Dipolarity", axes[3]),
+        ]],
+    )
     save_figure(fig, "fig3_realeeg_benchmark", png_dpi=600)
     return integrity
 
@@ -2402,16 +2293,10 @@ def make_figure5(
     fig, axes = plt.subplots(
         1,
         3,
-        figsize=(7.1, 2.75),
+        figsize=(7.2, 2.75),
         gridspec_kw={"width_ratios": width_ratios},
     )
-    fig.subplots_adjust(left=0.075, right=0.96, bottom=0.21, top=0.78, wspace=wspace)
-    fig.suptitle(
-        "Fixed-budget convergence diagnostics on Table tennis",
-        fontsize=10.5,
-        fontweight="bold",
-        y=0.98,
-    )
+    fig.subplots_adjust(left=0.085, right=0.955, bottom=0.22, top=0.84, wspace=wspace)
 
     # The aggregate archive is one-based. Plot solver indices 0-2999 so the
     # configured newt_start=50 aligns with the solver's actual iteration index.
@@ -2419,7 +2304,6 @@ def make_figure5(
     subject_color = "#78909C"
 
     ax = axes[0]
-    panel_title(ax, "A", "Cumulative likelihood gain", y=1.09)
     for subject in cumulative.columns:
         ax.plot(
             solver_iteration,
@@ -2432,43 +2316,19 @@ def make_figure5(
     q1 = cumulative.quantile(0.25, axis=1)
     q3 = cumulative.quantile(0.75, axis=1)
     ax.fill_between(solver_iteration, q1, q3, color=GREY, alpha=0.25, linewidth=0)
-    ax.plot(solver_iteration, med, color=pubstyle.impl_color("jamica"), linewidth=2.1)
+    ax.plot(solver_iteration, med, color=pubstyle.impl_color("jamica"), linewidth=2.1, label="jamica JAX (GPU)")
     ax.axvline(newton_start, color=GREY, linestyle=":", linewidth=1.0)
-    ax.annotate(
-        "Newton phase\nbegins",
-        xy=(newton_start, 0.55),
-        xytext=(newton_start + 520, 0.55),
-        xycoords=ax.get_xaxis_transform(),
-        textcoords=ax.get_xaxis_transform(),
-        arrowprops={"arrowstyle": "->", "color": GREY, "lw": 0.75},
-        fontsize=pubstyle.DENSE_PT,
-        color=GREY,
-        ha="left",
-        va="center",
-    )
-    iter99 = int(integrity["cohort"]["median_solver_iteration_99pct_gain"])
-    ax.text(
-        0.94,
-        0.06,
-        f"99% of the iteration-3,000 gain\nmedian first crossing: {iter99}",
-        transform=ax.transAxes,
-        fontsize=pubstyle.DENSE_PT,
-        color=INK,
-        ha="right",
-        va="bottom",
-        bbox={"boxstyle": "round,pad=0.18", "facecolor": "white", "edgecolor": "none", "alpha": 0.85},
-    )
     ax.set_xlim(0, 3000)
     ax.set_xticks([0, 1000, 2000, 3000])
-    ax.set_xlabel("iteration")
+    ax.set_xlabel("Iteration")
     ax.set_ylabel(
-        "Likelihood gain from iteration 0\n(nats component$^{-1}$ sample$^{-1}$)",
+        "Likelihood gain from iter 0\n(nats comp.$^{-1}$ sample$^{-1}$)",
         fontsize=7.7,
     )
+    ax.legend(frameon=False, loc="lower right", fontsize=pubstyle.DENSE_PT, handlelength=1.4)
     finish_axes(ax, "both")
 
     ax = axes[1]
-    panel_title(ax, "B", "Per-iteration improvement", y=1.09)
     rolling_iteration = rolling.index.to_numpy(float) - 1
     for subject in rolling.columns:
         ax.plot(
@@ -2486,29 +2346,19 @@ def make_figure5(
     ax.axhline(0, color="#B8BDC3", linewidth=0.75)
     ax.axhline(tol, color=INK_SECONDARY if "INK_SECONDARY" in globals() else GREY, linestyle="--", linewidth=1.1)
     ax.axvline(newton_start, color=GREY, linestyle=":", linewidth=1.0)
-    ax.text(
-        2970,
-        tol,
-        " per-iteration tolerance",
-        fontsize=pubstyle.DENSE_PT,
-        color=INK,
-        ha="right",
-        va="bottom",
-    )
     ax.set_yscale("symlog", linthresh=1e-10, linscale=0.8, base=10)
     ax.set_yticks([-1e-5, -1e-7, -1e-9, 0, 1e-9, 1e-7, 1e-5, 1e-3])
     ax.yaxis.set_major_formatter(FuncFormatter(_signed_sci_tick))
     ax.set_xlim(0, 3000)
     ax.set_xticks([0, 1000, 2000, 3000])
-    ax.set_xlabel("iteration")
+    ax.set_xlabel("Iteration")
     ax.set_ylabel(
-        "25-iteration rolling median $\\Delta\\ell$\n(nats component$^{-1}$ sample$^{-1}$)",
+        "25-iter rolling median $\\Delta\\ell$\n(nats comp.$^{-1}$ sample$^{-1}$)",
         fontsize=7.7,
     )
     finish_axes(ax, "both")
 
     ax = axes[2]
-    panel_title(ax, "C", "Terminal improvement", y=1.09)
     terminal_values = terminal.to_numpy(float)
     offsets = _terminal_strip_offsets(terminal_values)
     above = terminal_values > tol
@@ -2550,32 +2400,25 @@ def make_figure5(
     ax.axvline(tol, color=GREY, linestyle="--", linewidth=1.1)
     ax.set_xscale("symlog", linthresh=1e-10, linscale=0.75, base=10)
     ax.set_xlim(-2e-8, 1e-4)
-    ax.set_xticks([-1e-8, 0, 1e-8, 1e-6, 1e-4])
+    ax.set_xticks([-1e-8, 0, 1e-7, 1e-4])
     ax.xaxis.set_major_formatter(FuncFormatter(_signed_sci_tick))
-    ax.set_ylim(-0.43, 0.58)
+    ax.tick_params(axis="x", labelsize=pubstyle.DENSE_PT)
+    ax.set_ylim(-0.43, 0.52)
     ax.set_yticks([0])
     ax.set_yticklabels(["subjects"])
     ax.tick_params(axis="y", length=0, pad=4)
     ax.spines["left"].set_visible(False)
-    count_above = int(integrity["cohort"]["n_terminal_medians_above_tolerance"])
-    count_cap = int(integrity["cohort"]["n_reaching_max_iter"])
-    ax.text(
-        0.02,
-        0.96,
-        f"{count_cap}/25 reached the iteration cap\n{count_above}/25 medians above tolerance",
-        transform=ax.transAxes,
-        ha="left",
-        va="top",
-        fontsize=pubstyle.DENSE_PT,
-        color=INK,
-        fontweight="bold",
-    )
     ax.set_xlabel(
         "Median $\\Delta\\ell$, iter 2751–3000\n"
-        "(nats component$^{-1}$ sample$^{-1}$)"
+        "(nats comp.$^{-1}$ sample$^{-1}$)",
+        fontsize=7.7,
     )
     finish_axes(ax, "x")
 
+    pubstyle.add_panel_letters(
+        fig,
+        [[("A", "Cumulative gain", axes[0]), ("B", "Per-iteration gain", axes[1]), ("C", "Terminal gain", axes[2])]],
+    )
     target_dir = FIG_DIR if output_dir is None else output_dir
     pubstyle.save_figure_pair(fig, target_dir, stem)
 
@@ -2602,29 +2445,23 @@ def make_figure4() -> dict:
     fixed_workload = load_fixed_workload_runtime_audit(write_output=True)
     paired_memory = load_paired_chunking_memory()
 
-    fig = plt.figure(figsize=(7.2, 3.25))
+    fig = plt.figure(figsize=(7.35, 3.05))
     gs = fig.add_gridspec(
         1,
         3,
-        left=0.10,
+        left=0.11,
         right=0.985,
         bottom=0.20,
-        top=0.80,
-        wspace=0.66,
-        width_ratios=[0.95, 1.22, 1.08],
+        top=0.86,
+        wspace=0.72,
+        width_ratios=[0.90, 1.15, 1.25],
     )
     ax_a = fig.add_subplot(gs[0, 0])
     ax_b = fig.add_subplot(gs[0, 1])
     ax_c = fig.add_subplot(gs[0, 2])
-    fig.suptitle(
-        "Computational performance and memory-bounded fitting",
-        fontsize=10.3,
-        fontweight="bold",
-        y=0.985,
-    )
 
     display = {
-        "AMICA-Python (JAX-GPU)": "jamica JAX-GPU",
+        "AMICA-Python (JAX-GPU)": "jamica JAX (GPU)",
         "Picard": "Picard",
         "Infomax": "Ext. Infomax",
         "FastICA": "FastICA",
@@ -2639,16 +2476,6 @@ def make_figure4() -> dict:
     }
 
     # Panel A: deployment-level estimator-call runtime.
-    panel_title(ax_a, "A", "End-to-end runtime", y=1.08)
-    ax_a.text(
-        0,
-        1.015,
-        "H100 jamica vs CPU solvers",
-        transform=ax_a.transAxes,
-        fontsize=pubstyle.DENSE_PT,
-        color=GREY,
-        va="bottom",
-    )
     methods_a = ["AMICA-Python (JAX-GPU)", "Picard", "Infomax", "FastICA"]
     for y, method in enumerate(methods_a):
         values = timing_bench.loc[timing_bench.method == method, "fit_runtime_s"].dropna().to_numpy(float)
@@ -2673,15 +2500,6 @@ def make_figure4() -> dict:
             markeredgewidth=0.55,
             markersize=5.4,
         )
-        ax_a.annotate(
-            f"{median:,.0f}",
-            (median, y),
-            xytext=(4, -7),
-            textcoords="offset points",
-            fontsize=pubstyle.DENSE_PT,
-            ha="left",
-            va="top",
-        )
     ax_a.set_xscale("log")
     ax_a.set_xlim(40, 3.2e3)
     pubstyle.apply_plain_log_ticks(ax_a, "x", ticks=[50, 100, 300, 1000, 3000])
@@ -2691,20 +2509,6 @@ def make_figure4() -> dict:
     finish_axes(ax_a)
 
     # Panel B: one fixed-workload audit. Do not imply repeated-run uncertainty.
-    # Keeps jamica highlighted in impl_color("jamica") against neutral-ink
-    # (INK / INK_SECONDARY / INK_MUTED) + distinct-marker comparator rows so
-    # fig4_runtime_memory's full non-ink colour union stays within the validated
-    # 4-slot Comparator group with zero dropped content.
-    panel_title(ax_b, "B", "Implementation audit", y=1.08)
-    ax_b.text(
-        0,
-        1.015,
-        r"sub-01; $64\times785{,}328$; 100 iterations; one run",
-        transform=ax_b.transAxes,
-        fontsize=pubstyle.DENSE_PT,
-        color=GREY,
-        va="bottom",
-    )
     order_b = [
         "amica_python_jax_chunked",
         "amica_python_jax",
@@ -2747,16 +2551,7 @@ def make_figure4() -> dict:
             linestyle="none",
             zorder=4,
         )
-        ax_b.annotate(
-            f"{value:,.1f}",
-            (value, y),
-            xytext=(4, 0),
-            textcoords="offset points",
-            fontsize=pubstyle.DENSE_PT,
-            va="center",
-        )
     ax_b.axhline(1.5, color="#D5D8DB", linewidth=0.7)
-    ax_b.text(0.98, 0.96, "lower is faster", transform=ax_b.transAxes, fontsize=pubstyle.DENSE_PT, color=GREY, ha="right", va="top")
     ax_b.set_xscale("log")
     ax_b.set_xlim(20, 1.35e3)
     pubstyle.apply_plain_log_ticks(ax_b, "x", ticks=[20, 50, 100, 300, 1000])
@@ -2770,16 +2565,6 @@ def make_figure4() -> dict:
     finish_axes(ax_b)
 
     # Panel C: directly paired full/chunked process peaks across six recordings.
-    panel_title(ax_c, "C", "Memory scaling", y=1.08)
-    ax_c.text(
-        0,
-        1.015,
-        "six paired recordings; 64 PCs; fresh CPU processes",
-        transform=ax_c.transAxes,
-        fontsize=pubstyle.DENSE_PT,
-        color=GREY,
-        va="bottom",
-    )
     x = paired_memory.n_samples.to_numpy(float) / 1e6
     ax_c.plot(
         x,
@@ -2789,7 +2574,7 @@ def make_figure4() -> dict:
         markeredgecolor=INK,
         markeredgewidth=0.45,
         linewidth=1.8,
-        label="full batch",
+        label="jamica JAX (CPU) full",
     )
     ax_c.plot(
         x,
@@ -2799,19 +2584,9 @@ def make_figure4() -> dict:
         markeredgecolor=INK,
         markeredgewidth=0.45,
         linewidth=1.8,
-        label="automatic chunking",
+        label="jamica JAX (CPU) chunked",
     )
     median_reduction = float(np.median(paired_memory.total_peak_reduction_pct))
-    ax_c.text(
-        0.04,
-        0.26,
-        f"median paired reduction: {median_reduction:.0f}%",
-        transform=ax_c.transAxes,
-        ha="left",
-        va="bottom",
-        fontsize=pubstyle.DENSE_PT,
-        bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.90, "pad": 0.8},
-    )
     ax_c.set_xlim(0.74, 1.41)
     # Start at zero: the chunked series this panel reports sits at 2.4-4.1 GiB
     # and the old 5.5 GiB floor clipped it out of view entirely.
@@ -2821,12 +2596,17 @@ def make_figure4() -> dict:
     ax_c.legend(
         frameon=False,
         fontsize=pubstyle.DENSE_PT,
-        loc="center right",
-        bbox_to_anchor=(0.99, 0.49),
-        handlelength=1.6,
+        loc="center left",
+        bbox_to_anchor=(0.02, 0.44),
+        handlelength=1.1,
+        handletextpad=0.45,
     )
     finish_axes(ax_c, "both")
 
+    pubstyle.add_panel_letters(
+        fig,
+        [[("A", "End-to-end runtime", ax_a), ("B", "Implementation audit", ax_b), ("C", "Memory scaling", ax_c)]],
+    )
     save_figure(fig, "fig4_runtime_memory", png_dpi=600)
 
     fixed_export = fixed_workload.drop(columns=["source_path"])
@@ -3321,8 +3101,6 @@ def _draw_posterior_dynamics(ax, *, letter: str | None = None,
     Shared by the main multi-model figure and the supplementary figure so the
     two renderings cannot drift apart. Returns the provenance of what it drew.
     """
-    if letter:
-        panel_title(ax, letter, "Posterior model dynamics", y=1.04)
     with np.load(DEMO_NPZ, allow_pickle=True) as z:
         post = np.asarray(z["model_posteriors"], dtype=float)
         sfreq = float(z["sfreq"])
@@ -3348,9 +3126,6 @@ def _draw_posterior_dynamics(ax, *, letter: str | None = None,
     if np.isfinite(task_onset):
         ax.axvspan(task_onset, time_s[-1], color="#E8EAEC", alpha=0.65, linewidth=0, zorder=0)
         ax.axvline(task_onset, color="#4D5257", linestyle="--", linewidth=0.9)
-        epoch_bbox = {"facecolor": "white", "edgecolor": "none", "alpha": 0.85, "pad": 1.0}
-        ax.text(task_onset - 8, 0.995, "baseline", ha="right", va="top", fontsize=label_fontsize, color=GREY, bbox=epoch_bbox)
-        ax.text(task_onset + 8, 0.995, "cooperative task", ha="left", va="top", fontsize=label_fontsize, color=GREY, bbox=epoch_bbox)
     if task_events.size:
         idx = np.unique(np.linspace(0, task_events.size - 1, min(100, task_events.size)).astype(int))
         ax.plot(task_events[idx], np.full(idx.size, 0.015), "|", color="#555B61", markersize=3.0, alpha=0.42)
@@ -3358,9 +3133,20 @@ def _draw_posterior_dynamics(ax, *, letter: str | None = None,
     ax.set_xlim(time_s[0], time_s[-1])
     ax.set_xticks([0, 150, 300, 450, 600])
     ax.set_xlabel("Time (s)")
-    ax.set_ylabel(r"Posterior probability, $p(m\mid t)$")
-    ax.text(0.02, 0.05, f"Table tennis sub-04 | $M={demo_order}$ | {demo_rank} PCs\n2-s moving mean; illustrative", transform=ax.transAxes, fontsize=label_fontsize, color="#555B61", bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.92, "pad": 1.2})
-    ax.legend(frameon=False, loc="center left", bbox_to_anchor=(0.02, 0.38), ncol=1, fontsize=pubstyle.DENSE_PT, handlelength=1.6, labelspacing=0.35)
+    ax.set_ylabel(r"Posterior, $p(m\mid t)$")
+    ax.legend(
+        frameon=True,
+        facecolor="white",
+        edgecolor="none",
+        framealpha=0.88,
+        loc="center left",
+        bbox_to_anchor=(0.02, 0.42),
+        ncol=1,
+        fontsize=pubstyle.DENSE_PT,
+        handlelength=1.3,
+        handletextpad=0.4,
+        labelspacing=0.3,
+    )
     finish_axes(ax, "both")
     return {"subject": "Table tennis sub-04", "num_models": demo_order,
             "n_components": demo_rank, "smoothing_s": 2.0,
@@ -3387,12 +3173,12 @@ def make_figure5_multimodel_published(
     audit, integrity, stationary, nonstationary = _load_multimodel_audit()
     valid = audit[audit["fit_success"]].copy()
 
-    fig = plt.figure(figsize=(7.15, 5.72))
+    fig = plt.figure(figsize=(7.2, 5.45))
     if layout == "equal":
-        gs = fig.add_gridspec(2, 3, left=0.075, right=0.985, bottom=0.175, top=0.83, wspace=0.43, hspace=0.82)
+        gs = fig.add_gridspec(2, 3, left=0.085, right=0.985, bottom=0.19, top=0.91, wspace=0.46, hspace=0.68)
         axes = np.array([[fig.add_subplot(gs[0, j]) for j in range(3)], [fig.add_subplot(gs[1, j]) for j in range(3)]])
     elif layout == "emphasised_real":
-        gs = fig.add_gridspec(2, 12, left=0.075, right=0.985, bottom=0.175, top=0.83, wspace=1.7, hspace=0.82)
+        gs = fig.add_gridspec(2, 12, left=0.085, right=0.985, bottom=0.19, top=0.91, wspace=1.7, hspace=0.68)
         axes = np.array(
             [
                 [fig.add_subplot(gs[0, 0:4]), fig.add_subplot(gs[0, 4:8]), fig.add_subplot(gs[0, 8:12])],
@@ -3400,17 +3186,10 @@ def make_figure5_multimodel_published(
             ]
         )
     elif layout == "five_panel":
-        # Posterior dynamics moved to the supplement, so the bottom row carries
-        # two panels instead of three. Two separate gridspecs rather than one
-        # 12-column grid: with a spanned grid, wspace inserts a gap between
-        # every column, so a block spanning four columns swallows the internal
-        # gaps and the panels end up too close for their y-axis labels.
-        # Row extents reproduce the "equal" layout (bottom=0.175, top=0.83,
-        # hspace=0.82 over two rows).
-        gs_top = fig.add_gridspec(1, 3, left=0.075, right=0.985,
-                                  bottom=0.598, top=0.83, wspace=0.43)
-        gs_bot = fig.add_gridspec(1, 2, left=0.075, right=0.985,
-                                  bottom=0.175, top=0.407, wspace=0.30)
+        gs_top = fig.add_gridspec(1, 3, left=0.085, right=0.985,
+                                  bottom=0.61, top=0.91, wspace=0.46)
+        gs_bot = fig.add_gridspec(1, 2, left=0.085, right=0.985,
+                                  bottom=0.19, top=0.45, wspace=0.30)
         axes = np.empty((2, 3), dtype=object)
         for j in range(3):
             axes[0, j] = fig.add_subplot(gs_top[0, j])
@@ -3420,19 +3199,13 @@ def make_figure5_multimodel_published(
     else:
         raise ValueError(f"Unknown Figure 5 layout: {layout}")
 
-    fig.suptitle("Multi-model recovery and stationarity signatures", fontsize=10.5, fontweight="bold", y=0.985)
-    fig.text(0.075, 0.905, "Synthetic controls — known ground truth", fontsize=8.8, fontweight="bold", color="#4F555B")
-    fig.text(0.075, 0.485, "Real EEG — exploratory stationarity signatures", fontsize=8.8, fontweight="bold", color="#4F555B")
-
     synthetic_specs = [
-        ("delta_ll", r"$\Delta LL$ relative to $M=1$" "\n" r"(nats component$^{-1}$ sample$^{-1}$)", "Likelihood gain"),
+        ("delta_ll", r"$\Delta LL$ relative to $M=1$" "\n" r"(nats comp.$^{-1}$ sample$^{-1}$)", "Likelihood gain"),
         ("sir_db", "SIR (dB)", "Source recovery"),
-        ("model_error", "Matched map error, $1-|r|$", "Ground-truth map recovery"),
+        ("model_error", "Map error, $1-|r|$", "Map recovery"),
     ]
-    for idx, (key, ylabel, title) in enumerate(synthetic_specs):
+    for idx, (key, ylabel, _title) in enumerate(synthetic_specs):
         ax = axes[0, idx]
-        # Uppercase to match the caption's (A--C)/(D--E)/(F) and Figures 2-4.
-        panel_title(ax, chr(ord("A") + idx), title, y=1.04)
         ax.plot(
             nonstationary.M,
             nonstationary[key],
@@ -3441,7 +3214,7 @@ def make_figure5_multimodel_published(
             markeredgecolor=INK,
             markeredgewidth=0.45,
             linewidth=1.9,
-            label=r"non-stationary, $M_{\mathrm{true}}=3$",
+            label=r"non-stationary ($M_{\mathrm{true}}=3$)",
         )
         ax.plot(
             stationary.M,
@@ -3451,19 +3224,20 @@ def make_figure5_multimodel_published(
             markeredgecolor=INK,
             markeredgewidth=0.4,
             linewidth=1.45,
-            label="stationary control",
+            label="stationary",
         )
         ax.axvline(3, color="#666B70", linestyle=":", linewidth=0.95)
         ax.set_xticks([1, 3, 5, 7, 10])
         ax.set_xlabel(r"Number of fitted models, $M$")
         ax.set_ylabel(ylabel)
         finish_axes(ax, "both")
-    # The stationary control is flat at zero, so an inline label near y=0 lands on
-    # its own curve; lift it into the empty band above and give both a white bbox.
-    inline_bbox = {"facecolor": "white", "edgecolor": "none", "alpha": 0.78, "pad": 1.0}
-    axes[0, 0].text(0.98, 0.84, r"non-stationary, $M_{\mathrm{true}}=3$", transform=axes[0, 0].transAxes, ha="right", va="top", color=pubstyle.impl_color("jamica"), fontsize=pubstyle.DENSE_PT, bbox=inline_bbox)
-    axes[0, 0].text(0.98, 0.28, "stationary control", transform=axes[0, 0].transAxes, ha="right", va="top", color=GREY, fontsize=pubstyle.DENSE_PT, bbox=inline_bbox)
-    axes[0, 2].text(0.98, 0.97, "lower is better", transform=axes[0, 2].transAxes, ha="right", va="top", fontsize=pubstyle.DENSE_PT, color=GREY, bbox=inline_bbox)
+    axes[0, 1].legend(
+        frameon=False,
+        loc="lower right",
+        fontsize=pubstyle.DENSE_PT,
+        handlelength=1.4,
+        labelspacing=0.3,
+    )
 
     real_styles = {
         "ds004505_task_120ch": (pubstyle.impl_color("jamica"), "o", "-", "Table tennis — 120 ch"),
@@ -3476,14 +3250,13 @@ def make_figure5_multimodel_published(
         "ds004504_phase_surrogate": (LIGHT_GREY, "-.", "Eyes-closed rest phase surrogate"),
     }
     legend_handles: list[Line2D] = []
-    for j, (metric, ylabel, title) in enumerate(
+    for j, (metric, ylabel, _title) in enumerate(
         [
-            ("delta_ll_vs_m1", r"$\Delta LL$ relative to $M=1$" "\n" r"(nats component$^{-1}$ sample$^{-1}$)", "Likelihood gain"),
-            ("neff", r"Effective model count, $N_{\mathrm{eff}}$", "Effective model count"),
+            ("delta_ll_vs_m1", r"$\Delta LL$ relative to $M=1$" "\n" r"(nats comp.$^{-1}$ sample$^{-1}$)", "Likelihood gain"),
+            ("neff", r"Effective models, $N_{\mathrm{eff}}$", "Effective model count"),
         ]
     ):
         ax = axes[1, j]
-        panel_title(ax, chr(ord("D") + j), title, y=1.04)
         for cohort_id, (color, marker, linestyle, label) in real_styles.items():
             cohort = valid[(valid["cohort_id"] == cohort_id) & (valid["source_type"] == "real_eeg")]
             summary = _summary_by_model(cohort, metric)
@@ -3509,27 +3282,34 @@ def make_figure5_multimodel_published(
         else:
             ax.plot([1, 10], [1, 10], color="#D4D7DA", linestyle=":", linewidth=0.9, zorder=0)
             ax.set_ylim(0.75, 10.35)
-            ax.text(0.04, 0.95, "phase surrogates also increase", transform=ax.transAxes, ha="left", va="top", fontsize=pubstyle.DENSE_PT, color=GREY, bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.70, "pad": 0.8})
     legend_handles.append(Line2D([0], [0], color="#42474C", linestyle=":", linewidth=1.35, label="synthetic stationary"))
 
-    # The posterior-dynamics panel now lives in the supplement (it is an
-    # illustrative single-subject view from a prespecified-exploratory
-    # analysis). Drawn via the shared _draw_posterior_dynamics helper.
     if axes.shape[1] > 2 and axes[1, 2] is not None:
-        _draw_posterior_dynamics(axes[1, 2], letter="F", label_fontsize=pubstyle.DENSE_PT)
+        _draw_posterior_dynamics(axes[1, 2], letter=None, label_fontsize=pubstyle.DENSE_PT)
 
     fig.legend(
         handles=legend_handles,
+        title="jamica JAX (GPU)",
+        title_fontsize=pubstyle.DENSE_PT,
         loc="lower center",
-        bbox_to_anchor=(0.53, 0.018),
+        bbox_to_anchor=(0.53, 0.01),
         ncol=4,
         frameon=False,
         fontsize=pubstyle.DENSE_PT,
-        handlelength=2.0,
+        handlelength=1.9,
         columnspacing=0.9,
-        labelspacing=0.55,
+        labelspacing=0.45,
     )
 
+    panel_grid: list[list[object]] = [
+        [("A", "Likelihood gain", axes[0, 0]), ("B", "Source recovery", axes[0, 1]), ("C", "Map recovery", axes[0, 2])],
+        [
+            ("D", "Likelihood gain", axes[1, 0]),
+            ("E", "Effective model count", axes[1, 1]),
+            ("F", "Posterior dynamics", axes[1, 2]) if (axes.shape[1] > 2 and axes[1, 2] is not None) else None,
+        ],
+    ]
+    pubstyle.add_panel_letters(fig, panel_grid)
     target_dir = FIG_DIR if output_dir is None else output_dir
     pubstyle.save_figure_pair(fig, target_dir, stem)
 
@@ -3726,8 +3506,7 @@ def make_supplementary_figure1() -> dict:
     set_style()
     thresholds = np.linspace(0, 100, 201)
     fig, axes = plt.subplots(1, 3, figsize=(7.2, 2.55), sharey=True)
-    fig.subplots_adjust(left=0.08, right=0.99, bottom=0.22, top=0.79, wspace=0.24)
-    fig.suptitle("Dipolarity threshold sensitivity", fontsize=10.2, fontweight="bold", y=0.97)
+    fig.subplots_adjust(left=0.085, right=0.99, bottom=0.22, top=0.85, wspace=0.24)
     report: dict[str, dict] = {}
     for index, (dataset, ax) in enumerate(zip(DATASET_ORDER, axes)):
         path = COMPONENT_METRICS[dataset]
@@ -3737,7 +3516,6 @@ def make_supplementary_figure1() -> dict:
             "n_subjects": int(data.subject.nunique()),
             "methods": sorted(data.method.unique().tolist()),
         }
-        panel_title(ax, chr(ord("A") + index), DATASET_DISPLAY[dataset], y=1.08)
         for method in [AMICA_BENCHMARK_METHOD, "Picard", "Infomax", "FastICA"]:
             subset = data[data.method == method]
             subjects = sorted(subset.subject.unique())
@@ -3750,7 +3528,7 @@ def make_supplementary_figure1() -> dict:
             rng = np.random.default_rng(5100 + index * 10 + [AMICA_BENCHMARK_METHOD, "Picard", "Infomax", "FastICA"].index(method))
             samples = curves[rng.integers(0, len(curves), size=(2000, len(curves)))].mean(axis=1)
             lo, hi = np.percentile(samples, [2.5, 97.5], axis=0)
-            label = "jamica" if method == AMICA_BENCHMARK_METHOD else COMPARATOR_LABELS.get(method, method)
+            label = "jamica JAX (GPU)" if method == AMICA_BENCHMARK_METHOD else COMPARATOR_LABELS.get(method, method)
             color = pubstyle.impl_color("jamica") if method == AMICA_BENCHMARK_METHOD else COMPARATOR_COLORS[method]
             linestyle = "-" if method != "Infomax" else "--"
             ax.fill_between(thresholds, lo, hi, color=color, alpha=0.07, linewidth=0)
@@ -3761,10 +3539,13 @@ def make_supplementary_figure1() -> dict:
         ax.set_ylim(0, 100)
         ax.set_xlabel("Residual-variance threshold (%)")
         if index == 0:
-            ax.set_ylabel("Components below threshold (%)")
-        ax.text(0.97, 0.05, rf"$n={len(subjects)}$", transform=ax.transAxes, ha="right", fontsize=pubstyle.DENSE_PT, color=GREY)
+            ax.set_ylabel("Components below\nthreshold (%)")
         finish_axes(ax, "both")
     axes[0].legend(frameon=False, fontsize=pubstyle.DENSE_PT, loc="upper left")
+    pubstyle.add_panel_letters(
+        fig,
+        [[(chr(ord("A") + i), DATASET_DISPLAY[ds], axes[i]) for i, ds in enumerate(DATASET_ORDER)]],
+    )
     save_figure(fig, "figS1_dipolarity_sensitivity", png_dpi=600)
     return report
 

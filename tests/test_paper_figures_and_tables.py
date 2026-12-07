@@ -110,7 +110,7 @@ def test_style_publication_constants_rcparams_and_encodings(tmp_path: Path) -> N
         assert axes.shape == (1, 2)
         assert fig.get_figwidth() == pytest.approx(7.09)
         assert fig.get_figheight() == pytest.approx(2.85)
-        st.panel_label(axes[0, 0], "A")
+        st.add_panel_letters(fig, [[("A", "First", axes[0, 0]), ("B", "Second", axes[0, 1])]])
         axes[0, 0].plot([0, 1], [0, 1], color=st.impl_color("jamica"))
         pdf_p, png_p = st.save_figure_pair(fig, tmp_path / "out", "style_smoke")
         assert pdf_p.is_file() and pdf_p.stat().st_size > 0
@@ -746,19 +746,57 @@ def synthetic_archive(tmp_path: Path) -> Path:
     })
     _write_csv(results / "block_sweep_cpu/aggregated/fir_cpu_block_sweep_summary.csv", sweep_fields, cpu_block_rows)
 
+    # chunk_sweep_cpu_summary.csv for supplementary NumPy vs JAX CPU table (make_tab_numpy_cpu.py)
+    numpy_cpu_rows = list(cpu_block_rows) + [
+        {
+            "device": "cpu", "max_iter": 250, "impl": "jamica_numpy_mixed", "chunk": "auto",
+            "n_cells": 25, "n_subjects": 25, "t_subj_median": 610.0, "t_subj_iqr": 28.0,
+            "mem_median": 2.1, "ll_median": -1.12,
+            "s_per_iter_per_1m_median": 2.44,
+            "s_per_iter_per_1m_p25_selected": 2.30, "s_per_iter_per_1m_p75_selected": 2.60, "s_per_iter_per_1m_iqr_selected": 0.30,
+            "s_per_iter_per_1m_p25_r1": 2.28, "s_per_iter_per_1m_p75_r1": 2.65, "s_per_iter_per_1m_iqr_r1": 0.37,
+        },
+        {
+            "device": "cpu", "max_iter": 250, "impl": "jamica", "chunk": "auto",
+            "n_cells": 25, "n_subjects": 25, "t_subj_median": 335.0, "t_subj_iqr": 15.0,
+            "mem_median": 2.0, "ll_median": -1.12,
+            "s_per_iter_per_1m_median": 1.34,
+            "s_per_iter_per_1m_p25_selected": 1.25, "s_per_iter_per_1m_p75_selected": 1.42, "s_per_iter_per_1m_iqr_selected": 0.17,
+            "s_per_iter_per_1m_p25_r1": 1.22, "s_per_iter_per_1m_p75_r1": 1.48, "s_per_iter_per_1m_iqr_r1": 0.26,
+        },
+        {
+            "device": "cpu", "max_iter": 250, "impl": "jamica_mixed", "chunk": "auto",
+            "n_cells": 25, "n_subjects": 25, "t_subj_median": 215.0, "t_subj_iqr": 10.0,
+            "mem_median": 1.5, "ll_median": -1.12,
+            "s_per_iter_per_1m_median": 0.86,
+            "s_per_iter_per_1m_p25_selected": 0.80, "s_per_iter_per_1m_p75_selected": 0.92, "s_per_iter_per_1m_iqr_selected": 0.12,
+            "s_per_iter_per_1m_p25_r1": 0.78, "s_per_iter_per_1m_p75_r1": 0.96, "s_per_iter_per_1m_iqr_r1": 0.18,
+        },
+        # 500-iter distractor row that must be excluded by max_iter == 250 filter
+        {
+            "device": "cpu", "max_iter": 500, "impl": "jamica", "chunk": "65536",
+            "n_cells": 25, "n_subjects": 25, "t_subj_median": 50.0, "t_subj_iqr": 1.0,
+            "mem_median": 9.99, "ll_median": -1.12,
+            "s_per_iter_per_1m_median": 0.011,
+            "s_per_iter_per_1m_p25_selected": 0.01, "s_per_iter_per_1m_p75_selected": 0.02, "s_per_iter_per_1m_iqr_selected": 0.01,
+            "s_per_iter_per_1m_p25_r1": 0.01, "s_per_iter_per_1m_p75_r1": 0.02, "s_per_iter_per_1m_iqr_r1": 0.01,
+        },
+    ]
+    _write_csv(results / "chunk_sweep_cpu/aggregated/chunk_sweep_cpu_summary.csv", sweep_fields, numpy_cpu_rows)
+
     gpu_block_rows = []
     decomp_rows = []
-    for impl, base_s, vram in [
-        ("jamica", 0.042, 4.2),
-        ("jamica_mixed", 0.026, 2.8),
-        ("pamica", 0.115, 9.5),
-        ("pyamica", 0.088, 7.2),
-        ("amica_python", 0.140, 8.4),
+    for impl, base_s, vram, ov_ratio in [
+        ("jamica", 0.042, 4.2, 1.32),
+        ("jamica_mixed", 0.026, 2.8, 1.38),
+        ("pamica", 0.115, 9.5, 1.62),
+        ("pyamica", 0.088, 7.2, 1.48),
+        ("amica_python", 0.140, 8.4, 1.55),
     ]:
         for ch_idx, ch in enumerate(["4096", "16384", "65536", "262144", "1048576"]):
             val = round(base_s * (1.0 + 0.08 * abs(ch_idx - 2)), 5)
             act = round(vram * (0.4 + 0.45 * ch_idx), 3)
-            tot = round(act * 1.45, 3)
+            tot = round(act * (ov_ratio - 0.03 * ch_idx), 3)
             gpu_block_rows.append({
                 "device": "gpu", "max_iter": 3000, "impl": impl, "chunk": ch,
                 "n_cells": 25, "n_subjects": 25, "t_subj_median": round(val * 3000, 2), "t_subj_iqr": 4.0,
@@ -833,6 +871,8 @@ def test_plot_chunk_sweep_emits_pdf_and_png(synthetic_archive: Path, tmp_path: P
     assert mod.CLAB[524288] == "512K"
     assert mod.CLAB[1048576] == "1M"
     assert mod.AUTO_BLOCK_DEFAULT == 512
+    assert "jamica_numpy" not in mod.CPU_IMPLS
+    assert "jamica_numpy_mixed" not in mod.CPU_IMPLS
     out_dir = tmp_path / "out_sweep"
     assert mod.main(["--results-root", str(synthetic_archive), "--out", str(out_dir)]) == 0
     for stem in ("fig_chunk_time_memory", "fig_iterations", "fig_gpu_memory_decomp"):
@@ -1130,3 +1170,30 @@ def test_new_script_20_mixed_precision_comparison(synthetic_archive: Path, tmp_p
     assert r"\label{tab:mixed-precision}" in tex
     assert "kbits/s" in tex
     assert "ds004505" in tex or "Table tennis" in tex
+
+
+def test_new_script_numpy_cpu_table_and_fail_closed(synthetic_archive: Path, tmp_path: Path) -> None:
+    out_dir = tmp_path / "out_numpy_cpu"
+    mod = _load_script(FIG_DIR / "make_tab_numpy_cpu.py", "_test_tab_numpy_cpu")
+    assert mod.main(["--results-root", str(synthetic_archive), "--out", str(out_dir)]) == 0
+    tex = (out_dir / "tab_numpy_cpu.tex").read_text(encoding="utf-8")
+    assert r"\label{tab:numpy-cpu}" in tex
+    assert r"\texttt{jamica} NumPy (CPU, float64) & auto (512)" in tex
+    assert r"\texttt{jamica} NumPy (CPU, mixed) & auto (512)" in tex
+    assert r"\texttt{jamica} JAX (CPU, float64) & auto (512)" in tex
+    assert r"\texttt{jamica} JAX (CPU, float64) & fastest (65{,}536)" in tex
+    assert r"\texttt{jamica} JAX (CPU, mixed) & auto (512)" in tex
+    assert r"\texttt{jamica} JAX (CPU, mixed) & fastest (65{,}536)" in tex
+    # NumPy mixed at 65,536 (5.20 s/iter) and 500-iter distractor (0.011) must NEVER appear
+    assert "5.200" not in tex
+    assert "0.011" not in tex
+
+    # Fail closed on missing required column
+    bad_root = tmp_path / "bad_numpy_root"
+    _write_csv(
+        bad_root / "results/chunk_sweep_cpu/aggregated/chunk_sweep_cpu_summary.csv",
+        ["max_iter", "impl", "chunk", "n_subjects", "s_per_iter_per_1m_median", "mem_median"],
+        [{"max_iter": 250, "impl": "jamica_numpy", "chunk": "auto", "n_subjects": 25, "s_per_iter_per_1m_median": 3.72, "mem_median": 2.9}],
+    )
+    with pytest.raises(KeyError, match="s_per_iter_per_1m_p25_r1"):
+        mod.main(["--results-root", str(bad_root), "--out", str(tmp_path / "out_bad_np")])

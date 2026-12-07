@@ -35,11 +35,11 @@ from style import (
     INK_MUTED,
     SINGLE_POINT_MS,
     SURFACE,
+    add_panel_letters,
     apply_publication_style,
     figure_grid,
     impl_color,
     marker_face_kwargs,
-    panel_label,
     save_figure_pair,
 )
 
@@ -241,16 +241,10 @@ def build_mixed_comparison(f64_df: pd.DataFrame, mix_df: pd.DataFrame, out_root:
 
         ax0.axhline(0.0, color=INK_MUTED, lw=0.8, ls="--", zorder=1)
         ax0.set_ylabel("Delta MIR (kbits/s)")
-        ax0.set_title("MIR (mixed - float64)")
-        panel_label(ax0, "A")
 
         ax1.set_ylabel("Fit time (s)")
-        ax1.set_title("GPU fit time")
-        panel_label(ax1, "B")
 
         ax2.set_ylabel("Peak GPU VRAM (GiB)")
-        ax2.set_title("GPU peak memory")
-        panel_label(ax2, "C")
 
         for ax in (ax0, ax1, ax2):
             ax.set_xticks(x_centers)
@@ -262,17 +256,21 @@ def build_mixed_comparison(f64_df: pd.DataFrame, mix_df: pd.DataFrame, out_root:
         handles = [
             Line2D(
                 [0], [0], marker="o", linestyle="none", markersize=SINGLE_POINT_MS,
-                color=col_jamica, label="jamica (float64)", **f64_kw,
+                color=col_jamica, label="jamica JAX (GPU, float64)", **f64_kw,
             ),
             Line2D(
                 [0], [0], marker="o", linestyle="none", markersize=SINGLE_POINT_MS,
-                color=col_jamica, label="jamica (mixed)", **mix_kw,
+                color=col_jamica, label="jamica JAX (GPU, mixed)", **mix_kw,
             ),
             Line2D(
                 [0], [0], color=INK, linewidth=2.2, label="Dataset median",
             ),
         ]
-        fig.legend(handles=handles, loc="outside lower center", ncol=3, frameon=False, fontsize=8.5)
+        fig.legend(handles=handles, loc="outside lower center", ncol=3, frameon=False, fontsize=8.2)
+        add_panel_letters(
+            fig,
+            [[("A", "MIR (mixed − float64)", ax0), ("B", "GPU fit time", ax1), ("C", "GPU peak memory", ax2)]],
+        )
         save_figure_pair(fig, out_root, "fig_mixed_precision_comparison")
     return summary_rows
 

@@ -44,10 +44,10 @@ from style import (
     INK_SECONDARY,
     SINGLE_POINT_MS,
     SURFACE,
+    add_panel_letters,
     apply_plain_log_ticks,
     apply_publication_style,
     figure_grid,
-    panel_label,
     save_figure_pair,
     series_style,
 )
@@ -70,11 +70,11 @@ X_POS = {c: math.log2(c) for c in CHUNKS}
 X_FB = math.log2(1048576) + 1.5
 
 GPU_IMPLS = ["jamica", "jamica_mixed", "amica_python", "pamica", "pyamica"]
+# NumPy CPU backend is reported in the dedicated supplementary table
+# (make_tab_numpy_cpu.py) rather than plotted on the JAX/comparator sweep curves.
 CPU_IMPLS = [
     "jamica",
     "jamica_mixed",
-    "jamica_numpy",
-    "jamica_numpy_mixed",
     "amica_python",
     "pamica",
     "pyamica",
@@ -263,29 +263,21 @@ def build_chunk_figure(cpu_csv: Path | None, gpu_csv: Path | None, out_dir: Path
             a00, gpu, GPU_IMPLS, "s_per_iter_per_1m_median",
             "s_per_iter_per_1m_p25_r1", "s_per_iter_per_1m_p75_r1", logy=True,
         )
-        a00.set_title("GPU speed vs block size")
         a00.set_ylabel("s/iter per 1M samples")
-        panel_label(a00, "A")
 
         auto_a01 = _plot_block_series(a01, gpu, GPU_IMPLS, "mem_median")
         for gib in (24, 40, 80):
             a01.axhline(gib, color=INK_MUTED, lw=0.7, ls="--", zorder=0)
-        a01.set_title("GPU peak memory vs block size")
         a01.set_ylabel("NVML peak VRAM (GiB)")
-        panel_label(a01, "B")
 
         auto_a10 = _plot_block_series(
             a10, cpu, CPU_IMPLS, "s_per_iter_per_1m_median",
             "s_per_iter_per_1m_p25_r1", "s_per_iter_per_1m_p75_r1", logy=True,
         )
-        a10.set_title("CPU speed vs block size (64 cores)")
         a10.set_ylabel("s/iter per 1M samples")
-        panel_label(a10, "C")
 
         auto_a11 = _plot_block_series(a11, cpu, CPU_IMPLS, "mem_median")
-        a11.set_title("CPU peak memory vs block size")
         a11.set_ylabel("Peak RSS (GiB)")
-        panel_label(a11, "D")
 
         _style_chunk_axis(a00, show_fb=True, auto_block=auto_a00)
         _style_chunk_axis(a01, show_fb=True, auto_block=auto_a01)
@@ -296,10 +288,8 @@ def build_chunk_figure(cpu_csv: Path | None, gpu_csv: Path | None, out_dir: Path
         for im in CPU_IMPLS:
             if im not in cpu and im not in gpu:
                 continue
-            st = series_style(im)
-            lbl = str(st["label"])
-            if im == "jamica_numpy" and auto_a10 is not None:
-                lbl = f"{lbl}, auto = {auto_a10}"
+            dev_label = "GPU / CPU" if (im in gpu and im in cpu) else ("GPU" if im in gpu else "CPU")
+            st = series_style(im, device=dev_label)
             handles.append(
                 Line2D(
                     [0], [0],
@@ -310,7 +300,7 @@ def build_chunk_figure(cpu_csv: Path | None, gpu_csv: Path | None, out_dir: Path
                     markeredgecolor=st["markeredgecolor"],
                     markeredgewidth=st["markeredgewidth"],
                     markersize=SINGLE_POINT_MS,
-                    label=lbl,
+                    label=str(st["label"]),
                 )
             )
         handles.append(
@@ -321,6 +311,13 @@ def build_chunk_figure(cpu_csv: Path | None, gpu_csv: Path | None, out_dir: Path
             )
         )
         fig.legend(handles=handles, loc="outside lower center", ncol=3, frameon=False, fontsize=8.2)
+        add_panel_letters(
+            fig,
+            [
+                [("A", "GPU speed vs block size", a00), ("B", "GPU peak memory", a01)],
+                [("C", "CPU speed vs block size", a10), ("D", "CPU peak memory", a11)],
+            ],
+        )
         return save_figure_pair(fig, out_dir, "fig_chunk_time_memory")
 
 
@@ -339,12 +336,12 @@ def build_iter_figure(cpu_iter_csv: Path | None, gpu_iter_csv: Path | None, out_
     with apply_publication_style():
         fig, axes = figure_grid(2, 2, width="double", panel_height_in=2.85)
         panels = [
-            (axes[0, 0], gpu, GPU_IMPLS, "t_subj_median", "Fit time (s)", "GPU fit time vs iterations", "A", False),
-            (axes[0, 1], gpu, GPU_IMPLS, "ll_median", r"$\Delta$LL vs jamica f64", "GPU log-likelihood diff vs jamica", "B", True),
-            (axes[1, 0], cpu, CPU_IMPLS, "t_subj_median", "Fit time (s)", "CPU fit time vs iterations", "C", False),
-            (axes[1, 1], cpu, CPU_IMPLS, "ll_median", r"$\Delta$LL vs jamica f64", "CPU log-likelihood diff vs jamica", "D", True),
+            (axes[0, 0], gpu, GPU_IMPLS, "t_subj_median", "Fit time (s)", "GPU fit time vs iterations", "A", False, "GPU"),
+            (axes[0, 1], gpu, GPU_IMPLS, "ll_median", r"$\Delta$LL vs jamica JAX (GPU)", "GPU log-likelihood diff", "B", True, "GPU"),
+            (axes[1, 0], cpu, CPU_IMPLS, "t_subj_median", "Fit time (s)", "CPU fit time vs iterations", "C", False, "CPU"),
+            (axes[1, 1], cpu, CPU_IMPLS, "ll_median", r"$\Delta$LL vs jamica JAX (CPU)", "CPU log-likelihood diff", "D", True, "CPU"),
         ]
-        for ax, data, impls, col, ylab, title, letter, diff_vs_ref in panels:
+        for ax, data, impls, col, ylab, _title, _letter, diff_vs_ref, dev in panels:
             ref_ll = _ref_ll_by_budget(data) if diff_vs_ref else {}
             if diff_vs_ref:
                 ax.axhline(0.0, color=INK_MUTED, lw=0.9, ls=":", zorder=1)
@@ -364,7 +361,7 @@ def build_iter_figure(cpu_iter_csv: Path | None, gpu_iter_csv: Path | None, out_
                     xs.append(mi)
                     ys.append(v)
                 if xs:
-                    st = series_style(im)
+                    st = series_style(im, device=dev)
                     ax.plot(
                         xs,
                         ys,
@@ -377,26 +374,36 @@ def build_iter_figure(cpu_iter_csv: Path | None, gpu_iter_csv: Path | None, out_
                         markersize=4.5,
                         label=st["label"],
                     )
-            ax.set_xlabel("Iteration budget (block size 65,536 samples)")
+            ax.set_xlabel("Iteration budget")
             ax.set_ylabel(ylab)
-            ax.set_title(title)
-            panel_label(ax, letter)
 
-        handles = [
-            Line2D(
-                [0], [0],
-                color=series_style(im)["color"],
-                linestyle=series_style(im)["linestyle"],
-                marker=series_style(im)["marker"],
-                markerfacecolor=series_style(im)["markerfacecolor"],
-                markeredgecolor=series_style(im)["markeredgecolor"],
-                markeredgewidth=series_style(im)["markeredgewidth"],
-                markersize=SINGLE_POINT_MS,
-                label=series_style(im)["label"],
+        handles = []
+        for im in CPU_IMPLS:
+            if im not in cpu and im not in gpu:
+                continue
+            dev_label = "GPU / CPU" if (im in gpu and im in cpu) else ("GPU" if im in gpu else "CPU")
+            st = series_style(im, device=dev_label)
+            handles.append(
+                Line2D(
+                    [0], [0],
+                    color=st["color"],
+                    linestyle=st["linestyle"],
+                    marker=st["marker"],
+                    markerfacecolor=st["markerfacecolor"],
+                    markeredgecolor=st["markeredgecolor"],
+                    markeredgewidth=st["markeredgewidth"],
+                    markersize=SINGLE_POINT_MS,
+                    label=str(st["label"]),
+                )
             )
-            for im in CPU_IMPLS if im in cpu or im in gpu
-        ]
         fig.legend(handles=handles, loc="outside lower center", ncol=3, frameon=False, fontsize=8.2)
+        add_panel_letters(
+            fig,
+            [
+                [("A", "GPU fit time vs iterations", axes[0, 0]), ("B", "GPU log-likelihood diff", axes[0, 1])],
+                [("C", "CPU fit time vs iterations", axes[1, 0]), ("D", "CPU log-likelihood diff", axes[1, 1])],
+            ],
+        )
         return save_figure_pair(fig, out_dir, "fig_iterations")
 
 
@@ -424,15 +431,15 @@ def build_gpu_decomp_figure(decomp_csv: Path, out_dir: Path) -> tuple[Path, Path
         specs = [
             (axes[0, 0], 0, "Active VRAM (GiB)", "Active memory", "A"),
             (axes[0, 1], 1, "Total NVML VRAM (GiB)", "Total GPU memory", "B"),
-            (axes[0, 2], 2, "Total / active ratio (x)", "Allocator overhead ratio", "C"),
+            (axes[0, 2], 2, "Total / active ratio (x)", "Allocator overhead", "C"),
         ]
-        for ax, idx, ylab, title, letter in specs:
+        for ax, idx, ylab, _title, _letter in specs:
             for im in GPU_IMPLS:
                 pts = by_impl.get(im, {})
                 xs = [X_POS[c] for c in CHUNKS if c in pts and pts[c][idx] is not None]
                 ys = [pts[c][idx] for c in CHUNKS if c in pts and pts[c][idx] is not None]
                 if xs:
-                    st = series_style(im)
+                    st = series_style(im, device="GPU")
                     ax.plot(
                         xs,
                         ys,
@@ -447,24 +454,28 @@ def build_gpu_decomp_figure(decomp_csv: Path, out_dir: Path) -> tuple[Path, Path
                     )
             _style_chunk_axis(ax, show_fb=False)
             ax.set_ylabel(ylab)
-            ax.set_title(title)
-            panel_label(ax, letter)
+            if idx == 2:
+                ax.yaxis.get_major_formatter().set_useOffset(False)
 
         handles = [
             Line2D(
                 [0], [0],
-                color=series_style(im)["color"],
-                linestyle=series_style(im)["linestyle"],
-                marker=series_style(im)["marker"],
-                markerfacecolor=series_style(im)["markerfacecolor"],
-                markeredgecolor=series_style(im)["markeredgecolor"],
-                markeredgewidth=series_style(im)["markeredgewidth"],
+                color=series_style(im, device="GPU")["color"],
+                linestyle=series_style(im, device="GPU")["linestyle"],
+                marker=series_style(im, device="GPU")["marker"],
+                markerfacecolor=series_style(im, device="GPU")["markerfacecolor"],
+                markeredgecolor=series_style(im, device="GPU")["markeredgecolor"],
+                markeredgewidth=series_style(im, device="GPU")["markeredgewidth"],
                 markersize=SINGLE_POINT_MS,
-                label=series_style(im)["label"],
+                label=series_style(im, device="GPU")["label"],
             )
             for im in GPU_IMPLS if im in by_impl
         ]
-        fig.legend(handles=handles, loc="outside lower center", ncol=max(1, len(handles)), frameon=False, fontsize=8.2)
+        fig.legend(handles=handles, loc="outside lower center", ncol=max(1, len(handles)), frameon=False, fontsize=8.0)
+        add_panel_letters(
+            fig,
+            [[("A", "Active memory", axes[0, 0]), ("B", "Total GPU memory", axes[0, 1]), ("C", "Allocator overhead", axes[0, 2])]],
+        )
         return save_figure_pair(fig, out_dir, "fig_gpu_memory_decomp")
 
 

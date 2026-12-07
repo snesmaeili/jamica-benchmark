@@ -79,6 +79,9 @@ SIGNIFICANCE_PT: Final[float] = 10.0
 ANNOTATION_PT: Final[float] = 9.0
 DENSE_PT: Final[float] = 7.5
 PANEL_LETTER_PT: Final[float] = 12.0
+PANEL_TITLE_PT: Final[float] = 9.5
+PANEL_TITLE_GAP_IN: Final[float] = 0.09
+PANEL_LETTER_TO_TITLE_IN: Final[float] = 0.21
 SINGLE_POINT_MS: Final[float] = 5.5
 
 # ---------------------------------------------------------------------------
@@ -252,19 +255,28 @@ def series_style(
     *,
     dtype: str | None = None,
     backend: str | None = None,
+    device: str | None = None,
 ) -> dict[str, object]:
     """Return explicit ``{color, linestyle, marker, markerfacecolor, markeredgecolor, markeredgewidth, label}`` kwargs."""
     base_label = impl_label(key)
     k = key.strip().lower()
     b = "" if backend is None else backend.strip().lower()
-    suffix_parts: list[str] = []
-    if b == "numpy" or "numpy" in k:
-        suffix_parts.append("NumPy")
-    elif canonical_impl(key) == "jamica" and ("jax" in k or b == "jax"):
-        suffix_parts.append("JAX")
-    if is_mixed_precision(key, dtype=dtype):
-        suffix_parts.append("mixed")
-    label = f"{base_label} ({', '.join(suffix_parts)})" if suffix_parts else base_label
+    mixed = is_mixed_precision(key, dtype=dtype)
+    if canonical_impl(key) == "jamica":
+        is_numpy = b == "numpy" or "numpy" in k
+        eng = "NumPy" if is_numpy else "JAX"
+        dev_str = "" if device is None else device.strip()
+        qualifiers: list[str] = []
+        if dev_str:
+            qualifiers.append(dev_str)
+        if mixed:
+            qualifiers.append("mixed")
+        if qualifiers:
+            label = f"{base_label} {eng} ({', '.join(qualifiers)})"
+        else:
+            label = f"{base_label} {eng}"
+    else:
+        label = f"{base_label} (mixed)" if mixed else base_label
     return {
         "color": impl_color(key),
         "linestyle": precision_linestyle(key, dtype=dtype),
@@ -421,6 +433,165 @@ def panel_label(
         color=INK,
         annotation_clip=False,
     )
+
+
+def _unpack_panel_cell(
+    cell: object, auto_index: int
+) -> tuple[str, str, list[Axes], bool]:
+    """Normalise a grid cell into ``(letter, title, axes_list, clear_first_title)``."""
+    if (
+        isinstance(cell, tuple)
+        and len(cell) == 3
+        and isinstance(cell[0], str)
+        and isinstance(cell[1], str)
+    ):
+        letter, title, raw_axes = cell
+        axes_list = [raw_axes] if isinstance(raw_axes, Axes) else list(raw_axes)
+        return letter, title, axes_list, False
+    axes_list = [cell] if isinstance(cell, Axes) else list(cell)  # type: ignore[arg-type]
+    letter = chr(ord("A") + auto_index)
+    title = axes_list[0].get_title().strip() if axes_list else ""
+    return letter, title, axes_list, True
+
+
+def add_panel_letters(
+    fig: Figure,
+    axes_by_row_col: Sequence[Sequence[object]],
+    *,
+    title_gap_in: float = PANEL_TITLE_GAP_IN,
+    letter_to_title_in: float = PANEL_LETTER_TO_TITLE_IN,
+) -> list[tuple[object, object | None]]:
+    """Place bold 12 pt panel letters and one-line titles uniformly across a figure.
+
+    Called *after* all plotting and legend setup. Measures tight bounding boxes
+    (including y-axis labels and tick labels) via ``fig.canvas.draw()``:
+
+    * Every panel letter in column ``c`` aligns to the minimum tight-bbox left
+      edge ``x0`` across all rows in column ``c``.
+    * Every panel letter and title in row ``r`` shares the same baseline placed
+      ``title_gap_in`` inches above the maximum tight-bbox top edge ``y1`` in
+      row ``r``.
+    * Letter (12 pt bold ``INK``) and title (9.5 pt bold ``INK``) sit on one
+      line separated by a fixed physical offset ``letter_to_title_in`` inches.
+
+    Each non-``None`` entry in ``axes_by_row_col`` may be:
+      * a single ``Axes``,
+      * a sequence of ``Axes`` (multi-axis panel, e.g. 2x2 scatter or 3x6 topomap), or
+      * a ``(letter, title, ax_or_axes)`` 3-tuple.
+    """
+    n_rows = len(axes_by_row_col)
+    n_cols = max((len(row) for row in axes_by_row_col), default=0)
+
+    parsed: dict[tuple[int, int], tuple[str, str, list[Axes], bool]] = {}
+    auto_idx = 0
+    for r_idx, row in enumerate(axes_by_row_col):
+        for c_idx, cell in enumerate(row):
+            if cell is None:
+                continue
+            letter, title, axes_list, clear_first = _unpack_panel_cell(cell, auto_idx)
+            auto_idx += 1
+            if axes_list:
+                parsed[(r_idx, c_idx)] = (letter, title, axes_list, clear_first)
+
+    if not parsed:
+        return []
+
+    # When constrained_layout is active, reserve one title-line of headroom
+    # above each cell before freezing the layout engine so clearing titles does
+    # not collapse inter-row whitespace.
+    saved_titles: dict[Axes, str] = {}
+    if fig.get_layout_engine() is not None:
+        for _, title, axes_list, clear_first in parsed.values():
+            first_ax = axes_list[0]
+            if clear_first or not first_ax.get_title().strip():
+                saved_titles[first_ax] = first_ax.get_title()
+                first_ax.set_title(" ", fontsize=PANEL_LETTER_PT, pad=8)
+        fig.canvas.draw()
+        fig.set_layout_engine("none")
+        for ax, orig_title in saved_titles.items():
+            ax.set_title(orig_title)
+
+    # Clear axes titles that are being lifted onto the unified letter+title line.
+    for _, _, axes_list, clear_first in parsed.values():
+        if clear_first:
+            axes_list[0].set_title("")
+
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    fig_w, fig_h = fig.get_size_inches()
+    dpi = float(fig.dpi)
+
+    cell_boxes_in: dict[tuple[int, int], tuple[float, float, float, float]] = {}
+    for key, (_, _, axes_list, _) in parsed.items():
+        x0s: list[float] = []
+        y0s: list[float] = []
+        x1s: list[float] = []
+        y1s: list[float] = []
+        for ax in axes_list:
+            if not ax.get_visible():
+                continue
+            tight = ax.get_tightbbox(renderer)
+            win = ax.get_window_extent(renderer)
+            if tight is not None:
+                x0s.append(min(tight.x0, win.x0) / dpi)
+                y0s.append(min(tight.y0, win.y0) / dpi)
+                x1s.append(max(tight.x1, win.x1) / dpi)
+                y1s.append(max(tight.y1, win.y1) / dpi)
+            else:
+                x0s.append(win.x0 / dpi)
+                y0s.append(win.y0 / dpi)
+                x1s.append(win.x1 / dpi)
+                y1s.append(win.y1 / dpi)
+            if ax.yaxis.label.get_text().strip():
+                yl_box = ax.yaxis.label.get_window_extent(renderer)
+                x0s.append(yl_box.x0 / dpi)
+                y1s.append(yl_box.y1 / dpi)
+        if x0s:
+            cell_boxes_in[key] = (min(x0s), min(y0s), max(x1s), max(y1s))
+
+    col_x0_in: dict[int, float] = {}
+    for c_idx in range(n_cols):
+        xs = [cell_boxes_in[(r, c_idx)][0] for r in range(n_rows) if (r, c_idx) in cell_boxes_in]
+        if xs:
+            col_x0_in[c_idx] = min(xs)
+
+    row_y1_in: dict[int, float] = {}
+    for r_idx in range(n_rows):
+        ys = [cell_boxes_in[(r_idx, c)][3] for c in range(n_cols) if (r_idx, c) in cell_boxes_in]
+        if ys:
+            row_y1_in[r_idx] = max(ys)
+
+    placed: list[tuple[object, object | None]] = []
+    for (r_idx, c_idx), (letter, title, _, _) in sorted(parsed.items()):
+        if c_idx not in col_x0_in or r_idx not in row_y1_in:
+            continue
+        x_letter = col_x0_in[c_idx] / fig_w
+        y_line = (row_y1_in[r_idx] + title_gap_in) / fig_h
+        t_let = fig.text(
+            x_letter,
+            y_line,
+            letter,
+            fontsize=PANEL_LETTER_PT,
+            fontweight="bold",
+            color=INK,
+            ha="left",
+            va="bottom",
+        )
+        t_tit = None
+        if title:
+            x_title = (col_x0_in[c_idx] + letter_to_title_in) / fig_w
+            t_tit = fig.text(
+                x_title,
+                y_line,
+                title,
+                fontsize=PANEL_TITLE_PT,
+                fontweight="bold",
+                color=INK,
+                ha="left",
+                va="bottom",
+            )
+        placed.append((t_let, t_tit))
+    return placed
 
 
 def save_figure_pair(fig: Figure, out_dir: Path, stem: str) -> tuple[Path, Path]:

@@ -27,9 +27,9 @@ if str(_FIG_DIR) not in sys.path:
 
 from _paths import add_path_args, configure_paths, study_agg
 from style import (
+    add_panel_letters,
     apply_publication_style,
     figure_grid,
-    panel_label,
     save_figure_pair,
     series_style,
 )
@@ -93,14 +93,15 @@ def render_iter_curve(panels: list[tuple[str, dict[str, dict[int, float]]]], out
     with apply_publication_style():
         fig, axes = figure_grid(n_rows, n_cols, width="double", panel_height_in=2.85)
         flat = axes.ravel()
-        seen_labels: dict[str, object] = {}
+        panel_grid: list[list[object]] = [[None for _ in range(n_cols)] for _ in range(n_rows)]
         for idx, (title, impl_map) in enumerate(panels):
             ax = flat[idx]
+            dev = "GPU" if "GPU" in title.upper() else ("CPU" if "CPU" in title.upper() else None)
             for impl, pts in sorted(impl_map.items()):
                 xs = sorted(pts)
                 ys = [pts[x] for x in xs]
-                st = series_style(impl)
-                (line,) = ax.plot(
+                st = series_style(impl, device=dev)
+                ax.plot(
                     xs,
                     ys,
                     color=st["color"],
@@ -111,15 +112,13 @@ def render_iter_curve(panels: list[tuple[str, dict[str, dict[int, float]]]], out
                     markeredgewidth=st["markeredgewidth"],
                     label=st["label"],
                 )
-                seen_labels.setdefault(str(st["label"]), line)
-            ax.set_title(title)
             ax.set_xlabel("Iterations")
             ax.set_ylabel("Fit time (s)")
-            panel_label(ax, chr(ord("A") + idx))
+            ax.legend(frameon=False, loc="upper left", fontsize=8.0)
+            panel_grid[idx // n_cols][idx % n_cols] = (chr(ord("A") + idx), title, ax)
         for j in range(len(panels), len(flat)):
             flat[j].set_visible(False)
-        if seen_labels:
-            fig.legend(list(seen_labels.values()), list(seen_labels.keys()), loc="outside lower center", ncol=3, frameon=False)
+        add_panel_letters(fig, panel_grid)
         return save_figure_pair(fig, out_dir, stem)
 
 
