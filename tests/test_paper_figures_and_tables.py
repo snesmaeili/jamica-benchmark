@@ -1264,3 +1264,61 @@ def test_new_script_numpy_cpu_table_and_fail_closed(synthetic_archive: Path, tmp
     # Fail closed on missing summary CSV
     with pytest.raises(FileNotFoundError):
         mod.main(["--results-root", str(tmp_path / "empty_root"), "--out", str(tmp_path / "out_empty_np")])
+
+
+def test_build_archive_manifest_study_md_records_figures_commit(tmp_path: Path) -> None:
+    """STUDY.md template records 'Figures built from' from CLI or spec without fabricating a SHA."""
+    from scripts.paper import build_archive_manifest as bam
+
+    archive_root = tmp_path / "archive"
+    _write_json(archive_root / "fir/sweep_cpu/res.json", {"benchmark_commit": "5c5f5dc"})
+    studies_json = tmp_path / "studies.json"
+    studies_json.write_text(
+        json.dumps([
+            {
+                "study": "block_sweep_cpu",
+                "summary": "CPU block sweep",
+                "clusters": ["fir"],
+                "job_ids": ["8771813"],
+                "jamica_commit": "0820572",
+                "benchmark_commits": ["5c5f5dc"],
+                "settings": {"n_iter": 250},
+            },
+            {
+                "study": "realeeg",
+                "summary": "Real EEG benchmark",
+                "clusters": ["tamia", "fir"],
+                "job_ids": ["906756"],
+                "jamica_commit": "0820572",
+                "benchmark_commits": ["5c5f5dc"],
+                "figures_commit": "deadbeef1234",
+                "settings": {"n_iter": 3000},
+            },
+        ]),
+        encoding="utf-8",
+    )
+
+    # 1. With CLI --figures-commit (per-study figures_commit overrides CLI; others inherit CLI)
+    res_with_cli = tmp_path / "results_cli"
+    assert bam.main([
+        "--root", str(archive_root),
+        "--out-manifest", str(tmp_path / "MANIFEST_cli.tsv"),
+        "--studies-json", str(studies_json),
+        "--study-results-root", str(res_with_cli),
+        "--figures-commit", "568a0397353f",
+    ]) == 0
+    md_cpu = (res_with_cli / "block_sweep_cpu/STUDY.md").read_text(encoding="utf-8")
+    md_real = (res_with_cli / "realeeg/STUDY.md").read_text(encoding="utf-8")
+    assert "- **Figures built from:** `568a0397353f`" in md_cpu
+    assert "- **Figures built from:** `deadbeef1234`" in md_real
+
+    # 2. Without CLI --figures-commit (omitted study defaults cleanly without fabricating a SHA)
+    res_no_cli = tmp_path / "results_nocli"
+    assert bam.main([
+        "--root", str(archive_root),
+        "--out-manifest", str(tmp_path / "MANIFEST_nocli.tsv"),
+        "--studies-json", str(studies_json),
+        "--study-results-root", str(res_no_cli),
+    ]) == 0
+    md_cpu_default = (res_no_cli / "block_sweep_cpu/STUDY.md").read_text(encoding="utf-8")
+    assert "- **Figures built from:** (not yet built)" in md_cpu_default
