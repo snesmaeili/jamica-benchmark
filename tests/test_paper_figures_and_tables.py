@@ -348,14 +348,14 @@ def synthetic_archive(tmp_path: Path) -> Path:
                 "seeds": [0, 1, 2, 3, 4],
                 "max_iter": 500,
                 "relative_ll_difference_pct": {
-                    "median": 1.562e-4,
-                    "min": 6.332e-5,
-                    "max": 1.268e-3,
+                    "median": 2.45e-4,
+                    "min": 8.10e-5,
+                    "max": 9.30e-4,
                 },
                 "worst_row_correlation": {
-                    "median": 0.99999527,
-                    "min": 0.99906766,
-                    "max": 0.999999997,
+                    "median": 0.9999821,
+                    "min": 0.9994120,
+                    "max": 0.9999985,
                 },
                 "all_passed": True,
                 "sources": [f"fixture/free_init_K3_newton_seed{i}.json" for i in range(5)],
@@ -424,12 +424,24 @@ def synthetic_archive(tmp_path: Path) -> Path:
         ("fastica", "FastICA", 200, "converged", 0.82),
     ]
     matched_rows = []
-    for src_idx in range(32):
-        difficulty = 0.0 if src_idx < 29 else 0.14
-        for m_key, _, _, _, base_r in topo_methods:
-            val = float(np.clip(base_r - difficulty + rng.normal(0.0, 0.03), 0.35, 0.999))
-            matched_rows.append({"planted_source_index": src_idx, "method": m_key, "abs_r": round(val, 5)})
-    _write_csv(topo_dir / "matched_topographies.csv", ["planted_source_index", "method", "abs_r"], matched_rows)
+    for seed_idx in range(1, 21):
+        data_seed = seed_idx * 101
+        seed_shift = float(rng.normal(0.0, 0.008))
+        for src_idx in range(32):
+            difficulty = 0.0 if src_idx < 29 else 0.14
+            for m_key, _, _, _, base_r in topo_methods:
+                val = float(np.clip(base_r + seed_shift - difficulty + rng.normal(0.0, 0.025), 0.35, 0.998))
+                matched_rows.append({
+                    "data_seed": data_seed,
+                    "planted_source_index": src_idx,
+                    "method": m_key,
+                    "abs_r": round(val, 5),
+                })
+    _write_csv(
+        topo_dir / "matched_topographies.csv",
+        ["data_seed", "planted_source_index", "method", "abs_r"],
+        matched_rows,
+    )
     _write_csv(
         topo_dir / "topography_recovery_summary.csv",
         ["method", "median_abs_r"],
@@ -520,17 +532,53 @@ def synthetic_archive(tmp_path: Path) -> Path:
     mem_table_rows.append({"implementation": "amica_python_jax", "device": "cpu", "peak_rss_gb": 12.4, "peak_vram_gb": ""})
     _write_csv(results / "memory_pairs/aggregated/mem_comparison_table.csv", ["implementation", "device", "peak_rss_gb", "peak_vram_gb"], mem_table_rows)
 
+    ic_per_run_rows = []
+    ic_slope_rows = []
+    # Three synthetic recordings spanning all three benchmark cohorts (purely synthetic FIXTURE numbers)
+    for ds_id, subj_id, n_c, n_s, scale in [
+        ("ds004505", "sub-01", 64, 700000, 1.00),
+        ("ds004504", "sub-037", 15, 180000, 0.14),
+        ("ds004621", "sub-01", 64, 175000, 0.32),
+    ]:
+        for dev, impl, dtype, n_pts, base_t, base_rss, base_vram, d_ll, w_r in [
+            ("cpu", "amica_python_jax", "float64", 4, 180.0, 2.2, "", 0.0, 1.0),
+            ("cpu", "amica_python_jax_chunked", "float64", 4, 120.0, 1.4, "", 2.0e-6, 0.9999),
+            ("cpu", "amica_python_jax_mixed", "mixed", 4, 55.0, 1.1, "", 5.0e-5, 0.9995),
+            ("cpu", "fortran_amica17", "float64", 4, 150.0, 1.8, "", 1.0e-5, 0.9998),
+            ("cpu", "pyamica_torch", "float64", 4, 290.0, 2.9, "", 1.0e-4, 0.9994),
+            ("cpu", "scott_huberty_torch", "float64", 3, 340.0, 3.3, "", 2.0e-4, 0.9988),
+            ("cpu", "pamica_torch", "float64", 4, 370.0, 3.5, "", 3.0e-4, 0.9985),
+            ("gpu", "amica_python_jax_chunked", "float64", 4, 18.0, 1.5, 2.4, 1.0e-5, 0.9999),
+            ("gpu", "amica_python_jax_mixed", "mixed", 4, 12.0, 1.4, 1.7, 4.0e-5, 0.9996),
+            ("gpu", "scott_huberty_torch", "float64", 4, 48.0, 2.1, 3.6, 2.0e-4, 0.9989),
+        ]:
+            t1000 = round(base_t * scale, 2)
+            t100 = round(t1000 * 0.12, 2)
+            ms_it = round((t1000 - t100) / 900.0 * 1000.0, 2)
+            ic_per_run_rows.append({
+                "device": dev, "dataset": ds_id, "subject": subj_id,
+                "n_components": n_c, "n_samples": n_s, "n_iter": 100,
+                "implementation": impl, "fit_time_s": t100, "peak_rss_gb": base_rss, "ll_final": -1.1,
+            })
+            ic_per_run_rows.append({
+                "device": dev, "dataset": ds_id, "subject": subj_id,
+                "n_components": n_c, "n_samples": n_s, "n_iter": 1000,
+                "implementation": impl, "fit_time_s": t1000, "peak_rss_gb": base_rss, "ll_final": -1.0,
+            })
+            ic_slope_rows.append({
+                "device": dev, "dataset": ds_id, "subject": subj_id,
+                "implementation": impl, "dtype": dtype, "n_points": n_pts,
+                "headline_iter": 1000, "headline_fit_time_s": t1000,
+                "ms_per_iter_ols": ms_it, "startup_s_ols": round(t100 * 0.2, 2),
+                "peak_rss_gb": base_rss, "gnu_time_max_rss_gb": base_rss,
+                "peak_vram_gb": base_vram, "nvml_peak_vram_gb": base_vram,
+                "ll_final": round(-1.0 - d_ll, 6),
+                "abs_ll_diff_vs_ref": d_ll, "worst_matched_corr_vs_ref": w_r,
+            })
     _write_csv(
         results / "iter_curve/aggregated/iter_curve_per_run.csv",
         ["device", "dataset", "subject", "n_components", "n_samples", "n_iter", "implementation", "fit_time_s", "peak_rss_gb", "ll_final"],
-        [
-            {"device": "cpu", "dataset": "ds004505", "subject": "sub-01", "n_components": 64, "n_samples": 785328, "n_iter": 100, "implementation": "amica_python_jax", "fit_time_s": 12.0, "peak_rss_gb": 2.0, "ll_final": -1.1},
-            {"device": "cpu", "dataset": "ds004505", "subject": "sub-01", "n_components": 64, "n_samples": 785328, "n_iter": 1000, "implementation": "amica_python_jax", "fit_time_s": 102.0, "peak_rss_gb": 2.0, "ll_final": -1.0},
-            {"device": "cpu", "dataset": "ds004505", "subject": "sub-01", "n_components": 64, "n_samples": 785328, "n_iter": 100, "implementation": "pyamica_torch", "fit_time_s": 25.0, "peak_rss_gb": 2.8, "ll_final": -1.1},
-            {"device": "cpu", "dataset": "ds004505", "subject": "sub-01", "n_components": 64, "n_samples": 785328, "n_iter": 1000, "implementation": "pyamica_torch", "fit_time_s": 215.0, "peak_rss_gb": 2.8, "ll_final": -1.0},
-            {"device": "gpu", "dataset": "ds004505", "subject": "sub-01", "n_components": 64, "n_samples": 785328, "n_iter": 100, "implementation": "amica_python_jax_chunked", "fit_time_s": 4.0, "peak_rss_gb": 1.5, "ll_final": -1.1},
-            {"device": "gpu", "dataset": "ds004505", "subject": "sub-01", "n_components": 64, "n_samples": 785328, "n_iter": 1000, "implementation": "amica_python_jax_chunked", "fit_time_s": 22.0, "peak_rss_gb": 1.5, "ll_final": -1.0},
-        ],
+        ic_per_run_rows,
     )
     _write_csv(
         results / "iter_curve/aggregated/iter_curve_slopes.csv",
@@ -540,13 +588,7 @@ def synthetic_archive(tmp_path: Path) -> Path:
             "peak_rss_gb", "gnu_time_max_rss_gb", "peak_vram_gb", "nvml_peak_vram_gb",
             "ll_final", "abs_ll_diff_vs_ref", "worst_matched_corr_vs_ref",
         ],
-        [
-            {"device": "cpu", "dataset": "ds004505", "subject": "sub-01", "implementation": "amica_python_jax", "dtype": "float64", "n_points": 4, "headline_iter": 1000, "headline_fit_time_s": 102.0, "ms_per_iter_ols": 100.0, "startup_s_ols": 2.0, "peak_rss_gb": 2.0, "gnu_time_max_rss_gb": 2.0, "peak_vram_gb": "", "nvml_peak_vram_gb": "", "ll_final": -1.0, "abs_ll_diff_vs_ref": 0.0, "worst_matched_corr_vs_ref": 1.0},
-            {"device": "cpu", "dataset": "ds004505", "subject": "sub-01", "implementation": "pyamica_torch", "dtype": "float64", "n_points": 4, "headline_iter": 1000, "headline_fit_time_s": 215.0, "ms_per_iter_ols": 211.0, "startup_s_ols": 4.0, "peak_rss_gb": 2.8, "gnu_time_max_rss_gb": 2.8, "peak_vram_gb": "", "nvml_peak_vram_gb": "", "ll_final": -1.0001, "abs_ll_diff_vs_ref": 1.0e-4, "worst_matched_corr_vs_ref": 0.9994},
-            {"device": "cpu", "dataset": "ds004505", "subject": "sub-01", "implementation": "scott_huberty_torch", "dtype": "float64", "n_points": 3, "headline_iter": 1000, "headline_fit_time_s": 310.0, "ms_per_iter_ols": 305.0, "startup_s_ols": 5.0, "peak_rss_gb": 3.2, "gnu_time_max_rss_gb": 3.2, "peak_vram_gb": "", "nvml_peak_vram_gb": "", "ll_final": -1.0002, "abs_ll_diff_vs_ref": 2.0e-4, "worst_matched_corr_vs_ref": 0.9988},
-            {"device": "cpu", "dataset": "ds004505", "subject": "sub-01", "implementation": "fortran_amica17", "dtype": "float64", "n_points": 4, "headline_iter": 1000, "headline_fit_time_s": 190.0, "ms_per_iter_ols": 188.0, "startup_s_ols": 2.0, "peak_rss_gb": 1.9, "gnu_time_max_rss_gb": 1.9, "peak_vram_gb": "", "nvml_peak_vram_gb": "", "ll_final": -1.00001, "abs_ll_diff_vs_ref": 1.0e-5, "worst_matched_corr_vs_ref": 0.9999},
-            {"device": "gpu", "dataset": "ds004505", "subject": "sub-01", "implementation": "amica_python_jax_chunked", "dtype": "float64", "n_points": 4, "headline_iter": 1000, "headline_fit_time_s": 22.0, "ms_per_iter_ols": 20.0, "startup_s_ols": 2.0, "peak_rss_gb": 1.5, "gnu_time_max_rss_gb": 1.5, "peak_vram_gb": 2.4, "nvml_peak_vram_gb": 3.5, "ll_final": -1.00001, "abs_ll_diff_vs_ref": 1.0e-5, "worst_matched_corr_vs_ref": 0.9999},
-        ],
+        ic_slope_rows,
     )
 
     # 5) multimodel (ALL 4 real-EEG datasets + BOTH phase surrogates + synthetic_summary.json + DEMO_NPZ for 6-panel Fig 5!)
@@ -891,7 +933,9 @@ def test_make_main_figures_runs_original_manuscript_functions(synthetic_archive:
         "supplementary_figure1",
     }
     assert len(stats["figure2"]["known_topography_recovery"]) == 5
-    assert stats["figure2"]["known_topography_recovery"]["amica_3000"]["n"] == 32
+    assert stats["figure2"]["known_topography_recovery"]["amica_3000"]["n_seeds"] == 20
+    assert stats["figure2"]["known_topography_recovery"]["amica_3000"]["display_name"] == "jamica, 3,000 iterations"
+    assert stats["figure2"]["known_topography_recovery"]["extended_infomax"]["display_name"] == "extended Infomax"
     assert list(stats["figure4"]["deployment_runtime"].keys()) == [
         "AMICA-Python (JAX-GPU, mixed)",
         "AMICA-Python (JAX-GPU)",
@@ -956,13 +1000,32 @@ def test_make_figure2_missing_parity_column_fails_closed(synthetic_archive: Path
 
     # 2. Drop a required key from fig2_reference_evidence.json
     ev_path = mod.REFERENCE_EVIDENCE
-    ev_obj = json.loads(ev_path.read_text(encoding="utf-8"))
+    orig_ev = ev_path.read_text(encoding="utf-8")
+    ev_obj = json.loads(orig_ev)
     del ev_obj["panel_a"][0]["worst_row_correlation"]
     ev_path.write_text(json.dumps(ev_obj), encoding="utf-8")
     with pytest.raises(KeyError) as exc_key:
         mod.make_figure2_reference()
     assert str(ev_path) in str(exc_key.value)
     assert "worst_row_correlation" in str(exc_key.value)
+    ev_path.write_text(orig_ev, encoding="utf-8")
+
+    # 3. Panel C fails closed when data_seed is missing or fewer than 20 seeds are present
+    matched_path = mod.FIG2_TOPOGRAPHY_MATCHED
+    orig_matched = matched_path.read_text(encoding="utf-8")
+    # 3a. Missing data_seed column
+    lines_m = orig_matched.splitlines()
+    no_seed = "\n".join(",".join(r.split(",")[1:]) for r in lines_m) + "\n"
+    matched_path.write_text(no_seed, encoding="utf-8")
+    with pytest.raises(KeyError, match="data_seed"):
+        mod.make_figure2_reference()
+    # 3b. Fewer than 20 seeds (only 1 seed)
+    header_m = lines_m[0]
+    one_seed_rows = [r for r in lines_m[1:] if r.startswith("101,")]
+    matched_path.write_text("\n".join([header_m, *one_seed_rows]) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="20 seeds"):
+        mod.make_figure2_reference()
+    matched_path.write_text(orig_matched, encoding="utf-8")
 
 
 def test_make_main_figures_rebind_paths_all_under_results_root(tmp_path: Path) -> None:
@@ -1029,10 +1092,28 @@ def test_make_main_figures_rebind_paths_all_under_results_root(tmp_path: Path) -
 
 
 def test_fig1_workflow_and_empirical_densities(synthetic_archive: Path, tmp_path: Path) -> None:
+    # Deprecated standalone make_amica_fig1.py must be deleted (Decision 29)
+    assert not (FIG_DIR / "make_amica_fig1.py").exists()
+
     out_dir = tmp_path / "out_fig1"
-    m_svg = _load_script(FIG_DIR / "make_amica_fig1.py", "_test_make_amica_fig1")
-    svg_path = m_svg.main(["--results-root", str(synthetic_archive), "--out", str(out_dir)])
-    assert svg_path.is_file() and "<svg" in svg_path.read_text(encoding="utf-8")
+    mmf = _load_script(FIG_DIR / "make_main_figures.py", "_test_fig1_main")
+    mmf._rebind_paths(synthetic_archive, out_dir)
+    mmf.make_figure1()
+    for ext in ("pdf", "png", "svg"):
+        p = out_dir / f"fig_amica_workflow.{ext}"
+        assert p.is_file() and p.stat().st_size > 0, f"Missing {p.name}"
+    svg_text = (out_dir / "fig_amica_workflow.svg").read_text(encoding="utf-8")
+    assert "<svg" in svg_text
+    # Forbidden titles/sentences from old Figure 1 and make_amica_fig1.py
+    for banned in (
+        "increasing scope + confidence",
+        "Generative AMICA model",
+        "Optimisation path",
+        "Validation ladder",
+        "Software architecture",
+        "model h",
+    ):
+        assert banned not in svg_text, f"Unexpected removed text in Figure 1 SVG: {banned!r}"
 
     m_emp = _load_script(FIG_DIR / "extract_fig1_empirical_densities.py", "_test_extract_fig1")
     m_emp.main(["--results-root", str(synthetic_archive), "--out", str(out_dir)])
@@ -1096,6 +1177,10 @@ def test_all_rewired_table_scripts(synthetic_archive: Path, tmp_path: Path) -> N
     cross_tex = (out_dir / "tab_cross_implementation.tex").read_text(encoding="utf-8")
     assert r"\label{tab:cross-implementation}" in cross_tex
     assert "AMICA-Python (PyTorch)" in cross_tex and r"\texttt{jamica}" in cross_tex
+    assert "Table tennis sub-01" not in cross_tex  # no hardcoded single-recording caption
+    for cohort_name in ("Table tennis", "Eyes-closed rest", "Eyes-open rest"):
+        assert cohort_name in cross_tex, f"Missing recording block for {cohort_name!r}"
+    assert "sub-037" in cross_tex
 
     ds_tex = (out_dir / "tab_datasets_configs.tex").read_text(encoding="utf-8")
     assert r"\label{tab:datasets-configs}" in ds_tex
@@ -1143,24 +1228,44 @@ def test_fail_closed_on_missing_columns_or_empty_dataset(synthetic_archive: Path
     with pytest.raises(KeyError, match="kappa_effective"):
         mtd.main(["--results-root", str(bad_ds_root), "--out", str(tmp_path / "out_mtd"), "--write"])
 
-    # 4) make_tab_cross_implementation.py fails closed when peak_rss_gb column is missing
+    # 4) make_tab_cross_implementation.py fails closed when peak_rss_gb or dataset/subject is missing
     bad_ci_root = tmp_path / "bad_ci_root"
     _write_csv(
         bad_ci_root / "results/iter_curve/aggregated/iter_curve_slopes.csv",
-        ["device", "implementation", "n_points", "headline_iter", "headline_fit_time_s",
+        ["dataset", "subject", "device", "implementation", "n_points", "headline_iter", "headline_fit_time_s",
          "ms_per_iter_ols", "gnu_time_max_rss_gb", "peak_vram_gb", "abs_ll_diff_vs_ref", "worst_matched_corr_vs_ref"],
-        [{"device": "cpu", "implementation": "amica_python_jax", "n_points": 4, "headline_iter": 1000,
-          "headline_fit_time_s": 100.0, "ms_per_iter_ols": 98.0, "gnu_time_max_rss_gb": 2.0,
-          "peak_vram_gb": "", "abs_ll_diff_vs_ref": 0.0, "worst_matched_corr_vs_ref": 1.0}],
+        [{"dataset": "ds004505", "subject": "sub-01", "device": "cpu", "implementation": "amica_python_jax",
+          "n_points": 4, "headline_iter": 1000, "headline_fit_time_s": 100.0, "ms_per_iter_ols": 98.0,
+          "gnu_time_max_rss_gb": 2.0, "peak_vram_gb": "", "abs_ll_diff_vs_ref": 0.0, "worst_matched_corr_vs_ref": 1.0}],
     )
     _write_csv(
         bad_ci_root / "results/iter_curve/aggregated/iter_curve_per_run.csv",
-        ["device", "implementation", "n_components", "n_samples"],
-        [{"device": "cpu", "implementation": "amica_python_jax", "n_components": 64, "n_samples": 785328}],
+        ["dataset", "subject", "device", "implementation", "n_components", "n_samples"],
+        [{"dataset": "ds004505", "subject": "sub-01", "device": "cpu", "implementation": "amica_python_jax",
+          "n_components": 64, "n_samples": 700000}],
     )
     mtc = _load_script(FIG_DIR / "make_tab_cross_implementation.py", "_test_mtc_fail")
     with pytest.raises(KeyError, match="peak_rss_gb"):
         mtc.main(["--results-root", str(bad_ci_root), "--out", str(tmp_path / "out_mtc")])
+
+    # Missing dataset/subject column must also fail closed
+    bad_ci_nods = tmp_path / "bad_ci_nods"
+    _write_csv(
+        bad_ci_nods / "results/iter_curve/aggregated/iter_curve_slopes.csv",
+        ["device", "implementation", "n_points", "headline_iter", "headline_fit_time_s",
+         "ms_per_iter_ols", "peak_rss_gb", "peak_vram_gb", "abs_ll_diff_vs_ref", "worst_matched_corr_vs_ref"],
+        [{"device": "cpu", "implementation": "amica_python_jax", "n_points": 4, "headline_iter": 1000,
+          "headline_fit_time_s": 100.0, "ms_per_iter_ols": 98.0, "peak_rss_gb": 2.0,
+          "peak_vram_gb": "", "abs_ll_diff_vs_ref": 0.0, "worst_matched_corr_vs_ref": 1.0}],
+    )
+    _write_csv(
+        bad_ci_nods / "results/iter_curve/aggregated/iter_curve_per_run.csv",
+        ["dataset", "subject", "device", "implementation", "n_components", "n_samples"],
+        [{"dataset": "ds004505", "subject": "sub-01", "device": "cpu", "implementation": "amica_python_jax",
+          "n_components": 64, "n_samples": 700000}],
+    )
+    with pytest.raises(KeyError, match="dataset"):
+        mtc.main(["--results-root", str(bad_ci_nods), "--out", str(tmp_path / "out_mtc_nods")])
 
 
 # ---------------------------------------------------------------------------

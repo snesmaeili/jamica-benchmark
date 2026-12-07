@@ -476,68 +476,8 @@ def _arrow(
 # Figure 1: conceptual model, workflow, implementation, validation
 # ---------------------------------------------------------------------------
 def make_figure1() -> None:
+    """Build Figure 1: jamica architecture (Panel A) and empirical adaptive densities (Panel B)."""
     set_style()
-    fig, axes = plt.subplots(1, 2, figsize=(7.2, 3.15))
-    fig.subplots_adjust(
-        left=0.025,
-        right=0.985,
-        bottom=0.04,
-        top=0.87,
-        wspace=0.08,
-    )
-    for ax in axes.ravel():
-        ax.set_xlim(0, 1)
-        ax.set_ylim(0, 1)
-        ax.axis("off")
-        ax.add_patch(
-            FancyBboxPatch(
-                (0.005, 0.005),
-                0.99,
-                0.99,
-                boxstyle="round,pad=0.008,rounding_size=0.02",
-                facecolor="#FCFCFD",
-                edgecolor="#DADDE1",
-                linewidth=0.8,
-                zorder=-10,
-            )
-        )
-
-    # A: generative model and default density range
-    ax = axes[0]
-    ax.add_patch(Circle((0.075, 0.72), 0.050, facecolor="white", edgecolor=INK, linewidth=1.0))
-    ax.text(0.075, 0.72, r"$z_t$", ha="center", va="center", fontsize=8.7, color=INK)
-    ax.text(0.075, 0.635, r"$z_t\sim\mathrm{Cat}(\pi)$", ha="center", va="top", fontsize=pubstyle.DENSE_PT, color=GREY)
-    for dx, dy, alpha in [(0.018, 0.025, 0.45), (0.009, 0.012, 0.7), (0, 0, 1.0)]:
-        patch = FancyBboxPatch(
-            (0.19 + dx, 0.645 + dy),
-            0.225,
-            0.145,
-            boxstyle="round,pad=0.012,rounding_size=0.02",
-            facecolor="white",
-            edgecolor=pubstyle.impl_color("jamica"),
-            linewidth=0.9,
-            alpha=alpha,
-        )
-        ax.add_patch(patch)
-    ax.text(0.302, 0.742, "model h", ha="center", va="center", fontsize=8.2, fontweight="bold", color=INK)
-    ax.text(0.302, 0.687, r"$W^{(h)}, c^{(h)}, \pi^{(h)}$", ha="center", va="center", fontsize=pubstyle.DENSE_PT, color=INK)
-    _arrow(ax, (0.128, 0.72), (0.18, 0.72))
-    _arrow(ax, (0.43, 0.72), (0.475, 0.72))
-    rng = np.random.default_rng(7)
-    t = np.linspace(0, 1, 45)
-    for offset in (0.775, 0.72, 0.665):
-        y = offset + 0.018 * np.cumsum(rng.normal(size=t.size)) / np.sqrt(t.size)
-        ax.plot(0.475 + 0.13 * t, y, color=GREY, linewidth=0.9)
-    ax.text(0.54, 0.825, "sources", ha="center", fontsize=pubstyle.DENSE_PT, color=GREY)
-    _box(ax, (0.635, 0.64), 0.10, 0.16, r"$A^{(h)}$", fc="#E7EBF0", fontsize=9.5, weight="bold")
-    _arrow(ax, (0.61, 0.72), (0.625, 0.72))
-    _arrow(ax, (0.75, 0.72), (0.79, 0.72))
-    x1 = rng.normal(size=120)
-    x2 = 0.60 * x1 + rng.normal(scale=0.55, size=120)
-    ax.scatter(0.885 + 0.034 * x1, 0.72 + 0.034 * x2, s=3.0, color=pubstyle.impl_color("jamica"), alpha=0.38, linewidths=0)
-    ax.text(0.885, 0.83, r"observed $x_t$", ha="center", fontsize=7.5, fontweight="bold", color=INK)
-    ax.text(0.69, 0.575, r"$x_t=A^{(h)}s_t+c^{(h)}$", ha="center", fontsize=8.0, color=INK)
-    ax.text(0.055, 0.455, "Empirical adaptive densities", fontsize=8.2, fontweight="bold", color=INK)
     empirical = pd.read_csv(FIG1_EMPIRICAL_DENSITIES)
     _require_columns(
         empirical,
@@ -548,100 +488,159 @@ def make_figure1() -> None:
         empirical[["component", "mean_rho"]]
         .drop_duplicates()
         .sort_values("mean_rho")
+        .reset_index(drop=True)
     )
-    for index, row in enumerate(components.itertuples(index=False)):
-        inset = ax.inset_axes([0.055 + 0.31 * index, 0.085, 0.27, 0.265])
-        values = empirical[empirical.component == row.component]
-        width = float(np.median(np.diff(values.activation)))
-        inset.bar(
-            values.activation,
-            np.clip(values.empirical_density, 1e-4, None),
+    if components.empty:
+        raise ValueError(f"{FIG1_EMPIRICAL_DENSITIES}: no empirical density components found")
+
+    jamica_blue = pubstyle.impl_color("jamica")
+    fig = plt.figure(figsize=(7.2, 4.75))
+    outer = fig.add_gridspec(
+        2,
+        1,
+        left=0.095,
+        right=0.985,
+        bottom=0.11,
+        top=0.94,
+        height_ratios=[1.05, 1.0],
+        hspace=0.40,
+    )
+
+    # Panel A: jamica architecture diagram (box labels <= 4 words; Decision-20 notation D, m)
+    ax_a = fig.add_subplot(outer[0, 0])
+    ax_a.set_xlim(0.0, 1.0)
+    ax_a.set_ylim(0.0, 1.0)
+    ax_a.axis("off")
+
+    # Left column: inputs
+    in_x, in_w, in_h = 0.015, 0.175, 0.21
+    for label, y0 in (("NumPy array", 0.72), ("MNE Raw", 0.40), ("MNE Epochs", 0.08)):
+        _box(ax_a, (in_x, y0), in_w, in_h, label, fc="#F4F7FB", ec=INK, fontsize=7.6, weight="bold")
+        _arrow(ax_a, (in_x + in_w + 0.008, y0 + in_h / 2.0), (0.242, 0.50), color=INK, lw=0.95)
+
+    # Center container: shared AMICA EM core, block-wise E-step, and three backends
+    ax_a.add_patch(
+        FancyBboxPatch(
+            (0.252, 0.045),
+            0.470,
+            0.910,
+            boxstyle="round,pad=0.010,rounding_size=0.025",
+            facecolor="#FAFCFF",
+            edgecolor="#B9C5D4",
+            linewidth=0.95,
+            linestyle="--",
+            zorder=1,
+        )
+    )
+    _box(
+        ax_a,
+        (0.280, 0.715),
+        0.414,
+        0.195,
+        r"AMICA EM ($D$, $m$)",
+        fc="#EAF3FD",
+        ec=jamica_blue,
+        fontsize=8.2,
+        weight="bold",
+        text_color=INK,
+    )
+    _box(
+        ax_a,
+        (0.280, 0.425),
+        0.210,
+        0.185,
+        "Block-wise E-step",
+        fc=pubstyle.SURFACE,
+        ec=jamica_blue,
+        fontsize=7.6,
+        weight="bold",
+        text_color=INK,
+    )
+    _box(
+        ax_a,
+        (0.530, 0.425),
+        0.164,
+        0.185,
+        r"Block size $B$",
+        fc="#F4F7FB",
+        ec=pubstyle.INK_MUTED,
+        fontsize=7.5,
+        weight="normal",
+        text_color=INK,
+    )
+    _arrow(ax_a, (0.525, 0.5175), (0.495, 0.5175), color=pubstyle.INK_SECONDARY, lw=0.9)
+    _arrow(ax_a, (0.385, 0.708), (0.385, 0.618), color=jamica_blue, lw=0.9)
+
+    backend_specs = [
+        ("JAX GPU", 0.278, jamica_blue, "#EAF3FD"),
+        ("JAX CPU", 0.430, jamica_blue, pubstyle.SURFACE),
+        ("NumPy CPU", 0.582, pubstyle.INK_SECONDARY, pubstyle.SURFACE),
+    ]
+    # Clean distributor line from Block-wise E-step down to all three backends
+    ax_a.plot([0.385, 0.385], [0.413, 0.358], color=pubstyle.INK_SECONDARY, linewidth=0.9, zorder=2)
+    ax_a.plot([0.335, 0.639], [0.358, 0.358], color=pubstyle.INK_SECONDARY, linewidth=0.9, zorder=2)
+    for label, bx, ec_col, fc_col in backend_specs:
+        _box(ax_a, (bx, 0.105), 0.114, 0.185, label, fc=fc_col, ec=ec_col, fontsize=7.5, weight="bold", text_color=INK)
+        _arrow(ax_a, (bx + 0.057, 0.358), (bx + 0.057, 0.305), color=pubstyle.INK_SECONDARY, lw=0.85)
+
+    # Right column: outputs
+    out_x, out_w, out_h = 0.785, 0.200, 0.24
+    for label, y0 in (("mne.preprocessing.ICA", 0.58), ("Multi-model result", 0.18)):
+        _box(ax_a, (out_x, y0), out_w, out_h, label, fc="#F4F7FB", ec=INK, fontsize=7.5, weight="bold")
+        _arrow(ax_a, (0.732, 0.50), (out_x - 0.008, y0 + out_h / 2.0), color=INK, lw=0.95)
+
+    # Panel B: empirical adaptive densities with explicit x/y labels and no stray ticks
+    n_comp = len(components)
+    b_grid = outer[1, 0].subgridspec(1, n_comp, wspace=0.45)
+    b_axes = [fig.add_subplot(b_grid[0, idx]) for idx in range(n_comp)]
+    for idx, row in enumerate(components.itertuples(index=False)):
+        ax = b_axes[idx]
+        values = empirical[empirical.component == row.component].sort_values("activation")
+        act = values["activation"].to_numpy(float)
+        emp_d = np.clip(values["empirical_density"].to_numpy(float), 1e-4, None)
+        fit_d = np.clip(values["fitted_density"].to_numpy(float), 1e-4, None)
+        width = float(np.median(np.diff(act))) if act.size > 1 else 0.2
+        ax.bar(
+            act,
+            emp_d,
             width=width,
             color="#D7D9DC",
             edgecolor="none",
             rasterized=True,
+            label="Empirical",
         )
-        inset.plot(values.activation, values.fitted_density, color=pubstyle.impl_color("jamica"), linewidth=1.25)
-        inset.set_yscale("log")
-        inset.set_ylim(1e-4, max(values.fitted_density.max(), values.empirical_density.max()) * 1.35)
-        inset.set_xticks([])
-        inset.set_yticks([])
-        inset.tick_params(which="both", length=0)
-        inset.set_title(rf"IC {int(row.component)}  $\bar{{\rho}}={row.mean_rho:.2f}$", fontsize=pubstyle.DENSE_PT, pad=2.0, color=INK)
-        for spine in inset.spines.values():
-            spine.set_color("#B8BCC1")
-            spine.set_linewidth(0.55)
-
-    # B: optimisation path
-    ax = axes[1]
-    rng = np.random.default_rng(13)
-    heat = rng.normal(size=(8, 10))
-    ax.imshow(heat, extent=(0.030, 0.135, 0.63, 0.82), cmap="GnBu", aspect="auto", interpolation="nearest")
-    ax.add_patch(Rectangle((0.030, 0.63), 0.105, 0.19, fill=False, edgecolor=INK, linewidth=0.8))
-    ax.text(0.0825, 0.85, "EEG", ha="center", fontsize=7.6, fontweight="bold", color=INK)
-    _arrow(ax, (0.145, 0.725), (0.163, 0.725))
-    _box(
-        ax,
-        (0.173, 0.645),
-        0.295,
-        0.14,
-        "centre + sphere\nPCA rank $N$",
-        fc="white",
-        fontsize=pubstyle.DENSE_PT,
-        weight="bold",
-    )
-    _arrow(ax, (0.488, 0.725), (0.506, 0.725))
-    outer = FancyBboxPatch(
-        (0.516, 0.545),
-        0.462,
-        0.31,
-        boxstyle="round,pad=0.012,rounding_size=0.02",
-        facecolor="#FBFCFE",
-        edgecolor=INK,
-        linestyle="--",
-        linewidth=0.9,
-    )
-    ax.add_patch(outer)
-    ax.text(0.747, 0.815, "EM loop", ha="center", fontsize=8.1, fontweight="bold", color=INK)
-    _box(ax, (0.545, 0.655), 0.165, 0.105, "E-step\n$p(k,h\\mid x)$", fc="#F2F6FA", fontsize=pubstyle.DENSE_PT, weight="bold")
-    _box(ax, (0.762, 0.64), 0.19, 0.13, "M-step\nupdate $W$\nand density", fc="#F2F6FA", fontsize=pubstyle.DENSE_PT, weight="bold")
-    _arrow(ax, (0.726, 0.708), (0.748, 0.708))
-    ax.text(0.747, 0.585, "natural-gradient / Newton", ha="center", fontsize=pubstyle.DENSE_PT, color=GREY)
-
-    _arrow(ax, (0.747, 0.53), (0.747, 0.475))
-    _box(
-        ax,
-        (0.39, 0.365),
-        0.58,
-        0.105,
-        "iterate until\ntolerance or iteration cap",
-        fc="#E9F1F8",
-        ec=pubstyle.impl_color("jamica"),
-        fontsize=pubstyle.DENSE_PT,
-        weight="bold",
-    )
-    _box(
-        ax,
-        (0.045, 0.365),
-        0.255,
-        0.075,
-        "optional rejection",
-        fc="#F7F9FB",
-        ec="#B9C2CA",
-        fontsize=pubstyle.DENSE_PT,
-        text_color=GREY,
-    )
-    ax.plot([0.30, 0.38], [0.403, 0.403], color="#8A8A8A", linewidth=0.8, linestyle=":")
-    _arrow(ax, (0.68, 0.355), (0.68, 0.278))
-    _box(ax, (0.24, 0.078), 0.26, 0.105, "stopping\nstatus", fc="#F2F6FA", fontsize=pubstyle.DENSE_PT, weight="bold")
-    _box(ax, (0.58, 0.078), 0.30, 0.105, "full likelihood\ntrajectory", fc="#F2F6FA", fontsize=pubstyle.DENSE_PT, weight="bold")
-    ax.plot([0.37, 0.73], [0.275, 0.275], color=INK, linewidth=0.8)
-    _arrow(ax, (0.37, 0.275), (0.37, 0.197), lw=0.8)
-    _arrow(ax, (0.73, 0.275), (0.73, 0.197), lw=0.8)
+        ax.plot(
+            act,
+            fit_d,
+            color=jamica_blue,
+            linewidth=1.5,
+            label=rf"IC {int(row.component)} ($\bar{{\rho}}={row.mean_rho:.2f}$)",
+        )
+        ax.set_yscale("log")
+        ymax = max(float(fit_d.max()), float(emp_d.max()), 1.0)
+        ax.set_ylim(1e-4, max(5.0, ymax * 6.0))
+        ax.set_yticks([1e-4, 1e-2, 1e0])
+        x_lim = max(1, int(np.floor(min(abs(float(act.min())), abs(float(act.max()))))))
+        ax.set_xticks([-x_lim, 0, x_lim])
+        ax.minorticks_off()
+        ax.set_xlabel("Activation (SD)")
+        ax.set_ylabel("Density")
+        ax.legend(
+            loc="upper center",
+            frameon=False,
+            fontsize=pubstyle.DENSE_PT,
+            handlelength=1.2,
+            borderaxespad=0.2,
+            labelspacing=0.25,
+        )
+        finish_axes(ax, None)
 
     pubstyle.add_panel_letters(
         fig,
-        [[("A", "Generative AMICA model", axes[0]), ("B", "Optimisation path", axes[1])]],
+        [
+            [("A", "", ax_a)],
+            [("B", "", b_axes)],
+        ],
     )
     save_figure(fig, "fig_amica_workflow", svg=True)
 
@@ -899,7 +898,21 @@ def make_figure2_reference() -> dict:
         REFERENCE_DENSITY,
     )
     matched = pd.read_csv(FIG2_TOPOGRAPHY_MATCHED)
-    _require_columns(matched, ("planted_source_index", "method", "abs_r"), FIG2_TOPOGRAPHY_MATCHED)
+    _require_columns(
+        matched,
+        ("data_seed", "planted_source_index", "method", "abs_r"),
+        FIG2_TOPOGRAPHY_MATCHED,
+    )
+    matched["data_seed"] = matched["data_seed"].astype(int)
+    seed_order = np.sort(matched["data_seed"].unique())
+    if len(seed_order) < 20:
+        raise ValueError(
+            f"{FIG2_TOPOGRAPHY_MATCHED}: Panel C requires 20 seeds in 'data_seed', found {len(seed_order)}"
+        )
+    if 101 not in set(int(s) for s in seed_order):
+        raise ValueError(
+            f"{FIG2_TOPOGRAPHY_MATCHED}: Panel D requires seed 101 in 'data_seed'"
+        )
     recovery_summary = pd.read_csv(FIG2_TOPOGRAPHY_SUMMARY)
     selected = pd.read_csv(FIG2_TOPOGRAPHY_SELECTED).sort_values("rank")
     _require_columns(
@@ -993,7 +1006,7 @@ def make_figure2_reference() -> dict:
             ax.set_ylabel("jamica JAX (CPU)", labelpad=1)
         finish_axes(ax, None)
 
-    # c: descriptive recovery across all 32 planted maps in one clean fixture.
+    # c: 20-seed spread of per-seed median matched |r| across all five fits.
     ax_c = fig.add_subplot(bottom[0, 0])
     method_order = [
         "amica_3000",
@@ -1002,7 +1015,20 @@ def make_figure2_reference() -> dict:
         "extended_infomax",
         "fastica",
     ]
-    method_labels = ["jamica JAX\n(GPU) 3k", "jamica JAX\n(GPU) 10k", "Picard", "Ext.\nInfomax", "FastICA"]
+    decision20_display = {
+        "amica_3000": "jamica, 3,000 iterations",
+        "amica_10000": "jamica, 10,000 iterations",
+        "picard": "Picard",
+        "extended_infomax": "extended Infomax",
+        "fastica": "FastICA",
+    }
+    method_labels = [
+        "jamica,\n3,000 it.",
+        "jamica,\n10,000 it.",
+        "Picard",
+        "extended\nInfomax",
+        "FastICA",
+    ]
     method_colours = [
         pubstyle.impl_color("jamica"),
         pubstyle.impl_color("jamica"),
@@ -1010,31 +1036,42 @@ def make_figure2_reference() -> dict:
         pubstyle.impl_color("infomax"),
         pubstyle.impl_color("fastica"),
     ]
-    source_order = np.sort(matched["planted_source_index"].unique())
-    source_jitter = np.linspace(-0.15, 0.15, len(source_order))
-    jitter_lookup = dict(zip(source_order, source_jitter))
 
-    for source in source_order:
-        source_rows = matched.loc[matched.planted_source_index == source].set_index("method")
-        values = source_rows.loc[method_order, "abs_r"].to_numpy(float)
-        x_values = np.arange(len(method_order), dtype=float) + jitter_lookup[source]
-        ax_c.plot(x_values, values, color=GREY, linewidth=0.45, alpha=0.11, zorder=1)
+    seed_medians_df = (
+        matched[matched["method"].isin(method_order)]
+        .groupby(["data_seed", "method"], as_index=False)["abs_r"]
+        .median()
+    )
+    seed_piv = seed_medians_df.pivot(index="data_seed", columns="method", values="abs_r")
+    missing_methods = [m for m in method_order if m not in seed_piv.columns]
+    if missing_methods or seed_piv[method_order].isna().any().any():
+        raise ValueError(
+            f"{FIG2_TOPOGRAPHY_MATCHED}: incomplete (data_seed, method) grid for Panel C"
+        )
+
+    seed_jitter = np.linspace(-0.15, 0.15, len(seed_order))
+    jitter_lookup = {int(s): float(j) for s, j in zip(seed_order, seed_jitter)}
+
+    for seed in seed_order:
+        s_int = int(seed)
+        values = seed_piv.loc[s_int, method_order].to_numpy(float)
+        x_values = np.arange(len(method_order), dtype=float) + jitter_lookup[s_int]
+        ax_c.plot(x_values, values, color=GREY, linewidth=0.45, alpha=0.14, zorder=1)
 
     recovery_stats: dict[str, dict[str, float | int | str]] = {}
     config_lookup = method_configuration.set_index("method")
     for index, (method, colour) in enumerate(zip(method_order, method_colours)):
-        rows = matched.loc[matched.method == method].sort_values("planted_source_index")
-        values = rows["abs_r"].to_numpy(float)
-        x_values = index + rows["planted_source_index"].map(jitter_lookup).to_numpy(float)
+        values = seed_piv.loc[seed_order, method].to_numpy(float)
+        x_values = np.asarray([index + jitter_lookup[int(s)] for s in seed_order], dtype=float)
         is_10k = method == "amica_10000"
         ax_c.scatter(
             x_values,
             values,
-            s=14,
+            s=18,
             facecolors=pubstyle.SURFACE if is_10k else colour,
             edgecolors=colour if is_10k else "white",
-            alpha=0.80 if is_10k else 0.55,
-            linewidths=0.9 if is_10k else 0.25,
+            alpha=0.88 if is_10k else 0.72,
+            linewidths=0.95 if is_10k else 0.35,
             zorder=3,
         )
         q1, median, q3 = np.quantile(values, [0.25, 0.50, 0.75])
@@ -1042,7 +1079,7 @@ def make_figure2_reference() -> dict:
         ax_c.scatter(
             index,
             median,
-            s=42,
+            s=44,
             marker="D",
             facecolors=pubstyle.SURFACE if is_10k else colour,
             edgecolors=colour if is_10k else INK,
@@ -1050,27 +1087,33 @@ def make_figure2_reference() -> dict:
             zorder=7,
         )
         recovery_stats[method] = {
-            "display_name": str(config_lookup.loc[method, "display_name"]),
-            "n": int(values.size),
-            "median_abs_r": float(median),
-            "q1_abs_r": float(q1),
-            "q3_abs_r": float(q3),
-            "minimum_abs_r": float(values.min()),
+            "display_name": decision20_display[method],
+            "n_seeds": int(values.size),
+            "median_of_seed_medians_abs_r": float(median),
+            "q1_of_seed_medians_abs_r": float(q1),
+            "q3_of_seed_medians_abs_r": float(q3),
+            "min_of_seed_medians_abs_r": float(values.min()),
+            "max_of_seed_medians_abs_r": float(values.max()),
             "actual_n_iter": int(config_lookup.loc[method, "actual_n_iter"]),
             "stopping_reason": str(config_lookup.loc[method, "stopping_reason"]),
         }
+    all_seed_meds = seed_piv[method_order].to_numpy(float)
+    y_lo = float(all_seed_meds.min())
+    y_hi = float(all_seed_meds.max())
+    y_span = max(y_hi - y_lo, 5e-5)
     ax_c.set_xlim(-0.45, len(method_order) - 0.55)
-    ax_c.set_ylim(0.0, 1.02)
-    ax_c.set_xticks(np.arange(len(method_order)), method_labels, rotation=35, ha="right", fontsize=pubstyle.DENSE_PT)
-    ax_c.set_ylabel(r"Matched topographic correlation, $|r|$")
+    ax_c.set_ylim(max(0.0, y_lo - 0.18 * y_span), min(1.00005, y_hi + 0.16 * y_span))
+    ax_c.yaxis.get_major_formatter().set_useOffset(False)
+    ax_c.set_xticks(np.arange(len(method_order)), method_labels, rotation=32, ha="right", fontsize=pubstyle.DENSE_PT)
+    ax_c.set_ylabel(r"Per-seed median matched $|r|$")
     finish_axes(ax_c, "y")
 
-    # d: the same three prespecified minimax sources across all configurations.
+    # d: the same three prespecified minimax sources from seed 101 across all configurations.
     import mne
 
     d_grid = bottom[0, 1].subgridspec(3, 6, wspace=0.03, hspace=0.22)
     d_axes = [[fig.add_subplot(d_grid[row, col]) for col in range(6)] for row in range(3)]
-    column_titles = ["Ground\ntruth", "jamica JAX\n(GPU) 3k", "jamica JAX\n(GPU) 10k", "Picard", "Ext.\nInfomax", "FastICA"]
+    column_titles = ["Ground\ntruth", "jamica,\n3,000 it.", "jamica,\n10,000 it.", "Picard", "extended\nInfomax", "FastICA"]
     map_keys = [
         "A_true",
         "A_est_aligned_amica_3000",
@@ -1080,7 +1123,8 @@ def make_figure2_reference() -> dict:
         "A_est_aligned_fastica",
     ]
     sensor_positions = np.asarray(topography_maps["sensor_positions"], dtype=float)
-    matched_lookup = matched.set_index(["method", "planted_source_index"])
+    matched_seed101 = matched.loc[matched["data_seed"] == 101]
+    matched_lookup = matched_seed101.set_index(["method", "planted_source_index"])
     selected_records: list[dict[str, object]] = []
     for row, selected_row in enumerate(selected.itertuples(index=False)):
         source = int(selected_row.planted_source_index)
