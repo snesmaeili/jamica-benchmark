@@ -1,12 +1,13 @@
 """Unit tests for style.py, all rewired paper figure/table scripts, and new scripts (#18, #19, #20).
 
-Every test operates strictly on small synthetic fixtures under ``tmp_path`` in the
+Every test operates strictly on synthetic fixtures under ``tmp_path`` in the
 archive ``results/<study>/aggregated/`` layout and writes outputs strictly to
 ``tmp_path / "out"`` (never touching the git working tree or campaign data).
 """
 from __future__ import annotations
 
 import csv
+import gzip
 import importlib.util
 import json
 import sys
@@ -118,52 +119,62 @@ def test_style_publication_constants_rcparams_and_encodings(tmp_path: Path) -> N
 
 
 # ---------------------------------------------------------------------------
-# Shared synthetic archive fixture (results/<study>/aggregated/)
+# Full-panel synthetic archive fixture (results/<study>/aggregated/)
 # ---------------------------------------------------------------------------
 @pytest.fixture
 def synthetic_archive(tmp_path: Path) -> Path:
     root = tmp_path / "archive"
     results = root / "results"
+    rng = np.random.default_rng(7)
 
-    # 1) realeeg + realeeg_mixed (3 datasets, 4 subjects each, 4 methods)
+    # 1) realeeg + realeeg_mixed (ds004505=25 subj, ds004504=12, ds004621=12)
     realeeg_fields = [
-        "subject", "method", "mir_kbits_s", "remnant_pmi_percent", "nd_5_percent", "nd_10_percent",
-        "iclabel_brain_pct", "fit_runtime_s", "fit_time_s", "peak_vram_gb", "n_iter", "converged",
-        "stopping_reason", "timing_valid", "n_channels", "n_samples",
-        "n_components", "sfreq",
+        "dataset", "subject", "method", "backend", "device", "random_seed",
+        "n_channels_input", "n_channels_ica", "n_components", "rank",
+        "n_channels", "n_samples", "sfreq",
+        "max_iter", "n_iter_actual", "n_iter", "converged", "converged_before_cap",
+        "stopping_reason", "timing_valid",
+        "mir_kbits_s", "remnant_pmi_percent", "nd_5_percent", "nd_10_percent",
+        "iclabel_brain_percent", "iclabel_brain_pct",
+        "fit_runtime_s", "fit_time_s", "peak_vram_gb",
     ]
     comp_fields = ["subject", "method", "component", "dipole_residual_variance_percent"]
-    rng = np.random.default_rng(7)
-    for ds, nch, ncomp, t_scale, v_base in [
-        ("ds004505", 120, 64, 1.00, 2.6),
-        ("ds004504", 19, 19, 0.45, 1.3),
-        ("ds004621", 127, 64, 1.18, 2.9),
-    ]:
+    ds_specs = [
+        ("ds004505", 25, 120, 64, 1.00, 2.6),
+        ("ds004504", 12, 19, 19, 0.45, 1.3),
+        ("ds004621", 12, 127, 64, 1.18, 2.9),
+    ]
+    for ds, n_subj, nch, ncomp, t_scale, v_base in ds_specs:
         rows_f64 = []
         rows_mix = []
         comp_rows = []
-        for s_idx in range(1, 13):
+        for s_idx in range(1, n_subj + 1):
             sub = f"sub-{s_idx:02d}"
-            for meth, mir_b, rpmi, dip5, dip10, brain, t_s, n_it, conv, reason in [
-                ("AMICA-Python (JAX-GPU)", 10.5, 4.2, 42.0, 58.0, 35.0, 48.0, 620, True, "converged"),
-                ("Picard", 9.8, 5.1, 39.0, 54.0, 33.0, 12.0, 80, True, "converged"),
-                ("Infomax", 9.5, 5.5, 37.0, 52.0, 31.0, 28.0, 512, False, "max_iter"),
-                ("FastICA", 9.1, 6.3, 34.0, 49.0, 28.0, 9.0, 200, True, "converged"),
+            for meth, backend, dev, mir_b, rpmi, dip5, dip10, brain, t_s, max_it, n_it, conv, reason in [
+                ("AMICA-Python (JAX-GPU)", "jax", "gpu", 10.5, 4.2, 42.0, 58.0, 35.0, 180.0, 3000, 3000, False, "max_iter"),
+                ("Picard", "cpu", "cpu", 9.8, 5.1, 39.0, 54.0, 33.0, 95.0, 500, 80, True, "converged"),
+                ("Infomax", "cpu", "cpu", 9.5, 5.5, 37.0, 52.0, 31.0, 420.0, 512, 512, False, "max_iter"),
+                ("FastICA", "cpu", "cpu", 9.1, 6.3, 34.0, 49.0, 28.0, 65.0, 200, 140, True, "converged"),
             ]:
                 jitter = float(rng.normal(0.0, 0.08))
-                ft = round(t_s * t_scale * (0.85 + 0.03 * s_idx + abs(jitter) * 0.4), 3)
-                vr = round(v_base * (0.92 + 0.015 * s_idx + abs(jitter) * 0.2), 3)
+                ft = round(t_s * t_scale * (0.85 + 0.015 * s_idx + abs(jitter) * 0.4), 3)
+                vr = round(v_base * (0.92 + 0.01 * s_idx + abs(jitter) * 0.2), 3)
                 row = {
-                    "subject": sub, "method": meth,
+                    "dataset": ds, "subject": sub, "method": meth, "backend": backend,
+                    "device": dev, "random_seed": 42,
+                    "n_channels_input": nch, "n_channels_ica": nch,
+                    "n_components": ncomp, "rank": ncomp,
+                    "n_channels": nch, "n_samples": 785328, "sfreq": 250.0,
+                    "max_iter": max_it, "n_iter_actual": n_it, "n_iter": n_it,
+                    "converged": conv, "converged_before_cap": conv,
+                    "stopping_reason": reason, "timing_valid": True,
                     "mir_kbits_s": round(mir_b + jitter, 4),
                     "remnant_pmi_percent": round(rpmi + abs(jitter), 3),
                     "nd_5_percent": round(dip5 + jitter * 5, 2),
                     "nd_10_percent": round(dip10 + jitter * 5, 2),
+                    "iclabel_brain_percent": round(brain + jitter * 4, 2),
                     "iclabel_brain_pct": round(brain + jitter * 4, 2),
                     "fit_runtime_s": ft, "fit_time_s": ft, "peak_vram_gb": vr,
-                    "n_iter": n_it, "converged": conv, "stopping_reason": reason,
-                    "timing_valid": True, "n_channels": nch, "n_samples": 120000,
-                    "n_components": ncomp, "sfreq": 250.0,
                 }
                 rows_f64.append(row)
                 if meth == "AMICA-Python (JAX-GPU)":
@@ -173,14 +184,82 @@ def synthetic_archive(tmp_path: Path) -> Path:
                     row_m["fit_time_s"] = row_m["fit_runtime_s"]
                     row_m["peak_vram_gb"] = round(vr * float(rng.uniform(0.62, 0.70)), 3)
                     rows_mix.append(row_m)
-                for c_idx in range(5):
+                for c_idx in range(10):
+                    offset = {"AMICA-Python (JAX-GPU)": 1.5, "Picard": 4.0, "Infomax": 6.5, "FastICA": 9.0}[meth]
                     comp_rows.append({
                         "subject": sub, "method": meth, "component": c_idx,
-                        "dipole_residual_variance_percent": round(float(c_idx * 12.0 + (2.0 if "AMICA" in meth else 6.0)), 2),
+                        "dipole_residual_variance_percent": round(float(c_idx * 9.0 + offset + abs(jitter) * 5.0), 2),
                     })
         _write_csv(results / "realeeg/aggregated" / ds / "benchmark_results.csv", realeeg_fields, rows_f64)
         _write_csv(results / "realeeg/aggregated" / ds / "component_metrics.csv", comp_fields, comp_rows)
         _write_csv(results / "realeeg_mixed/aggregated" / ds / "benchmark_results.csv", realeeg_fields, rows_mix)
+
+    # realeeg_cpu_timed (timing-valid CPU solvers for Fig 4A)
+    cpu_timed_rows = []
+    for s_idx in range(1, 26):
+        sub = f"sub-{s_idx:02d}"
+        for meth, base_t, max_it, n_it in [
+            ("Picard", 95.0, 500, 80),
+            ("Infomax", 420.0, 512, 512),
+            ("FastICA", 65.0, 200, 140),
+        ]:
+            rt = round(base_t * float(rng.uniform(0.85, 1.25)), 3)
+            cpu_timed_rows.append({
+                "subject": sub, "method": meth,
+                "max_iter": max_it, "n_iter_actual": n_it,
+                "fit_runtime_s": rt, "fit_time_s": rt,
+                "timing_valid": True,
+            })
+    _write_csv(
+        results / "realeeg_cpu_timed/aggregated/benchmark_timing_results.csv",
+        ["subject", "method", "max_iter", "n_iter_actual", "fit_runtime_s", "fit_time_s", "timing_valid"],
+        cpu_timed_rows,
+    )
+
+    # iteration_trace.csv.gz for Fig S3 (25 subjects x 3000 iterations; 22 above tol=1e-9, 3 below tol)
+    trace_path = results / "realeeg/aggregated/ds004505/iteration_trace.csv.gz"
+    trace_path.parent.mkdir(parents=True, exist_ok=True)
+    iters = np.arange(1, 3001, dtype=int)
+    with gzip.open(trace_path, "wt", encoding="utf-8", newline="") as gz:
+        w = csv.writer(gz)
+        w.writerow(["subject", "method", "iteration", "log_likelihood", "step_size", "gradient_norm"])
+        for s_idx in range(1, 26):
+            sub = f"sub-{s_idx:02d}"
+            if s_idx <= 22:
+                # Terminal median delta > 1e-9 (e.g. ~5e-7 to 2e-5)
+                tail_slope = 5e-7 * (1.0 + 0.4 * s_idx)
+                base_curve = -1.6 + 0.35 * (1.0 - np.exp(-iters / 120.0)) + tail_slope * iters
+            else:
+                # Terminal median delta <= 1e-9 without 4 consecutive increments < 1e-9:
+                # smooth climb to iter 2700 (all increments > 1e-8), then 2-down / 1-up oscillation
+                step_inc = np.where(iters <= 2700, 1e-4 * np.exp(-iters / 400.0) + 5e-8, np.where((iters % 3) == 0, 2e-9, -5e-10))
+                base_curve = -1.6 + np.cumsum(step_inc)
+            for it, ll_v in zip(iters, base_curve):
+                w.writerow([sub, "AMICA-Python (JAX-GPU)", int(it), f"{ll_v:.12f}", "", ""])
+
+    # Fig 1 empirical densities (3 ICs x 41 bins for make_figure1)
+    xs_grid = np.linspace(-4.0, 4.0, 41)
+    fig1_rows = []
+    for comp, mean_rho in [(3, 1.08), (11, 1.45), (27, 1.92)]:
+        pdf_fit = np.exp(-np.abs(xs_grid) ** mean_rho)
+        pdf_fit /= pdf_fit.sum() * (xs_grid[1] - xs_grid[0])
+        pdf_emp = np.clip(pdf_fit * rng.uniform(0.88, 1.12, size=xs_grid.size), 1e-4, None)
+        for xv, ev, fv in zip(xs_grid, pdf_emp, pdf_fit):
+            fig1_rows.append({
+                "component": comp, "mean_rho": mean_rho,
+                "activation": round(float(xv), 6),
+                "empirical_density": round(float(ev), 6),
+                "fitted_density": round(float(fv), 6),
+            })
+    _write_csv(
+        results / "realeeg/aggregated/fig1_empirical_densities.csv",
+        ["component", "mean_rho", "activation", "empirical_density", "fitted_density"],
+        fig1_rows,
+    )
+    _write_json(
+        results / "realeeg/aggregated/fig1_empirical_densities_audit.json",
+        {"subject": "sub-01", "source": "synthetic_fixture"},
+    )
 
     # STUDY.md files for #19 package settings table
     (results / "block_sweep_cpu/STUDY.md").parent.mkdir(parents=True, exist_ok=True)
@@ -192,30 +271,7 @@ def synthetic_archive(tmp_path: Path) -> Path:
         encoding="utf-8",
     )
 
-    # realeeg_cpu_timed
-    _write_csv(
-        results / "realeeg_cpu_timed/aggregated/benchmark_timing_results.csv",
-        ["subject", "method", "fit_time_s", "timing_valid"],
-        [
-            {"subject": "sub-01", "method": "jamica", "fit_time_s": 310.0, "timing_valid": True},
-            {"subject": "sub-01", "method": "Picard", "fit_time_s": 14.0, "timing_valid": True},
-            {"subject": "sub-01", "method": "Infomax", "fit_time_s": 31.0, "timing_valid": True},
-            {"subject": "sub-01", "method": "FastICA", "fit_time_s": 9.5, "timing_valid": True},
-        ],
-    )
-
-    # Fig 1 empirical densities
-    _write_csv(
-        results / "realeeg/aggregated/fig1_empirical_densities.csv",
-        ["subject", "component", "rho", "kurtosis"],
-        [{"subject": "sub-01", "component": 0, "rho": 0.85, "kurtosis": 4.2}],
-    )
-    _write_json(
-        results / "realeeg/aggregated/fig1_empirical_densities_audit.json",
-        {"subject": "sub-01", "source": "synthetic_fixture"},
-    )
-
-    # 2) parity_fortran
+    # 2) parity_fortran (Fig 2 Panels A & B + tab_correctness)
     _write_csv(
         results / "parity_fortran/aggregated/parity_summary.csv",
         ["cell_id", "abs_ll_diff", "max_abs_w_diff", "min_matched_corr", "status"],
@@ -224,8 +280,42 @@ def synthetic_archive(tmp_path: Path) -> Path:
             {"cell_id": "chunked_65k_f64", "abs_ll_diff": 2.1e-11, "max_abs_w_diff": 4.0e-10, "min_matched_corr": 0.999999, "status": "PASS"},
         ],
     )
+    _write_json(
+        results / "parity_fortran/aggregated/fig2_reference_evidence.json",
+        {
+            "panel_a": [
+                {"label": "Synthetic 6 ch (M=1)", "relative_ll_difference_pct": 1.2e-6, "worst_row_correlation": 0.99999999},
+                {"label": "Synthetic 16 ch (M=1)", "relative_ll_difference_pct": 2.8e-6, "worst_row_correlation": 0.99999995},
+                {"label": "ds004505 sub-01 (64 PCs)", "relative_ll_difference_pct": 4.5e-5, "worst_row_correlation": 0.9999991},
+                {"label": "JAX-GPU vs NumPy (64 PCs)", "relative_ll_difference_pct": 3.1e-7, "worst_row_correlation": 0.999999998},
+            ],
+            "limitations": ["Synthetic fixture for automated figure verification."],
+        },
+    )
+    dens_rows = []
+    for k in range(18):
+        a = round(0.15 + 0.03 * k, 4)
+        mu = round(-0.4 + 0.05 * k, 4)
+        beta = round(0.6 + 0.08 * k, 4)
+        rho = round(1.05 + 0.05 * k, 4)
+        dens_rows.append({
+            "alpha_fortran": a, "alpha_python": round(a + 1e-5, 6),
+            "mu_fortran": mu, "mu_python": round(mu - 1e-5, 6),
+            "beta_fortran": beta, "beta_python": round(beta + 2e-5, 6),
+            "rho_fortran": rho, "rho_python": round(rho - 1e-5, 6),
+        })
+    _write_csv(
+        results / "parity_fortran/aggregated/fig2_reference_density.csv",
+        ["alpha_fortran", "alpha_python", "mu_fortran", "mu_python", "beta_fortran", "beta_python", "rho_fortran", "rho_python"],
+        dens_rows,
+    )
+    _write_csv(
+        results / "parity_fortran/aggregated/fig2_backend_vector_audit.csv",
+        ["pair", "min_abs_r", "max_abs_diff"],
+        [{"pair": "jax_gpu_vs_numpy", "min_abs_r": 0.9999999, "max_abs_diff": 1e-10}],
+    )
 
-    # 3) synthetic_v2 (includes a planted MIR row to assert omission!)
+    # 3) synthetic_v2 (Fig 2 Panels C & D with ALL 32 planted maps + tab_synthetic_recovery)
     _write_csv(
         results / "synthetic_v2/aggregated/synthetic_summary.csv",
         ["condition", "method", "metric", "n_seeds", "corr_median", "corr_iqr", "n_recovered_median", "map_error_median"],
@@ -235,17 +325,111 @@ def synthetic_archive(tmp_path: Path) -> Path:
             {"condition": "Laplacian_3k", "method": "jamica", "metric": "planted_mir", "n_seeds": 20, "corr_median": 0.500, "corr_iqr": 0.010, "n_recovered_median": 0, "map_error_median": 0.999},
         ],
     )
+    topo_dir = results / "synthetic_v2/aggregated/fig2_topography_data"
+    topo_methods = [
+        ("amica_3000", "AMICA 3,000", 3000, "max_iter", 0.95),
+        ("amica_10000", "AMICA 10,000", 10000, "max_iter", 0.97),
+        ("picard", "Picard", 120, "converged", 0.91),
+        ("extended_infomax", "Ext. Infomax", 512, "max_iter", 0.87),
+        ("fastica", "FastICA", 200, "converged", 0.82),
+    ]
+    matched_rows = []
+    for src_idx in range(32):
+        difficulty = 0.0 if src_idx < 29 else 0.14
+        for m_key, _, _, _, base_r in topo_methods:
+            val = float(np.clip(base_r - difficulty + rng.normal(0.0, 0.03), 0.35, 0.999))
+            matched_rows.append({"planted_source_index": src_idx, "method": m_key, "abs_r": round(val, 5)})
+    _write_csv(topo_dir / "matched_topographies.csv", ["planted_source_index", "method", "abs_r"], matched_rows)
+    _write_csv(
+        topo_dir / "topography_recovery_summary.csv",
+        ["method", "median_abs_r"],
+        [{"method": m[0], "median_abs_r": m[4]} for m in topo_methods],
+    )
+    _write_csv(
+        topo_dir / "panel_d_selected_sources.csv",
+        ["rank", "planted_source_index", "source_label", "source_hemi", "q_best_method"],
+        [
+            {"rank": 1, "planted_source_index": 29, "source_label": "deep_lh", "source_hemi": "lh", "q_best_method": 0.81},
+            {"rank": 2, "planted_source_index": 30, "source_label": "deep_rh", "source_hemi": "rh", "q_best_method": 0.79},
+            {"rank": 3, "planted_source_index": 31, "source_label": "occ_mid", "source_hemi": "lh", "q_best_method": 0.76},
+        ],
+    )
+    _write_csv(
+        topo_dir / "method_configuration.csv",
+        ["method", "display_name", "actual_n_iter", "stopping_reason"],
+        [{"method": m[0], "display_name": m[1], "actual_n_iter": m[2], "stopping_reason": m[3]} for m in topo_methods],
+    )
+    _write_json(topo_dir / "figure2_topography_manifest.json", {"simulation": {"n_sources": 32, "n_sensors": 32}})
+    # 32 scalp 2D sensor positions on a disk + smooth dipole-like fields
+    angles = np.linspace(0, 2 * np.pi, 32, endpoint=False)
+    radii = np.where(np.arange(32) % 2 == 0, 0.075, 0.042)
+    pos_2d = np.column_stack([radii * np.cos(angles), radii * np.sin(angles)])
+    A_true = np.zeros((32, 32), dtype=float)
+    for j in range(32):
+        cx, cy = pos_2d[j]
+        A_true[:, j] = np.exp(-((pos_2d[:, 0] - cx) ** 2 + (pos_2d[:, 1] - cy) ** 2) / 0.004) - 0.35
+    np.savez(
+        topo_dir / "figure2_topography_maps.npz",
+        sensor_positions=pos_2d,
+        A_true=A_true,
+        A_est_aligned_amica_3000=A_true + rng.normal(0, 0.04, A_true.shape),
+        A_est_aligned_amica_10000=A_true + rng.normal(0, 0.03, A_true.shape),
+        A_est_aligned_picard=A_true + rng.normal(0, 0.07, A_true.shape),
+        A_est_aligned_extended_infomax=A_true + rng.normal(0, 0.09, A_true.shape),
+        A_est_aligned_fastica=A_true + rng.normal(0, 0.12, A_true.shape),
+    )
 
-    # 4) fixed_workload + iter_curve + memory_pairs
+    # 4) fixed_workload + iter_curve + memory_pairs (for Fig 4 Panels B & C + iter_curve)
     _write_csv(
         results / "fixed_workload/aggregated/fixed_workload_summary.csv",
         ["implementation", "device", "n_iter", "fit_time_s", "ms_per_iter", "peak_rss_gb", "abs_ll_diff_vs_ref", "worst_matched_corr_vs_ref"],
         [
-            {"implementation": "amica_python_jax", "device": "cpu", "n_iter": 100, "fit_time_s": 10.0, "ms_per_iter": 100.0, "peak_rss_gb": 2.4, "abs_ll_diff_vs_ref": 0.0, "worst_matched_corr_vs_ref": 1.0},
-            {"implementation": "pyamica_torch", "device": "cpu", "n_iter": 100, "fit_time_s": 18.0, "ms_per_iter": 180.0, "peak_rss_gb": 3.1, "abs_ll_diff_vs_ref": 1.0e-5, "worst_matched_corr_vs_ref": 0.9998},
-            {"implementation": "fortran_amica17", "device": "cpu", "n_iter": 100, "fit_time_s": 22.0, "ms_per_iter": 220.0, "peak_rss_gb": 1.9, "abs_ll_diff_vs_ref": 1.0e-6, "worst_matched_corr_vs_ref": 0.9999},
+            {"implementation": "amica_python_jax", "device": "cpu", "n_iter": 100, "fit_time_s": 110.0, "ms_per_iter": 1100.0, "peak_rss_gb": 2.4, "abs_ll_diff_vs_ref": 0.0, "worst_matched_corr_vs_ref": 1.0},
+            {"implementation": "pyamica_torch", "device": "cpu", "n_iter": 100, "fit_time_s": 180.0, "ms_per_iter": 1800.0, "peak_rss_gb": 3.1, "abs_ll_diff_vs_ref": 1.0e-5, "worst_matched_corr_vs_ref": 0.9998},
+            {"implementation": "fortran_amica17", "device": "cpu", "n_iter": 100, "fit_time_s": 220.0, "ms_per_iter": 2200.0, "peak_rss_gb": 1.9, "abs_ll_diff_vs_ref": 1.0e-6, "worst_matched_corr_vs_ref": 0.9999},
         ],
     )
+    W_eye = np.eye(64, dtype=float).tolist()
+    for impl, dev, t_s, ver in [
+        ("amica_python_jax_chunked", "gpu", 28.5, "0.3.0"),
+        ("amica_python_jax", "cpu", 112.0, "0.3.0"),
+        ("scott_huberty_torch", "cpu", 320.0, "0.1.2"),
+        ("pyamica_torch", "cpu", 195.0, "0.3.0"),
+        ("pamica_torch", "cpu", 260.0, "0.4.1.dev2"),
+        ("fortran_amica17", "cpu", 215.0, "1.7"),
+    ]:
+        _write_json(
+            results / f"fixed_workload/aggregated/{impl}_sub-01_seed0_result.json",
+            {
+                "implementation": impl, "device": dev, "package_version": ver,
+                "n_components": 64, "n_samples": 785328, "n_iter": 100, "max_iter": 100,
+                "fit_time_s": t_s, "ll_final": -1.12, "W": W_eye,
+            },
+        )
+
+    # Paired fullbatch vs chunked host RSS (sub-01..sub-06) + mem_comparison_table.csv
+    mem_table_rows = []
+    for s_idx, (nsamp, rss_fb, rss_ch) in enumerate(
+        [(785328, 12.4, 2.5), (890000, 14.1, 2.8), (1020000, 15.8, 3.1), (1140000, 17.2, 3.4), (1250000, 18.6, 3.7), (1360000, 19.9, 4.0)],
+        start=1,
+    ):
+        sub = f"sub-{s_idx:02d}"
+        _write_json(
+            results / f"memory_pairs/aggregated/{sub}/amica_python_jax_{sub}_seed0_result.json",
+            {"implementation": "amica_python_jax", "device": "cpu", "n_components": 64, "n_samples": nsamp, "n_iter": 60, "max_iter": 60, "peak_rss_gb": rss_fb},
+        )
+        _write_json(
+            results / f"memory_pairs/aggregated/{sub}/amica_python_jax_chunked_{sub}_seed0_result.json",
+            {"implementation": "amica_python_jax_chunked", "device": "cpu", "n_components": 64, "n_samples": nsamp, "n_iter": 60, "max_iter": 60, "peak_rss_gb": rss_ch},
+        )
+    # 1-subject memory_rows cross-check JSON + CSV
+    _write_json(
+        results / "memory_pairs/aggregated/cpu/sub01/amica_python_jax_result.json",
+        {"implementation": "amica_python_jax", "device": "cpu", "n_components": 64, "n_samples": 785328, "max_iter": 100, "n_iter": 100, "peak_rss_gb": 12.4, "baseline_rss_gb": 0.5, "delta_rss_gb": 11.9, "peak_vram_gb": None},
+    )
+    mem_table_rows.append({"implementation": "amica_python_jax", "device": "cpu", "peak_rss_gb": 12.4, "peak_vram_gb": ""})
+    _write_csv(results / "memory_pairs/aggregated/mem_comparison_table.csv", ["implementation", "device", "peak_rss_gb", "peak_vram_gb"], mem_table_rows)
+
     _write_csv(
         results / "iter_curve/aggregated/iter_curve_per_run.csv",
         ["device", "dataset", "subject", "n_iter", "implementation", "fit_time_s", "peak_rss_gb", "ll_final"],
@@ -258,18 +442,96 @@ def synthetic_archive(tmp_path: Path) -> Path:
             {"device": "gpu", "dataset": "ds004505", "subject": "sub-01", "n_iter": 1000, "implementation": "amica_python_jax_chunked", "fit_time_s": 22.0, "peak_rss_gb": 1.5, "ll_final": -1.0},
         ],
     )
-    _write_csv(
-        results / "memory_pairs/aggregated/memory_pairs_summary.csv",
-        ["subject", "fullbatch_rss_gb", "chunked_rss_gb", "rss_reduction_ratio", "amari_distance", "worst_matched_corr"],
-        [
-            {"subject": "sub-01", "fullbatch_rss_gb": 11.2, "chunked_rss_gb": 2.4, "rss_reduction_ratio": 4.67, "amari_distance": 0.001, "worst_matched_corr": 0.99999},
-            {"subject": "sub-02", "fullbatch_rss_gb": 10.8, "chunked_rss_gb": 2.3, "rss_reduction_ratio": 4.70, "amari_distance": 0.002, "worst_matched_corr": 0.99998},
-        ],
-    )
 
-    # 5) multimodel
+    # 5) multimodel (ALL 4 real-EEG datasets + BOTH phase surrogates + synthetic_summary.json + DEMO_NPZ for 6-panel Fig 5!)
+    mm_dir = results / "multimodel/aggregated"
+    mm_cohorts = [
+        ("mmbench_ds004505", 120, 0.048, False),
+        ("mmbench_ds004505_ch19", 19, 0.036, False),
+        ("mmbench_ds004504", 19, 0.025, False),
+        ("mmbench_ds004621", 127, 0.030, False),
+        ("mmbench_ds004505_surr", 120, 0.012, True),
+        ("mmbench_ds004504_surr", 19, 0.009, True),
+    ]
+    for cohort_dir, n_ch, gain_scale, is_surr in mm_cohorts:
+        cpath = mm_dir / cohort_dir
+        cpath.mkdir(parents=True, exist_ok=True)
+        for s_idx in (1, 2, 3):
+            for M in range(1, 11):
+                ll_v = -1.45 + gain_scale * np.log1p(M - 1) / np.log1p(9) + float(rng.normal(0.0, 0.0015))
+                gm = np.linspace(1.3, 0.7, M)
+                gm = gm / gm.sum()
+                post = np.tile(gm[:, None], (1, 20))
+                np.savez(
+                    cpath / f"{cohort_dir}_sub-{s_idx:02d}_M{M}.npz",
+                    subject=np.array(s_idx),
+                    num_models=np.array(M),
+                    skipped_underpowered=np.array(False),
+                    gm=gm,
+                    model_posteriors_ds=post,
+                    sfreq=np.array(250.0),
+                    post_downsample_step=np.array(25),
+                    ll_final=np.array(ll_v),
+                    n_iter=np.array(2000),
+                    max_iter=np.array(2000),
+                    n_components=np.array(16),
+                    n_samples=np.array(150000),
+                    device=np.array("gpu"),
+                    ch_names=np.array([f"Ch{i}" for i in range(n_ch)]),
+                )
+    # synthetic_summary.json for Panels A-C (H=1..10, M_true=3)
+    stat_list = []
+    nonstat_list = []
+    for H in range(1, 11):
+        gm = (np.ones(H) / H).tolist()
+        stat_list.append({
+            "H": H, "ll": -1.25 + 0.0004 * (H - 1), "gm": gm, "n_eff": 1.0 + 0.08 * (H - 1),
+            "switching_rate_hz": 0.02, "model_error": 0.03 + 0.002 * (H - 1), "sir_db": 22.0 - 0.1 * (H - 1),
+        })
+        gain_ns = 0.24 * (1.0 - np.exp(-0.85 * min(H - 1, 2))) + 0.005 * max(0, H - 3)
+        sir_ns = 11.5 + 10.5 * (1.0 if H >= 3 else (H - 1) / 2.0) - 0.15 * max(0, H - 3)
+        err_ns = 0.24 if H == 1 else (0.11 if H == 2 else 0.018 + 0.004 * (H - 3))
+        nonstat_list.append({
+            "H": H, "ll": -1.45 + gain_ns, "gm": gm, "n_eff": float(min(H, 3.0) + 0.05 * max(0, H - 3)),
+            "switching_rate_hz": 0.08, "model_error": err_ns, "sir_db": sir_ns,
+        })
+    _write_json(
+        mm_dir / "synthetic_summary.json",
+        {
+            "config": {"max_iter": 2000, "seed": 0, "tseg": 50000, "n_regimes": 3, "sfreq": 250.0},
+            "stationary": stat_list,
+            "non_stationary": nonstat_list,
+        },
+    )
+    # Posterior dynamics demo NPZs (600 s at 10 Hz for fast test rendering)
+    demo_dir = mm_dir / "multimodel_demo"
+    demo_dir.mkdir(parents=True, exist_ok=True)
+    sf_demo = 10.0
+    n_t = int(600 * sf_demo)
+    t_sec = np.arange(n_t) / sf_demo
+    p1 = np.where(t_sec < 240, 0.80, 0.12)
+    p2 = np.where((t_sec >= 240) & (t_sec < 440), 0.76, 0.14)
+    p3 = 1.0 - p1 - p2
+    post_demo = np.vstack([p1, p2, p3])
+    np.savez(
+        demo_dir / "mm_demo_sub-04_M3.npz",
+        model_posteriors=post_demo,
+        gm=np.array([0.38, 0.35, 0.27]),
+        sfreq=np.array(sf_demo),
+        event_onsets=np.linspace(240.0, 580.0, 40),
+        event_types=np.array(["cooperative"] * 40, dtype=object),
+        n_components=np.array(64),
+        num_models=np.array(3),
+        n_iter=np.array(2000),
+        device=np.array("gpu"),
+        n_samples=np.array(150000),
+        ll_final=np.array(-1.38),
+    )
+    np.savez(demo_dir / "mm_demo_sub-04_M1.npz", ll_final=np.array(-1.44))
+
+    # Aggregated multimodel CSVs for table scripts
     _write_csv(
-        results / "multimodel/aggregated/multimodel_cohort_summary.csv",
+        mm_dir / "multimodel_cohort_summary.csv",
         ["cohort", "M", "n_subjects", "delta_ll_vs_M1_median", "delta_ll_vs_M1_iqr", "effective_models_median", "converged_frac"],
         [
             {"cohort": "mmbench_ds004505", "M": 1, "n_subjects": 10, "delta_ll_vs_M1_median": 0.0, "delta_ll_vs_M1_iqr": 0.0, "effective_models_median": 1.0, "converged_frac": 1.0},
@@ -279,7 +541,7 @@ def synthetic_archive(tmp_path: Path) -> Path:
         ],
     )
     _write_csv(
-        results / "multimodel/aggregated/multimodel_synthetic_summary.csv",
+        mm_dir / "multimodel_synthetic_summary.csv",
         ["seed", "regime", "H", "ll_final", "delta_ll", "sir_db", "map_error", "recovered"],
         [
             {"seed": 0, "regime": "stationary", "H": 1, "ll_final": -1.20, "delta_ll": 0.0, "sir_db": 21.0, "map_error": 0.01, "recovered": True},
@@ -332,7 +594,6 @@ def synthetic_archive(tmp_path: Path) -> Path:
                 "s_per_iter_per_1m_p75_r1": round(val * 1.15, 4),
                 "s_per_iter_per_1m_iqr_r1": round(val * 0.23, 4),
             })
-    # Add NumPy f64 at auto ONLY (65536 dropped)
     cpu_block_rows.append({
         "device": "cpu", "max_iter": 250, "impl": "jamica_numpy", "chunk": "auto",
         "n_cells": 25, "n_subjects": 25, "t_subj_median": 930.0, "t_subj_iqr": 40.0,
@@ -380,7 +641,6 @@ def synthetic_archive(tmp_path: Path) -> Path:
         decomp_rows,
     )
 
-    # iter_sweep_cpu & iter_sweep_gpu at c65536 (distinct ll_median offsets so ΔLL vs jamica f64 separates clearly)
     cpu_iter_rows = []
     gpu_iter_rows = []
     for mi in (50, 100, 250, 500):
@@ -444,23 +704,81 @@ def test_plot_iter_curve_reads_aggregated_and_emits_pdf_and_png(synthetic_archiv
     assert (out_dir / "fig_iter_curve.png").is_file() and (out_dir / "fig_iter_curve.png").stat().st_size > 0
 
 
-def test_make_main_figures_reads_aggregated_and_emits_all_pairs(synthetic_archive: Path, tmp_path: Path) -> None:
+def test_make_main_figures_runs_original_manuscript_functions(synthetic_archive: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     mod = _load_script(FIG_DIR / "make_main_figures.py", "_test_make_main_figures")
+    # Provide a local AmicaConfig stub only if jamica is not installed in the host interpreter
+    if mod.AMICA_CONFIG_SOURCE is None or not mod.AMICA_CONFIG_SOURCE.exists():
+        cfg_stub = tmp_path / "jamica_config_stub.py"
+        cfg_stub.write_text(
+            "class AmicaConfig:\n"
+            "    lrate: float = 0.05\n"
+            "    minlrate: float = 1e-8\n"
+            "    lratefact: float = 0.5\n"
+            "    rholrate: float = 0.05\n"
+            "    rholratefact: float = 0.5\n"
+            "    do_newton: bool = True\n"
+            "    newt_start: int = 50\n"
+            "    newt_ramp: int = 10\n"
+            "    newtrate: float = 1.0\n"
+            "    min_dll: float = 1e-9\n"
+            "    use_min_dll: bool = True\n"
+            "    max_decs: int = 3\n"
+            "    max_incs: int = 3\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(mod, "AMICA_CONFIG_SOURCE", cfg_stub)
+
     out_dir = tmp_path / "out_main"
     mod.main(["--results-root", str(synthetic_archive), "--out", str(out_dir)])
     for stem in (
+        "fig_amica_workflow",
         "fig2_reference_agreement",
-        "fig3_real_eeg_benchmark",
-        "fig4_realeeg_runtime",
-        "fig4b_fixed_workload_speed",
-        "fig5_multimodel_stationarity",
+        "fig3_realeeg_benchmark",
+        "fig4_runtime_memory",
+        "fig6_multimodel_stationarity",
         "figS1_dipolarity_sensitivity",
         "figS3_convergence",
     ):
-        assert (out_dir / f"{stem}.pdf").is_file() and (out_dir / f"{stem}.pdf").stat().st_size > 0
-        assert (out_dir / f"{stem}.png").is_file() and (out_dir / f"{stem}.png").stat().st_size > 0
+        assert (out_dir / f"{stem}.pdf").is_file() and (out_dir / f"{stem}.pdf").stat().st_size > 0, stem
+        assert (out_dir / f"{stem}.png").is_file() and (out_dir / f"{stem}.png").stat().st_size > 0, stem
     stats = json.loads((out_dir / "main_figure_stats.json").read_text(encoding="utf-8"))
-    assert stats["layout"] == "results/<study>/aggregated/"
+    assert set(stats.keys()) == {
+        "figure2", "figure3", "figure4", "figure5",
+        "supplementary_figure1", "supplementary_figure3",
+    }
+    assert len(stats["figure2"]["known_topography_recovery"]) == 5
+    assert stats["figure2"]["known_topography_recovery"]["amica_3000"]["n"] == 32
+    assert len(stats["figure5"]["main_figure_panels"]) == 6
+
+
+def test_make_figure2_missing_parity_column_fails_closed(synthetic_archive: Path, tmp_path: Path) -> None:
+    """Missing parity key or density column must fail closed naming both path and key/column."""
+    mod = _load_script(FIG_DIR / "make_main_figures.py", "_test_fail_closed_parity")
+    out_dir = tmp_path / "out_fail"
+    mod._rebind_paths(synthetic_archive, out_dir)
+
+    # 1. Drop a required column from fig2_reference_density.csv
+    dens_path = mod.REFERENCE_DENSITY
+    orig_dens = dens_path.read_text(encoding="utf-8")
+    lines = orig_dens.splitlines()
+    # Remove the last column (rho_python)
+    trimmed = "\n".join(",".join(row.split(",")[:-1]) for row in lines) + "\n"
+    dens_path.write_text(trimmed, encoding="utf-8")
+    with pytest.raises(KeyError) as exc_col:
+        mod.make_figure2_reference()
+    assert str(dens_path) in str(exc_col.value)
+    assert "rho_python" in str(exc_col.value)
+    dens_path.write_text(orig_dens, encoding="utf-8")
+
+    # 2. Drop a required key from fig2_reference_evidence.json
+    ev_path = mod.REFERENCE_EVIDENCE
+    ev_obj = json.loads(ev_path.read_text(encoding="utf-8"))
+    del ev_obj["panel_a"][0]["worst_row_correlation"]
+    ev_path.write_text(json.dumps(ev_obj), encoding="utf-8")
+    with pytest.raises(KeyError) as exc_key:
+        mod.make_figure2_reference()
+    assert str(ev_path) in str(exc_key.value)
+    assert "worst_row_correlation" in str(exc_key.value)
 
 
 def test_make_main_figures_rebind_paths_all_under_results_root(tmp_path: Path) -> None:
@@ -481,7 +799,7 @@ def test_make_main_figures_rebind_paths_all_under_results_root(tmp_path: Path) -
         "BENCH_505", "BENCH_505_TIMED", "BENCH_504", "BENCH_621", "ITER_TRACE",
         "CONVERGENCE_AUDIT_CSV", "CONVERGENCE_AUDIT_JSON",
         "MEMORY_CSV", "MEMORY_JSON_ROOT", "MEMORY_MULTISUBJECT_ROOT", "MEMORY_RECHECK_ROOT",
-        "FIXED_WORKLOAD_CPU_ROOT", "SYNTHETIC_JSON",
+        "FIXED_WORKLOAD_CPU_ROOT", "SYNTHETIC_JSON", "DEMO_NPZ",
         "MULTIMODEL_AUDIT_CSV", "MULTIMODEL_AUDIT_JSON", "MM_ROOT",
     ]
     for name in single_data_paths:
@@ -498,12 +816,17 @@ def test_make_main_figures_rebind_paths_all_under_results_root(tmp_path: Path) -
             rv = Path(v).resolve()
             assert custom_results in rv.parents, f"{mapping_name}[{k!r}]={rv} not under {custom_results}"
 
+    for meta_key, meta in mod.MULTIMODEL_META.items():
+        rv = Path(meta["root"]).resolve()
+        assert custom_results in rv.parents, f"MULTIMODEL_META[{meta_key!r}]={rv} not under {custom_results}"
+
     for out_name in ("FIG_DIR", "FIG4_RUNTIME_AUDIT"):
         ov = getattr(mod, out_name).resolve()
         assert ov == custom_out or custom_out in ov.parents, f"{out_name}={ov} not under {custom_out}"
 
-    # Verify typography and colour alias hygiene in make_main_figures.py
+    # Verify typography, colour alias hygiene, and absence of deleted stubs
     src = (FIG_DIR / "make_main_figures.py").read_text(encoding="utf-8")
+    assert "_build_fig" not in src and "build_figures_from_aggregated" not in src
     assert not re.search(r"\b(BLUE|LIGHT_BLUE|GREEN|ORANGE|MAGENTA)\b|#004B73", src)
     sub_75 = [
         m.group(0)
@@ -532,12 +855,10 @@ def test_all_rewired_table_scripts(synthetic_archive: Path, tmp_path: Path) -> N
     out_dir = tmp_path / "out_tables"
     argv = ["--results-root", str(synthetic_archive), "--out", str(out_dir)]
 
-    # Estimates first (feeds emit_table_mir & make_tab_secondary_outcomes if written into aggregated)
     m_est = _load_script(FIG_DIR / "compute_estimates.py", "_test_compute_estimates")
     m_est.main(argv)
     est_csv = out_dir / "estimates_realeeg.csv"
     assert est_csv.is_file()
-    # Mirror generated estimates into results/realeeg/aggregated/ for downstream table scripts
     agg_est = synthetic_archive / "results/realeeg/aggregated/estimates_realeeg.csv"
     agg_est.write_bytes(est_csv.read_bytes())
 
@@ -557,7 +878,6 @@ def test_all_rewired_table_scripts(synthetic_archive: Path, tmp_path: Path) -> N
         tex_path = out_dir / expected_tex
         assert tex_path.is_file() and r"\begin{table" in tex_path.read_text(encoding="utf-8"), script_name
 
-    # Synthetic recovery table must omit planted-source MIR row
     syn_tex = (out_dir / "tab_synthetic_recovery.tex").read_text(encoding="utf-8")
     assert "0.999" not in syn_tex and "planted_mir" not in syn_tex
     body_rows = [ln for ln in syn_tex.splitlines() if ln.strip().endswith(r"\\") and "Condition &" not in ln]
@@ -595,4 +915,5 @@ def test_new_script_20_mixed_precision_comparison(synthetic_archive: Path, tmp_p
     assert (out_dir / "mixed_precision_summary.csv").is_file()
     tex = (out_dir / "tab_mixed_precision_comparison.tex").read_text(encoding="utf-8")
     assert r"\label{tab:mixed-precision}" in tex
+    assert "kbits/s" in tex
     assert "ds004505" in tex or "Table tennis" in tex

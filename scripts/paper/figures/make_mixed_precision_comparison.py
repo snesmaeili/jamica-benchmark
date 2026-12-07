@@ -186,7 +186,7 @@ def build_mixed_comparison(f64_df: pd.DataFrame, mix_df: pd.DataFrame, out_root:
         r"\footnotesize",
         r"\begin{tabular}{lccccccc}",
         r"\toprule",
-        r"Dataset & $N$ & $\Delta$MIR & $\Delta$Remnant PMI & $\Delta$ND-5\% & $\Delta$Stop iter & Speedup ($\times$) & Matched $|r|$ \\",
+        r"Dataset & $N$ & $\Delta$MIR (kbits/s) & $\Delta$Remnant PMI & $\Delta$ND-5\% & $\Delta$Stop iter & Speedup ($\times$) & Matched $|r|$ \\",
         r"\midrule",
     ]
     for r in summary_rows:
