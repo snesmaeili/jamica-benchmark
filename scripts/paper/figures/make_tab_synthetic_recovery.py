@@ -1,66 +1,190 @@
-"""Generate ``tab:synthetic-recovery`` from ``results/synthetic_v2/aggregated/``.
+"""One synthetic-recovery table, recomputed from the aggregated synthetic fits.
 
-Omits planted-source MIR rows per shared README specification.
+This replaces the pair tab_synthetic_recovery_summary (S9, topography and
+source correlation, three conditions) and tab_synthetic_full (S10, source
+correlation, Amari and MIR, five conditions). They overlapped on the source
+correlation for the three shared conditions and *disagreed* on three of those
+thirty cells -- all in the jamica-3k Laplacian column, where S10 read 0.989,
+0.149 and 0.157 against the archive's 0.988, 0.139 and 0.159. Neither table was
+generated from the archive, so neither could be checked without doing this.
+
+Every number below is recomputed from the aggregated per-seed CSVs written by
+``benchmark/mne_synthetic/aggregate_synthetic.py``, so the two tables cannot
+drift apart again. Regime roots follow the mapping already used by
+``make_main_figures.SINGLE_MODEL_SYNTHETIC_ROOTS``.
+
+Run:  python scripts/paper/figures/make_tab_synthetic_recovery.py --results-root <root> --out <dir>
 """
 from __future__ import annotations
 
 import argparse
 import csv
+import statistics as st
 from pathlib import Path
 
-from _paths import add_path_args, configure_paths, study_agg
+from _paths import add_path_args, configure_paths, out, study_agg
+
+ROOTS = {
+    ("Laplacian", "3k"): ("amica_python_synthetic_v1", "synthetic_results.csv"),
+    ("Laplacian", "10k"): ("amica_python_synthetic_v1_lap_amica10k", "synthetic_results.csv"),
+    ("Mixture", "3k"): ("amica_python_synthetic_v1_mixed", "synthetic_results.csv"),
+    ("Mixture", "10k"): ("amica_python_synthetic_v1_mixed_amica10k", "synthetic_results.csv"),
+}
+CONDITIONS = [
+    ("clean", "clean"),
+    ("noise", "noise"),
+    ("noise_eog", "noise+EOG"),
+    ("noise_ecg", "noise+ECG"),
+    ("full", "full"),
+]
+# (column label, directory budget key, method_tag in synthetic_results.csv)
+COLUMNS = [
+    ("jamica@3k", "3k", "jax_gpu"),
+    ("jamica@10k", "10k", "jax_gpu"),
+    ("Picard", "3k", "picard"),
+    ("Infomax", "3k", "infomax"),
+    ("FastICA", "3k", "fastica"),
+]
+METRICS = [
+    ("gt_r_topo_median", r"Matched topography $|r|$ (higher is better)", 3),
+    ("gt_r_source_median", r"Matched-source time-course $|r|$ (higher is better)", 3),
+    ("gt_amari_index", r"Amari index (lower is better)", 3),
+    ("gt_mir_vs_truth_kbits_s", r"Planted-source MIR, kbits/s (higher is better)", 1),
+]
+REQUIRED_COLUMNS = (
+    "condition",
+    "method_tag",
+    "gt_r_topo_median",
+    "gt_r_source_median",
+    "gt_amari_index",
+    "gt_mir_vs_truth_kbits_s",
+)
 
 
-def _load_synthetic_summary() -> list[dict]:
-    agg = study_agg("synthetic_v2")
-    for name in ("synthetic_summary.csv", "synthetic_v2_summary.csv"):
-        p = agg / name
-        if p.is_file():
-            return list(csv.DictReader(p.open(encoding="utf-8")))
-    raise FileNotFoundError(f"No synthetic_summary.csv found under {agg}")
+def _load_tables() -> dict[tuple[str, str], list[dict[str, str]]]:
+    loaded: dict[tuple[str, str], list[dict[str, str]]] = {}
+    missing_files: list[Path] = []
+    paths = {key: study_agg("synthetic_v2", sub, fname) for key, (sub, fname) in ROOTS.items()}
+    for p in paths.values():
+        if not p.is_file():
+            missing_files.append(p)
+    if missing_files:
+        detail = "\n".join(f"  ! {p}" for p in sorted(set(missing_files)))
+        raise FileNotFoundError(
+            f"Missing {len(set(missing_files))} synthetic aggregated CSV(s):\n{detail}"
+        )
+    for key, p in paths.items():
+        with p.open("r", encoding="utf-8", newline="") as fh:
+            reader = csv.DictReader(fh)
+            cols = set(reader.fieldnames or [])
+            missing_cols = [c for c in REQUIRED_COLUMNS if c not in cols]
+            if missing_cols:
+                raise KeyError(f"{p}: missing required column(s) {missing_cols}")
+            loaded[key] = list(reader)
+    return loaded
 
 
-def main(argv: list[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+def collect(
+    tables: dict[tuple[str, str], list[dict[str, str]]],
+    regime: str,
+    budget: str,
+    jkey: str,
+    cond: str,
+    metric: str,
+) -> list[float]:
+    vals = []
+    for row in tables[(regime, budget)]:
+        if row["condition"].strip() != cond or row["method_tag"].strip() != jkey:
+            continue
+        raw = row[metric].strip()
+        if raw and raw.lower() != "nan":
+            vals.append(float(raw))
+    return vals
+
+
+def cell(vals: list[float], digits: int) -> str:
+    """Median with interquartile range, or an em-dash when nothing is archived."""
+    if not vals:
+        return "--"
+    med = st.median(vals)
+    if len(vals) < 4:
+        return f"${med:.{digits}f}$"
+    q = st.quantiles(vals, n=4, method="inclusive")
+    return f"${med:.{digits}f}$ (${q[2] - q[0]:.{digits}f}$)"
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser()
     add_path_args(ap)
     args, _ = ap.parse_known_args(argv)
-    _, out_root = configure_paths(args.results_root, args.out)
-    out_root.mkdir(parents=True, exist_ok=True)
-    dest = out_root / "tab_synthetic_recovery.tex"
+    configure_paths(args.results_root, args.out)
+    dest = out("tab_synthetic_recovery.tex")
 
-    rows = [
-        r for r in _load_synthetic_summary()
-        if "mir" not in str(r.get("metric", "")).lower()
-    ]
-    lines = [
-        "% Generated by scripts/paper/figures/make_tab_synthetic_recovery.py -- do not hand-edit.",
-        r"\begin{table}[htbp]",
-        r"\centering",
-        r"\caption{\textbf{Synthetic source-recovery summary across 20 seeds} "
-        r"(planted-source MIR rows omitted per manuscript specification).}",
-        r"\label{tab:synthetic-recovery}",
-        r"\footnotesize",
-        r"\begin{tabular}{llcccc}",
-        r"\toprule",
-        r"Condition & Method & $N$ & Median $|r|$ (IQR) & Recovered ($|r|\ge 0.85$) & Map error \\",
-        r"\midrule",
-    ]
-    for r in rows:
-        cond = str(r.get("condition") or r.get("regime") or "").replace("_", r"\_")
-        method = str(r.get("method") or r.get("implementation") or "").replace("_", r"\_")
-        n = r.get("n_seeds") or r.get("n") or "--"
-        med_r = float(r["corr_median"]) if r.get("corr_median") not in (None, "") else None
-        iqr_r = float(r["corr_iqr"]) if r.get("corr_iqr") not in (None, "") else None
-        rec = r.get("n_recovered_median") or r.get("recovered_frac") or "--"
-        merr = float(r["map_error_median"]) if r.get("map_error_median") not in (None, "") else None
-        corr_cell = f"${med_r:.3f}$ (${iqr_r:.3f}$)" if (med_r is not None and iqr_r is not None) else (f"${med_r:.3f}$" if med_r is not None else "--")
-        merr_cell = f"${merr:.3f}$" if merr is not None else "--"
-        lines.append(f"{cond} & {method} & ${n}$ & {corr_cell} & {rec} & {merr_cell} \\\\")
-    lines.extend([r"\bottomrule", r"\end{tabular}", r"\end{table}", ""])
+    tables = _load_tables()
 
-    dest.write_text("\n".join(lines), encoding="utf-8", newline="\n")
-    print(f"wrote {dest} ({len(rows)} rows)")
+    lines: list[str] = []
+    add = lines.append
+    add(r"% Generated by scripts/paper/figures/make_tab_synthetic_recovery.py -- do not hand-edit.")
+    add(r"\begin{table}[htbp]")
+    add(r"\centering")
+    add(r"\caption{\textbf{Known-source recovery in simulation, ten seeds.} Medians")
+    add(r"with interquartile range in parentheses, recomputed from the archived")
+    add(r"per-seed fits. \texttt{jamica} appears at both iteration caps and the")
+    add(r"comparators at their default budgets. The topographic and Amari-distance")
+    add(r"rankings agree with each other, but the matched source time-course")
+    add(r"correlation is markedly more favourable to the decorrelation-based")
+    add(r"estimators once noise is added. The planted-source MIR column should not")
+    add(r"be read as a recovery measure at all: it separates the methods by only")
+    add(r"$2.3$--$3.0$~kbits/s on a level near $109$, and it is not monotone in")
+    add(r"recovery. Under Laplacian noise, extended Infomax scores $111.9$ with a")
+    add(r"matched topography of $0.847$ while FastICA scores $109.0$ with $0.969$,")
+    add(r"ranking the poorer reconstruction higher; \texttt{jamica} at 3,000 and")
+    add(r"10,000 iterations differs by under $0.02$~kbits/s while its topography")
+    add(r"moves from $0.730$ to $0.793$. At the one decimal printed here those")
+    add(r"differences are invisible. All conditions are reported because the")
+    add(r"ordering between methods depends on which property is scored.}")
+    add(r"\label{tab:synthetic-recovery}")
+    add(r"\scriptsize")
+    add(r"\setlength{\tabcolsep}{3.5pt}")
+    add(r"\resizebox{\textwidth}{!}{%")
+    add(r"\begin{tabular}{llccccc}")
+    add(r"\toprule")
+    add("Regime & Condition & " + " & ".join(c[0] for c in COLUMNS) + r" \\")
+
+    n_cells = 0
+    for metric, title, digits in METRICS:
+        add(r"\midrule")
+        add(r"\multicolumn{7}{l}{\emph{" + title + r"}}\\")
+        for regime in ("Laplacian", "Mixture"):
+            for ckey, clabel in CONDITIONS:
+                cells = []
+                for _, budget, jkey in COLUMNS:
+                    vals = collect(tables, regime, budget, jkey, ckey, metric)
+                    n_cells += bool(vals)
+                    cells.append(cell(vals, digits))
+                add(f"{regime} & {clabel} & " + " & ".join(cells) + r" \\")
+
+    add(r"\bottomrule")
+    add(r"\end{tabular}}")
+    add(r"\end{table}")
+
+    dest.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    print(
+        f"wrote {dest}  ({n_cells} populated cells of "
+        f"{len(METRICS) * 2 * len(CONDITIONS) * len(COLUMNS)})"
+    )
+
+    # the three cells that used to disagree between S9 and S10
+    for cond, was_s9, was_s10 in (("clean", 0.988, 0.989), ("noise", 0.139, 0.149),
+                                  ("noise_eog", 0.159, 0.157)):
+        v = collect(tables, "Laplacian", "3k", "jax_gpu", cond, "gt_r_source_median")
+        if v:
+            print(
+                f"  Laplacian/{cond:10} jamica@3k source |r| = {st.median(v):.3f}  "
+                f"(old S9 {was_s9}, old S10 {was_s10})"
+            )
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -127,9 +127,16 @@ def load_comparator_version_labels(pins_path: Path | None = None) -> dict[str, d
 
     def _resolve_pkg(pkg_name: str) -> tuple[str, str]:
         pkg, venv = pkg_meta[pkg_name]
-        commit = str(pkg.get("commit", ""))
+        commit = str(pkg["commit"]) if "commit" in pkg and pkg["commit"] is not None else ""
         commit_short = commit[:7] if commit else ""
-        version = str(pkg.get("version") or venv.get("tag") or commit_short)
+        if "version" in pkg and pkg["version"]:
+            version = str(pkg["version"])
+        elif "tag" in venv and venv["tag"]:
+            version = str(venv["tag"])
+        elif commit_short:
+            version = commit_short
+        else:
+            raise KeyError(f"{path}: package {pkg_name!r} missing 'version', venv 'tag', and 'commit'")
         return version, commit_short
 
     scott_ver, scott_sha = _resolve_pkg("amica-python")
@@ -1038,7 +1045,7 @@ def make_figure2_reference() -> dict:
         if idx >= 2:
             ax.set_xlabel("Fortran", labelpad=1)
         if idx % 2 == 0:
-            ax.set_ylabel("Python", labelpad=1)
+            ax.set_ylabel("jamica", labelpad=1)
         finish_axes(ax, None)
     panel_title(density_axes[0], "B", "Density-parameter agreement", y=1.20)
 
@@ -1051,7 +1058,7 @@ def make_figure2_reference() -> dict:
         "extended_infomax",
         "fastica",
     ]
-    method_labels = ["AMICA\n3,000", "AMICA\n10,000", "Picard", "Ext.\nInfomax", "FastICA"]
+    method_labels = ["jamica\n3,000", "jamica\n10,000", "Picard", "Ext.\nInfomax", "FastICA"]
     method_colours = [
         pubstyle.impl_color("jamica"),
         pubstyle.impl_color("jamica"),
@@ -1133,7 +1140,7 @@ def make_figure2_reference() -> dict:
     panel_title(ax_d_header, "D", "Common difficult topographies", y=1.10)
     d_grid = bottom[0, 1].subgridspec(3, 6, wspace=0.03, hspace=0.22)
     d_axes = [[fig.add_subplot(d_grid[row, col]) for col in range(6)] for row in range(3)]
-    column_titles = ["Ground\ntruth", "AMICA\n3,000", "AMICA\n10,000", "Picard", "Ext.\nInfomax", "FastICA"]
+    column_titles = ["Ground\ntruth", "jamica\n3,000", "jamica\n10,000", "Picard", "Ext.\nInfomax", "FastICA"]
     map_keys = [
         "A_true",
         "A_est_aligned_amica_3000",
@@ -2797,7 +2804,7 @@ def make_figure4() -> dict:
     median_reduction = float(np.median(paired_memory.total_peak_reduction_pct))
     ax_c.text(
         0.04,
-        0.33,
+        0.26,
         f"median paired reduction: {median_reduction:.0f}%",
         transform=ax_c.transAxes,
         ha="left",
@@ -2811,7 +2818,13 @@ def make_figure4() -> dict:
     ax_c.set_ylim(0.0, 20.8)
     ax_c.set_xlabel(r"Samples, $T$ ($\times10^6$)", fontsize=pubstyle.DENSE_PT)
     ax_c.set_ylabel("Peak process RSS (GiB)", fontsize=pubstyle.DENSE_PT)
-    ax_c.legend(frameon=False, fontsize=pubstyle.DENSE_PT, loc="upper left", handlelength=1.6)
+    ax_c.legend(
+        frameon=False,
+        fontsize=pubstyle.DENSE_PT,
+        loc="center right",
+        bbox_to_anchor=(0.99, 0.49),
+        handlelength=1.6,
+    )
     finish_axes(ax_c, "both")
 
     save_figure(fig, "fig4_runtime_memory", png_dpi=600)

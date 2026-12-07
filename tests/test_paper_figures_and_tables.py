@@ -131,7 +131,8 @@ def synthetic_archive(tmp_path: Path) -> Path:
     realeeg_fields = [
         "dataset", "subject", "method", "backend", "device", "random_seed",
         "n_channels_input", "n_channels_ica", "n_components", "rank",
-        "n_channels", "n_samples", "sfreq",
+        "n_channels", "n_samples", "sfreq", "duration_min",
+        "kappa_channels", "kappa_effective",
         "max_iter", "n_iter_actual", "n_iter", "converged", "converged_before_cap",
         "stopping_reason", "timing_valid",
         "mir_kbits_s", "remnant_pmi_percent", "nd_5_percent", "nd_10_percent",
@@ -140,16 +141,20 @@ def synthetic_archive(tmp_path: Path) -> Path:
     ]
     comp_fields = ["subject", "method", "component", "dipole_residual_variance_percent"]
     ds_specs = [
-        ("ds004505", 25, 120, 64, 1.00, 2.6),
-        ("ds004504", 12, 19, 19, 0.45, 1.3),
-        ("ds004621", 12, 127, 64, 1.18, 2.9),
+        ("ds004505", 25, 120, 64, 1.00, 2.6, 52.0),
+        ("ds004504", 12, 19, 15, 0.45, 1.3, 13.5),
+        ("ds004621", 12, 127, 64, 1.18, 2.9, 60.0),
     ]
-    for ds, n_subj, nch, ncomp, t_scale, v_base in ds_specs:
+    for ds, n_subj, nch, ncomp, t_scale, v_base, dur_base_min in ds_specs:
         rows_f64 = []
         rows_mix = []
         comp_rows = []
         for s_idx in range(1, n_subj + 1):
             sub = f"sub-{s_idx:02d}"
+            dur_min = round(dur_base_min + 0.8 * s_idx, 2)
+            n_samp = int(round(dur_min * 60.0 * 250.0))
+            k_ch = round(n_samp / (nch ** 2), 2)
+            k_ef = round(n_samp / (ncomp ** 2), 2)
             for meth, backend, dev, mir_b, rpmi, dip5, dip10, brain, t_s, max_it, n_it, conv, reason in [
                 ("AMICA-Python (JAX-GPU)", "jax", "gpu", 10.5, 4.2, 42.0, 58.0, 35.0, 180.0, 3000, 3000, False, "max_iter"),
                 ("Picard", "cpu", "cpu", 9.8, 5.1, 39.0, 54.0, 33.0, 95.0, 500, 80, True, "converged"),
@@ -164,7 +169,8 @@ def synthetic_archive(tmp_path: Path) -> Path:
                     "device": dev, "random_seed": 42,
                     "n_channels_input": nch, "n_channels_ica": nch,
                     "n_components": ncomp, "rank": ncomp,
-                    "n_channels": nch, "n_samples": 785328, "sfreq": 250.0,
+                    "n_channels": nch, "n_samples": n_samp, "sfreq": 250.0,
+                    "duration_min": dur_min, "kappa_channels": k_ch, "kappa_effective": k_ef,
                     "max_iter": max_it, "n_iter_actual": n_it, "n_iter": n_it,
                     "converged": conv, "converged_before_cap": conv,
                     "stopping_reason": reason, "timing_valid": True,
@@ -283,13 +289,72 @@ def synthetic_archive(tmp_path: Path) -> Path:
     _write_json(
         results / "parity_fortran/aggregated/fig2_reference_evidence.json",
         {
+            "complete": True,
             "panel_a": [
-                {"label": "Synthetic 6 ch (M=1)", "relative_ll_difference_pct": 1.2e-6, "worst_row_correlation": 0.99999999},
-                {"label": "Synthetic 16 ch (M=1)", "relative_ll_difference_pct": 2.8e-6, "worst_row_correlation": 0.99999995},
-                {"label": "ds004505 sub-01 (64 PCs)", "relative_ll_difference_pct": 4.5e-5, "worst_row_correlation": 0.9999991},
-                {"label": "JAX-GPU vs NumPy (64 PCs)", "relative_ll_difference_pct": 3.1e-7, "worst_row_correlation": 0.999999998},
+                {
+                    "label": "Synthetic 6 ch\n(K=1, Newton)",
+                    "relative_ll_difference_pct": 1.2e-6,
+                    "worst_row_correlation": 0.99999999,
+                    "fixture": {"max_iter": 1000, "n_samples": 20000},
+                    "source": "fixture/k1_newton",
+                },
+                {
+                    "label": "Synthetic 6 ch\n(K=3, Newton)",
+                    "relative_ll_difference_pct": 2.8e-6,
+                    "worst_row_correlation": 0.99999995,
+                    "fixture": {"max_iter": 1000, "n_samples": 20000},
+                    "source": "fixture/k3_newton",
+                },
+                {
+                    "label": "Synthetic 6 ch\n(K=3, natural gradient)",
+                    "relative_ll_difference_pct": 3.5e-6,
+                    "worst_row_correlation": 0.99999992,
+                    "fixture": {"max_iter": 1000, "n_samples": 20000},
+                    "source": "fixture/k3_ng",
+                },
+                {
+                    "label": "ds004505 sub-01 (64 PCs)",
+                    "absolute_ll_difference": 6.4e-7,
+                    "relative_ll_difference_pct": 4.5e-5,
+                    "mean_row_correlation": 0.99999,
+                    "worst_row_correlation": 0.9999991,
+                    "source": "fixture/real_sub01",
+                },
             ],
+            "backend": {
+                "n_subjects": 25,
+                "median_worst_row_correlation": {
+                    "jax_gpu_vs_jax_cpu": 0.999998,
+                    "jax_gpu_vs_numpy": 0.999995,
+                },
+                "maximum_absolute_mir_difference_kbits_s": 0.0004,
+                "source": "fixture/backend",
+            },
+            "chunking": {
+                "n_components": 64,
+                "n_samples": 166800,
+                "max_iter": 100,
+                "chunk_size": 65536,
+                "absolute_final_ll_difference": 1.42e-11,
+                "unmixing_frobenius_relative_error": 3.18e-10,
+                "source": "fixture/chunking",
+            },
+            "mne": {
+                "tests_selected": 42,
+                "python_ci_versions": "3.10-3.13",
+                "ci_operating_systems": 3,
+                "transform_inverse_frobenius_relative_residual": 1.8e-15,
+                "source": "fixture/mne",
+            },
             "limitations": ["Synthetic fixture for automated figure verification."],
+        },
+    )
+    _write_json(
+        results / "parity_fortran/aggregated/nearstock_parity_v030.json",
+        {
+            "rel_ll_delta_pct": 5.2e-5,
+            "W_matched_abs_r_min": 0.9999982,
+            "config": {"max_iter": 2000},
         },
     )
     dens_rows = []
@@ -315,16 +380,40 @@ def synthetic_archive(tmp_path: Path) -> Path:
         [{"pair": "jax_gpu_vs_numpy", "min_abs_r": 0.9999999, "max_abs_diff": 1e-10}],
     )
 
-    # 3) synthetic_v2 (Fig 2 Panels C & D with ALL 32 planted maps + tab_synthetic_recovery)
-    _write_csv(
-        results / "synthetic_v2/aggregated/synthetic_summary.csv",
-        ["condition", "method", "metric", "n_seeds", "corr_median", "corr_iqr", "n_recovered_median", "map_error_median"],
-        [
-            {"condition": "Laplacian_3k", "method": "jamica", "metric": "recovery", "n_seeds": 20, "corr_median": 0.992, "corr_iqr": 0.004, "n_recovered_median": 16, "map_error_median": 0.012},
-            {"condition": "Laplacian_3k", "method": "Picard", "metric": "recovery", "n_seeds": 20, "corr_median": 0.985, "corr_iqr": 0.008, "n_recovered_median": 15, "map_error_median": 0.021},
-            {"condition": "Laplacian_3k", "method": "jamica", "metric": "planted_mir", "n_seeds": 20, "corr_median": 0.500, "corr_iqr": 0.010, "n_recovered_median": 0, "map_error_median": 0.999},
-        ],
-    )
+    # 3) synthetic_v2 (Fig 2 Panels C & D with ALL 32 planted maps + restored tab_synthetic_recovery)
+    synth_csv_fields = [
+        "condition", "seed", "method_tag",
+        "gt_r_topo_median", "gt_r_source_median", "gt_amari_index", "gt_mir_vs_truth_kbits_s",
+    ]
+    for subdir, regime_off, bud_boost in [
+        ("amica_python_synthetic_v1", 0.0, 0.0),
+        ("amica_python_synthetic_v1_lap_amica10k", 0.0, 0.03),
+        ("amica_python_synthetic_v1_mixed", -0.02, 0.0),
+        ("amica_python_synthetic_v1_mixed_amica10k", -0.02, 0.03),
+    ]:
+        s_rows = []
+        for cond, c_pen in [("clean", 0.0), ("noise", 0.08), ("noise_eog", 0.10), ("noise_ecg", 0.09), ("full", 0.14)]:
+            for seed in range(10):
+                for mtag, base_r, base_amari, base_mir in [
+                    ("jax_gpu", 0.96 + bud_boost, 0.04, 109.2),
+                    ("picard", 0.91, 0.08, 108.9),
+                    ("infomax", 0.87, 0.11, 111.5),
+                    ("fastica", 0.84, 0.14, 109.0),
+                ]:
+                    jit = 0.002 * (seed - 4.5)
+                    r_top = min(0.999, max(0.3, base_r + regime_off - c_pen + jit))
+                    r_src = min(0.999, max(0.1, base_r - 1.5 * c_pen + jit))
+                    amari = max(0.005, base_amari + 0.5 * c_pen - jit)
+                    s_rows.append({
+                        "condition": cond,
+                        "seed": seed,
+                        "method_tag": mtag,
+                        "gt_r_topo_median": round(r_top, 4),
+                        "gt_r_source_median": round(r_src, 4),
+                        "gt_amari_index": round(amari, 4),
+                        "gt_mir_vs_truth_kbits_s": round(base_mir + jit * 10.0, 2),
+                    })
+        _write_csv(results / "synthetic_v2/aggregated" / subdir / "synthetic_results.csv", synth_csv_fields, s_rows)
     topo_dir = results / "synthetic_v2/aggregated/fig2_topography_data"
     topo_methods = [
         ("amica_3000", "AMICA 3,000", 3000, "max_iter", 0.95),
@@ -432,14 +521,30 @@ def synthetic_archive(tmp_path: Path) -> Path:
 
     _write_csv(
         results / "iter_curve/aggregated/iter_curve_per_run.csv",
-        ["device", "dataset", "subject", "n_iter", "implementation", "fit_time_s", "peak_rss_gb", "ll_final"],
+        ["device", "dataset", "subject", "n_components", "n_samples", "n_iter", "implementation", "fit_time_s", "peak_rss_gb", "ll_final"],
         [
-            {"device": "cpu", "dataset": "ds004505", "subject": "sub-01", "n_iter": 100, "implementation": "amica_python_jax", "fit_time_s": 12.0, "peak_rss_gb": 2.0, "ll_final": -1.1},
-            {"device": "cpu", "dataset": "ds004505", "subject": "sub-01", "n_iter": 1000, "implementation": "amica_python_jax", "fit_time_s": 102.0, "peak_rss_gb": 2.0, "ll_final": -1.0},
-            {"device": "cpu", "dataset": "ds004505", "subject": "sub-01", "n_iter": 100, "implementation": "pyamica_torch", "fit_time_s": 25.0, "peak_rss_gb": 2.8, "ll_final": -1.1},
-            {"device": "cpu", "dataset": "ds004505", "subject": "sub-01", "n_iter": 1000, "implementation": "pyamica_torch", "fit_time_s": 215.0, "peak_rss_gb": 2.8, "ll_final": -1.0},
-            {"device": "gpu", "dataset": "ds004505", "subject": "sub-01", "n_iter": 100, "implementation": "amica_python_jax_chunked", "fit_time_s": 4.0, "peak_rss_gb": 1.5, "ll_final": -1.1},
-            {"device": "gpu", "dataset": "ds004505", "subject": "sub-01", "n_iter": 1000, "implementation": "amica_python_jax_chunked", "fit_time_s": 22.0, "peak_rss_gb": 1.5, "ll_final": -1.0},
+            {"device": "cpu", "dataset": "ds004505", "subject": "sub-01", "n_components": 64, "n_samples": 785328, "n_iter": 100, "implementation": "amica_python_jax", "fit_time_s": 12.0, "peak_rss_gb": 2.0, "ll_final": -1.1},
+            {"device": "cpu", "dataset": "ds004505", "subject": "sub-01", "n_components": 64, "n_samples": 785328, "n_iter": 1000, "implementation": "amica_python_jax", "fit_time_s": 102.0, "peak_rss_gb": 2.0, "ll_final": -1.0},
+            {"device": "cpu", "dataset": "ds004505", "subject": "sub-01", "n_components": 64, "n_samples": 785328, "n_iter": 100, "implementation": "pyamica_torch", "fit_time_s": 25.0, "peak_rss_gb": 2.8, "ll_final": -1.1},
+            {"device": "cpu", "dataset": "ds004505", "subject": "sub-01", "n_components": 64, "n_samples": 785328, "n_iter": 1000, "implementation": "pyamica_torch", "fit_time_s": 215.0, "peak_rss_gb": 2.8, "ll_final": -1.0},
+            {"device": "gpu", "dataset": "ds004505", "subject": "sub-01", "n_components": 64, "n_samples": 785328, "n_iter": 100, "implementation": "amica_python_jax_chunked", "fit_time_s": 4.0, "peak_rss_gb": 1.5, "ll_final": -1.1},
+            {"device": "gpu", "dataset": "ds004505", "subject": "sub-01", "n_components": 64, "n_samples": 785328, "n_iter": 1000, "implementation": "amica_python_jax_chunked", "fit_time_s": 22.0, "peak_rss_gb": 1.5, "ll_final": -1.0},
+        ],
+    )
+    _write_csv(
+        results / "iter_curve/aggregated/iter_curve_slopes.csv",
+        [
+            "device", "dataset", "subject", "implementation", "dtype", "n_points",
+            "headline_iter", "headline_fit_time_s", "ms_per_iter_ols", "startup_s_ols",
+            "peak_rss_gb", "gnu_time_max_rss_gb", "peak_vram_gb", "nvml_peak_vram_gb",
+            "ll_final", "abs_ll_diff_vs_ref", "worst_matched_corr_vs_ref",
+        ],
+        [
+            {"device": "cpu", "dataset": "ds004505", "subject": "sub-01", "implementation": "amica_python_jax", "dtype": "float64", "n_points": 4, "headline_iter": 1000, "headline_fit_time_s": 102.0, "ms_per_iter_ols": 100.0, "startup_s_ols": 2.0, "peak_rss_gb": 2.0, "gnu_time_max_rss_gb": 2.0, "peak_vram_gb": "", "nvml_peak_vram_gb": "", "ll_final": -1.0, "abs_ll_diff_vs_ref": 0.0, "worst_matched_corr_vs_ref": 1.0},
+            {"device": "cpu", "dataset": "ds004505", "subject": "sub-01", "implementation": "pyamica_torch", "dtype": "float64", "n_points": 4, "headline_iter": 1000, "headline_fit_time_s": 215.0, "ms_per_iter_ols": 211.0, "startup_s_ols": 4.0, "peak_rss_gb": 2.8, "gnu_time_max_rss_gb": 2.8, "peak_vram_gb": "", "nvml_peak_vram_gb": "", "ll_final": -1.0001, "abs_ll_diff_vs_ref": 1.0e-4, "worst_matched_corr_vs_ref": 0.9994},
+            {"device": "cpu", "dataset": "ds004505", "subject": "sub-01", "implementation": "scott_huberty_torch", "dtype": "float64", "n_points": 3, "headline_iter": 1000, "headline_fit_time_s": 310.0, "ms_per_iter_ols": 305.0, "startup_s_ols": 5.0, "peak_rss_gb": 3.2, "gnu_time_max_rss_gb": 3.2, "peak_vram_gb": "", "nvml_peak_vram_gb": "", "ll_final": -1.0002, "abs_ll_diff_vs_ref": 2.0e-4, "worst_matched_corr_vs_ref": 0.9988},
+            {"device": "cpu", "dataset": "ds004505", "subject": "sub-01", "implementation": "fortran_amica17", "dtype": "float64", "n_points": 4, "headline_iter": 1000, "headline_fit_time_s": 190.0, "ms_per_iter_ols": 188.0, "startup_s_ols": 2.0, "peak_rss_gb": 1.9, "gnu_time_max_rss_gb": 1.9, "peak_vram_gb": "", "nvml_peak_vram_gb": "", "ll_final": -1.00001, "abs_ll_diff_vs_ref": 1.0e-5, "worst_matched_corr_vs_ref": 0.9999},
+            {"device": "gpu", "dataset": "ds004505", "subject": "sub-01", "implementation": "amica_python_jax_chunked", "dtype": "float64", "n_points": 4, "headline_iter": 1000, "headline_fit_time_s": 22.0, "ms_per_iter_ols": 20.0, "startup_s_ols": 2.0, "peak_rss_gb": 1.5, "gnu_time_max_rss_gb": 1.5, "peak_vram_gb": 2.4, "nvml_peak_vram_gb": 3.5, "ll_final": -1.00001, "abs_ll_diff_vs_ref": 1.0e-5, "worst_matched_corr_vs_ref": 0.9999},
         ],
     )
 
@@ -453,6 +558,7 @@ def synthetic_archive(tmp_path: Path) -> Path:
         ("mmbench_ds004505_surr", 120, 0.012, True),
         ("mmbench_ds004504_surr", 19, 0.009, True),
     ]
+    mm_per_fit_rows = []
     for cohort_dir, n_ch, gain_scale, is_surr in mm_cohorts:
         cpath = mm_dir / cohort_dir
         cpath.mkdir(parents=True, exist_ok=True)
@@ -461,9 +567,11 @@ def synthetic_archive(tmp_path: Path) -> Path:
                 ll_v = -1.45 + gain_scale * np.log1p(M - 1) / np.log1p(9) + float(rng.normal(0.0, 0.0015))
                 gm = np.linspace(1.3, 0.7, M)
                 gm = gm / gm.sum()
+                neff_v = float(np.exp(-(gm * np.log(gm + 1e-300)).sum()))
                 post = np.tile(gm[:, None], (1, 20))
+                npz_file = cpath / f"{cohort_dir}_sub-{s_idx:02d}_M{M}.npz"
                 np.savez(
-                    cpath / f"{cohort_dir}_sub-{s_idx:02d}_M{M}.npz",
+                    npz_file,
                     subject=np.array(s_idx),
                     num_models=np.array(M),
                     skipped_underpowered=np.array(False),
@@ -479,30 +587,64 @@ def synthetic_archive(tmp_path: Path) -> Path:
                     device=np.array("gpu"),
                     ch_names=np.array([f"Ch{i}" for i in range(n_ch)]),
                 )
-    # synthetic_summary.json for Panels A-C (H=1..10, M_true=3)
-    stat_list = []
-    nonstat_list = []
-    for H in range(1, 11):
-        gm = (np.ones(H) / H).tolist()
-        stat_list.append({
-            "H": H, "ll": -1.25 + 0.0004 * (H - 1), "gm": gm, "n_eff": 1.0 + 0.08 * (H - 1),
-            "switching_rate_hz": 0.02, "model_error": 0.03 + 0.002 * (H - 1), "sir_db": 22.0 - 0.1 * (H - 1),
-        })
-        gain_ns = 0.24 * (1.0 - np.exp(-0.85 * min(H - 1, 2))) + 0.005 * max(0, H - 3)
-        sir_ns = 11.5 + 10.5 * (1.0 if H >= 3 else (H - 1) / 2.0) - 0.15 * max(0, H - 3)
-        err_ns = 0.24 if H == 1 else (0.11 if H == 2 else 0.018 + 0.004 * (H - 3))
-        nonstat_list.append({
-            "H": H, "ll": -1.45 + gain_ns, "gm": gm, "n_eff": float(min(H, 3.0) + 0.05 * max(0, H - 3)),
-            "switching_rate_hz": 0.08, "model_error": err_ns, "sir_db": sir_ns,
-        })
-    _write_json(
-        mm_dir / "synthetic_summary.json",
-        {
-            "config": {"max_iter": 2000, "seed": 0, "tseg": 50000, "n_regimes": 3, "sfreq": 250.0},
+                mm_per_fit_rows.append({
+                    "cohort": cohort_dir,
+                    "subject": f"sub-{s_idx:02d}",
+                    "n_components": 16,
+                    "M": M,
+                    "is_surrogate": is_surr,
+                    "ll_final": round(ll_v, 8),
+                    "effective_models": round(neff_v, 6),
+                    "fit_time_s": 10.0 * M,
+                    "converged": True,
+                    "harness_commit": "5bb00f3",
+                    "jamica_commit": "0820572",
+                    "file": str(npz_file),
+                })
+    _write_csv(
+        mm_dir / "multimodel_per_fit.csv",
+        ["cohort", "subject", "n_components", "M", "is_surrogate", "ll_final",
+         "effective_models", "fit_time_s", "converged", "harness_commit", "jamica_commit", "file"],
+        mm_per_fit_rows,
+    )
+    # synthetic_summary.json for Panels A-C AND 10 seeds under multimodel/aggregated/synthetic/seed0..seed9
+    for seed_idx in range(10):
+        stat_list = []
+        nonstat_list = []
+        failed_seed = (seed_idx == 7)
+        for H in range(1, 11):
+            gm = (np.ones(H) / H).tolist()
+            stat_ll = -1.25 + (0.00004 + 0.000002 * seed_idx) * (H - 1)
+            stat_list.append({
+                "H": H, "ll": stat_ll, "gm": gm, "n_eff": 1.0 + 0.08 * (H - 1),
+                "switching_rate_hz": 0.02, "model_error": 0.03 + 0.002 * (H - 1), "sir_db": 22.0 - 0.1 * (H - 1),
+            })
+            if failed_seed and H == 3:
+                gain_ns = 0.18
+                sir_ns = 14.2
+                err_ns = 0.045
+                neff_ns = 2.15
+            else:
+                gain_ns = 0.24 * (1.0 - np.exp(-0.85 * min(H - 1, 2))) + 0.0001 * max(0, H - 3) + 0.0002 * seed_idx
+                sir_ns = 11.5 + 10.5 * (1.0 if H >= 3 else (H - 1) / 2.0) - 0.15 * max(0, H - 3)
+                err_ns = 0.24 if H == 1 else (0.11 if H == 2 else 0.00012 + 0.00001 * seed_idx)
+                neff_ns = float(min(H, 3.0) + 0.02 * max(0, H - 3))
+            nonstat_list.append({
+                "H": H, "ll": -1.45 + gain_ns, "gm": gm, "n_eff": neff_ns,
+                "switching_rate_hz": 0.08, "model_error": err_ns, "sir_db": sir_ns,
+            })
+        s_base = stat_list[0]["ll"]
+        seed_doc = {
+            "config": {"max_iter": 2000, "seed": seed_idx, "tseg": 50000, "n_regimes": 3, "sfreq": 250.0},
             "stationary": stat_list,
             "non_stationary": nonstat_list,
-        },
-    )
+            "delta_ll_stationary": {
+                str(e["H"]): {"delta": e["ll"] - s_base} for e in stat_list if e["H"] > 1
+            },
+        }
+        _write_json(mm_dir / f"synthetic/seed{seed_idx}/synthetic_summary.json", seed_doc)
+        if seed_idx == 0:
+            _write_json(mm_dir / "synthetic_summary.json", seed_doc)
     # Posterior dynamics demo NPZs (600 s at 10 Hz for fast test rendering)
     demo_dir = mm_dir / "multimodel_demo"
     demo_dir.mkdir(parents=True, exist_ok=True)
@@ -630,14 +772,16 @@ def synthetic_archive(tmp_path: Path) -> Path:
                 "s_per_iter_per_1m_iqr_r1": round(val * 0.08, 5),
             })
             decomp_rows.append({
-                "impl": impl, "chunk": ch,
-                "active_gb_median": act, "total_nvml_gb_median": tot,
-                "total_over_active": round(tot / act, 3),
+                "impl": impl, "chunk": ch, "n": 25,
+                "context_nvml_post_init_gb": 0.45,
+                "live_alloc_gb": act,
+                "reserved_gb": round(act * 1.25, 3),
+                "nvml_total_gb": tot,
             })
     _write_csv(results / "block_sweep_gpu/aggregated/tamia_gpu_block_sweep_summary.csv", sweep_fields, gpu_block_rows)
     _write_csv(
         results / "block_sweep_gpu/aggregated/tamia_gpu_gpumem_decomp.csv",
-        ["impl", "chunk", "active_gb_median", "total_nvml_gb_median", "total_over_active"],
+        ["impl", "chunk", "n", "context_nvml_post_init_gb", "live_alloc_gb", "reserved_gb", "nvml_total_gb"],
         decomp_rows,
     )
 
@@ -862,26 +1006,95 @@ def test_all_rewired_table_scripts(synthetic_archive: Path, tmp_path: Path) -> N
     agg_est = synthetic_archive / "results/realeeg/aggregated/estimates_realeeg.csv"
     agg_est.write_bytes(est_csv.read_bytes())
 
-    for script_name, expected_tex in [
-        ("emit_table_mir.py", "tab_mir_effects.tex"),
-        ("make_tab_secondary_outcomes.py", "tab_secondary_outcomes.tex"),
-        ("make_tab_stopping_status.py", "tab_stopping_status.tex"),
-        ("make_tab_datasets_configs.py", "tab_datasets_configs.tex"),
-        ("make_tab_correctness.py", "tab_correctness.tex"),
-        ("make_tab_synthetic_recovery.py", "tab_synthetic_recovery.tex"),
-        ("make_tab_multimodel_summary.py", "tab_multimodel_summary.tex"),
-        ("make_tab_multimodel_seeds.py", "tab_multimodel_seeds.tex"),
-        ("make_tab_cross_implementation.py", "tab_cross_implementation.tex"),
+    for script_name, expected_tex, extra_args in [
+        ("emit_table_mir.py", "tab_mir_effects.tex", []),
+        ("make_tab_secondary_outcomes.py", "tab_secondary_outcomes.tex", []),
+        ("make_tab_stopping_status.py", "tab_stopping_status.tex", []),
+        ("make_tab_datasets_configs.py", "tab_datasets_configs.tex", ["--write"]),
+        ("make_tab_correctness.py", "tab_correctness.tex", ["--write"]),
+        ("make_tab_synthetic_recovery.py", "tab_synthetic_recovery.tex", []),
+        ("make_tab_multimodel_summary.py", "tab_multimodel_summary.tex", ["--write"]),
+        ("make_tab_multimodel_seeds.py", "tab_multimodel_seeds.tex", []),
+        ("make_tab_cross_implementation.py", "tab_cross_implementation.tex", []),
     ]:
         mod = _load_script(FIG_DIR / script_name, f"_test_{script_name[:-3]}")
-        mod.main(argv)
+        mod.main(argv + extra_args)
         tex_path = out_dir / expected_tex
         assert tex_path.is_file() and r"\begin{table" in tex_path.read_text(encoding="utf-8"), script_name
 
+    # Verify restored 5bb00f3 structure & labels across all 6 restored tables
+    corr_tex = (out_dir / "tab_correctness.tex").read_text(encoding="utf-8")
+    assert r"\label{tab:parity}" in corr_tex and r"\multirow{6}{=}{Fortran AMICA~1.7 parity}" in corr_tex
+    assert "PASS" not in corr_tex and "CHECK" not in corr_tex
+
+    cross_tex = (out_dir / "tab_cross_implementation.tex").read_text(encoding="utf-8")
+    assert r"\label{tab:cross-implementation}" in cross_tex
+    assert "AMICA-Python (PyTorch)" in cross_tex and r"\texttt{jamica}" in cross_tex
+
+    ds_tex = (out_dir / "tab_datasets_configs.tex").read_text(encoding="utf-8")
+    assert r"\label{tab:datasets-configs}" in ds_tex
+    assert r"\texttt{jamica}" in ds_tex and r"\texttt{amica}" not in ds_tex
+
+    mm_sum_tex = (out_dir / "tab_multimodel_summary.tex").read_text(encoding="utf-8")
+    assert r"\label{tab:multimodel-summary}" in mm_sum_tex and "Synthetic stationary control" in mm_sum_tex
+
+    mm_seed_tex = (out_dir / "tab_multimodel_seeds.tex").read_text(encoding="utf-8")
+    assert r"\label{tab:multimodel-seeds}" in mm_seed_tex and "9 of 10 seeds" in mm_seed_tex
+
     syn_tex = (out_dir / "tab_synthetic_recovery.tex").read_text(encoding="utf-8")
-    assert "0.999" not in syn_tex and "planted_mir" not in syn_tex
-    body_rows = [ln for ln in syn_tex.splitlines() if ln.strip().endswith(r"\\") and "Condition &" not in ln]
-    assert len(body_rows) == 2
+    assert r"\label{tab:synthetic-recovery}" in syn_tex
+    assert "jamica@3k & jamica@10k" in syn_tex
+    assert "Matched topography" in syn_tex and "Amari index" in syn_tex
+
+
+def test_fail_closed_on_missing_columns_or_empty_dataset(synthetic_archive: Path, tmp_path: Path) -> None:
+    # 1) plot_chunk_sweep.py fails closed if live_alloc_gb is missing from gpumem_decomp.csv
+    bad_decomp = tmp_path / "bad_gpumem_decomp.csv"
+    _write_csv(bad_decomp, ["impl", "chunk", "alloc_gb", "nvml_gb"], [{"impl": "jamica", "chunk": "4096", "alloc_gb": 1.0, "nvml_gb": 1.5}])
+    pcs = _load_script(FIG_DIR / "plot_chunk_sweep.py", "_test_pcs_fail")
+    with pytest.raises(KeyError, match="live_alloc_gb"):
+        pcs.build_gpu_decomp_figure(bad_decomp, tmp_path / "out_pcs")
+
+    # 2) make_tab_stopping_status.py fails closed on empty dataset in unified CSV (never defaults to ds004505)
+    bad_root = tmp_path / "bad_stopping_root"
+    _write_csv(
+        bad_root / "results/realeeg/aggregated/benchmark_results.csv",
+        ["dataset", "method", "n_iter_actual", "max_iter", "converged_before_cap"],
+        [{"dataset": "", "method": "Picard", "n_iter_actual": 80, "max_iter": 500, "converged_before_cap": True}],
+    )
+    mts = _load_script(FIG_DIR / "make_tab_stopping_status.py", "_test_mts_fail")
+    with pytest.raises(ValueError, match="empty 'dataset'"):
+        mts.main(["--results-root", str(bad_root), "--out", str(tmp_path / "out_mts")])
+
+    # 3) make_tab_datasets_configs.py fails closed when kappa_effective is missing
+    bad_ds_root = tmp_path / "bad_ds_root"
+    _write_csv(
+        bad_ds_root / "results/realeeg/aggregated/ds004505/benchmark_results.csv",
+        ["dataset", "subject", "duration_min", "kappa_channels"],
+        [{"dataset": "ds004505", "subject": "sub-01", "duration_min": 50.0, "kappa_channels": 55.0}],
+    )
+    mtd = _load_script(FIG_DIR / "make_tab_datasets_configs.py", "_test_mtd_fail")
+    with pytest.raises(KeyError, match="kappa_effective"):
+        mtd.main(["--results-root", str(bad_ds_root), "--out", str(tmp_path / "out_mtd"), "--write"])
+
+    # 4) make_tab_cross_implementation.py fails closed when peak_rss_gb column is missing
+    bad_ci_root = tmp_path / "bad_ci_root"
+    _write_csv(
+        bad_ci_root / "results/iter_curve/aggregated/iter_curve_slopes.csv",
+        ["device", "implementation", "n_points", "headline_iter", "headline_fit_time_s",
+         "ms_per_iter_ols", "gnu_time_max_rss_gb", "peak_vram_gb", "abs_ll_diff_vs_ref", "worst_matched_corr_vs_ref"],
+        [{"device": "cpu", "implementation": "amica_python_jax", "n_points": 4, "headline_iter": 1000,
+          "headline_fit_time_s": 100.0, "ms_per_iter_ols": 98.0, "gnu_time_max_rss_gb": 2.0,
+          "peak_vram_gb": "", "abs_ll_diff_vs_ref": 0.0, "worst_matched_corr_vs_ref": 1.0}],
+    )
+    _write_csv(
+        bad_ci_root / "results/iter_curve/aggregated/iter_curve_per_run.csv",
+        ["device", "implementation", "n_components", "n_samples"],
+        [{"device": "cpu", "implementation": "amica_python_jax", "n_components": 64, "n_samples": 785328}],
+    )
+    mtc = _load_script(FIG_DIR / "make_tab_cross_implementation.py", "_test_mtc_fail")
+    with pytest.raises(KeyError, match="peak_rss_gb"):
+        mtc.main(["--results-root", str(bad_ci_root), "--out", str(tmp_path / "out_mtc")])
 
 
 # ---------------------------------------------------------------------------

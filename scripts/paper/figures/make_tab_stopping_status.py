@@ -41,17 +41,20 @@ ORDER = ["AMICA-Python (JAX-GPU)", "AMICA-Python (JAX-CPU)",
          "AMICA-Python (NumPy-CPU)", "Picard", "Infomax", "FastICA"]
 
 
-def _summarise_rows(rows: list[dict]) -> dict[str, dict]:
+REQUIRED_COLUMNS = ("method", "n_iter_actual", "max_iter", "converged_before_cap")
+
+
+def _summarise_rows(rows: list[dict], source: Path) -> dict[str, dict]:
     by: dict[str, list[dict]] = {}
     for r in rows:
         by.setdefault(r["method"], []).append(r)
     out = {}
     for method, rs in by.items():
         iters = [int(float(r["n_iter_actual"])) for r in rs
-                 if r.get("n_iter_actual") not in (None, "", "nan")]
-        caps = {int(float(r["max_iter"])) for r in rs if r.get("max_iter")}
+                 if r["n_iter_actual"] not in (None, "", "nan")]
+        caps = {int(float(r["max_iter"])) for r in rs if r["max_iter"] not in (None, "", "nan")}
         at_cap = sum(1 for r in rs
-                     if str(r.get("converged_before_cap", "")).lower() in ("false", "0"))
+                     if str(r["converged_before_cap"]).lower() in ("false", "0"))
         out[method] = {
             "n": len(rs),
             "median_iter": int(statistics.median(iters)) if iters else None,
@@ -61,8 +64,18 @@ def _summarise_rows(rows: list[dict]) -> dict[str, dict]:
     return out
 
 
+def _read_checked_csv(path: Path, required: tuple[str, ...]) -> list[dict]:
+    with path.open(encoding="utf-8", newline="") as fh:
+        reader = csv.DictReader(fh)
+        cols = set(reader.fieldnames or [])
+        missing = [c for c in required if c not in cols]
+        if missing:
+            raise KeyError(f"{path}: missing required column(s) {missing}")
+        return list(reader)
+
+
 def summarise(path: Path) -> dict[str, dict]:
-    return _summarise_rows(list(csv.DictReader(path.open(encoding="utf-8"))))
+    return _summarise_rows(_read_checked_csv(path, REQUIRED_COLUMNS), path)
 
 
 def _load_stopping_by_dataset() -> dict[str, dict[str, dict]]:
@@ -76,11 +89,14 @@ def _load_stopping_by_dataset() -> dict[str, dict[str, dict]]:
         return out
     unified = agg / "benchmark_results.csv"
     if unified.is_file():
-        all_rows = list(csv.DictReader(unified.open(encoding="utf-8")))
+        all_rows = _read_checked_csv(unified, ("dataset",) + REQUIRED_COLUMNS)
         by_ds: dict[str, list[dict]] = {}
-        for r in all_rows:
-            by_ds.setdefault(r.get("dataset") or "ds004505", []).append(r)
-        return {ds: _summarise_rows(rs) for ds, rs in by_ds.items()}
+        for idx, r in enumerate(all_rows, start=2):
+            ds_raw = r["dataset"]
+            if ds_raw is None or not str(ds_raw).strip():
+                raise ValueError(f"{unified}: row {idx} has empty 'dataset' value")
+            by_ds.setdefault(str(ds_raw).strip(), []).append(r)
+        return {ds: _summarise_rows(rs, unified) for ds, rs in by_ds.items()}
     raise FileNotFoundError(f"No benchmark_results.csv under {agg}")
 
 

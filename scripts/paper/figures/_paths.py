@@ -26,15 +26,23 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
+def _first_env(*names: str) -> str | None:
+    for name in names:
+        val = os.environ.get(name)
+        if val:
+            return val
+    return None
+
+
 def _default_results_root() -> Path:
-    env_val = os.environ.get("JAMICA_BENCH_RESULTS") or os.environ.get("AMICA_BENCH_DATA")
+    env_val = _first_env("JAMICA_BENCH_RESULTS", "AMICA_BENCH_DATA")
     if env_val:
         return Path(env_val).expanduser().resolve()
     return (Path(tempfile.gettempdir()) / "jamica_bench_results").resolve()
 
 
 def _default_out_root(results_root: Path) -> Path:
-    env_val = os.environ.get("JAMICA_BENCH_OUT") or os.environ.get("AMICA_BENCH_TEX_OUT")
+    env_val = _first_env("JAMICA_BENCH_OUT", "AMICA_BENCH_TEX_OUT")
     if env_val:
         return Path(env_val).expanduser().resolve()
     return (results_root / "paper_assets").resolve()
@@ -54,9 +62,7 @@ def configure_paths(
         DATA_ROOT = Path(results_root).expanduser().resolve()
     if out_root is not None:
         OUT_ROOT = Path(out_root).expanduser().resolve()
-    elif results_root is not None and not (
-        os.environ.get("JAMICA_BENCH_OUT") or os.environ.get("AMICA_BENCH_TEX_OUT")
-    ):
+    elif results_root is not None and _first_env("JAMICA_BENCH_OUT", "AMICA_BENCH_TEX_OUT") is None:
         OUT_ROOT = (DATA_ROOT / "paper_assets").resolve()
     return DATA_ROOT, OUT_ROOT
 

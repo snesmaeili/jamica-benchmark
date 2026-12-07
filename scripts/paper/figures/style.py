@@ -213,7 +213,7 @@ def impl_label(key: str) -> str:
 
 def is_mixed_precision(key: str, *, dtype: str | None = None) -> bool:
     """Return True when the series represents mixed-precision compute."""
-    d = (dtype or "").strip().lower()
+    d = "" if dtype is None else dtype.strip().lower()
     return d == "mixed" or "mixed" in key.strip().lower()
 
 
@@ -224,7 +224,7 @@ def precision_linestyle(key: str, *, dtype: str | None = None) -> str:
 
 def backend_marker(key: str, *, backend: str | None = None) -> str:
     """``'o'`` for JAX (and default), ``'s'`` for NumPy."""
-    b = (backend or "").strip().lower()
+    b = "" if backend is None else backend.strip().lower()
     k = key.strip().lower()
     if b == "numpy" or "numpy" in k:
         return BACKEND_MARKERS["numpy"]
@@ -256,10 +256,11 @@ def series_style(
     """Return explicit ``{color, linestyle, marker, markerfacecolor, markeredgecolor, markeredgewidth, label}`` kwargs."""
     base_label = impl_label(key)
     k = key.strip().lower()
+    b = "" if backend is None else backend.strip().lower()
     suffix_parts: list[str] = []
-    if (backend or "").strip().lower() == "numpy" or "numpy" in k:
+    if b == "numpy" or "numpy" in k:
         suffix_parts.append("NumPy")
-    elif canonical_impl(key) == "jamica" and ("jax" in k or (backend or "").strip().lower() == "jax"):
+    elif canonical_impl(key) == "jamica" and ("jax" in k or b == "jax"):
         suffix_parts.append("JAX")
     if is_mixed_precision(key, dtype=dtype):
         suffix_parts.append("mixed")

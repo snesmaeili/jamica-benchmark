@@ -402,17 +402,22 @@ def build_iter_figure(cpu_iter_csv: Path | None, gpu_iter_csv: Path | None, out_
 
 def build_gpu_decomp_figure(decomp_csv: Path, out_dir: Path) -> tuple[Path, Path]:
     """3-panel GPU memory decomposition: active, total NVML, and total/active ratio."""
+    required_cols = ("impl", "chunk", "live_alloc_gb", "nvml_total_gb")
     by_impl: dict[str, dict[int, tuple[float | None, float | None, float | None]]] = {}
     with decomp_csv.open("r", encoding="utf-8", newline="") as fh:
-        for r in csv.DictReader(fh):
+        reader = csv.DictReader(fh)
+        cols = set(reader.fieldnames or [])
+        missing = [c for c in required_cols if c not in cols]
+        if missing:
+            raise KeyError(f"{decomp_csv}: missing required column(s) {missing}")
+        for r in reader:
             ch_raw = r["chunk"]
             if ch_raw in ("fullbatch", "auto"):
                 continue
-            by_impl.setdefault(r["impl"], {})[int(ch_raw)] = (
-                _f(r.get("active_gb_median") or r.get("alloc_gb")),
-                _f(r.get("total_nvml_gb_median") or r.get("nvml_gb")),
-                _f(r.get("total_over_active")),
-            )
+            active = _f(r["live_alloc_gb"])
+            total = _f(r["nvml_total_gb"])
+            ratio = (total / active) if (active is not None and total is not None and active > 0) else None
+            by_impl.setdefault(r["impl"], {})[int(ch_raw)] = (active, total, ratio)
 
     with apply_publication_style():
         fig, axes = figure_grid(1, 3, width="double", panel_height_in=2.85)
@@ -459,7 +464,7 @@ def build_gpu_decomp_figure(decomp_csv: Path, out_dir: Path) -> tuple[Path, Path
             )
             for im in GPU_IMPLS if im in by_impl
         ]
-        fig.legend(handles=handles, loc="outside lower center", ncol=len(handles) or 1, frameon=False, fontsize=8.2)
+        fig.legend(handles=handles, loc="outside lower center", ncol=max(1, len(handles)), frameon=False, fontsize=8.2)
         return save_figure_pair(fig, out_dir, "fig_gpu_memory_decomp")
 
 

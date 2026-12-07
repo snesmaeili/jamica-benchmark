@@ -36,9 +36,15 @@ from style import (
 
 
 def _load_from_aggregated(csv_path: Path) -> list[tuple[str, dict[str, dict[int, float]]]]:
+    required_cols = ("device", "dataset", "subject", "implementation", "n_iter", "fit_time_s")
     by_panel: dict[str, dict[str, dict[int, list[float]]]] = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
     with csv_path.open("r", encoding="utf-8", newline="") as fh:
-        for r in csv.DictReader(fh):
+        reader = csv.DictReader(fh)
+        cols = set(reader.fieldnames or [])
+        missing = [c for c in required_cols if c not in cols]
+        if missing:
+            raise KeyError(f"{csv_path}: missing required column(s) {missing}")
+        for r in reader:
             panel = f"{r['device'].upper()} ({r['dataset']} {r['subject']})"
             impl = r["implementation"]
             n_it = int(float(r["n_iter"]))
@@ -60,11 +66,19 @@ def _load_from_raw_panel(root: Path) -> dict[str, dict[int, float]]:
         if "warmup" in fp.parts or fp.name.startswith("warmup_"):
             continue
         d = json.loads(fp.read_text(encoding="utf-8"))
-        if d.get("is_warmup") or d.get("error") or d.get("fit_time_s") is None:
+        if bool(d.get("is_warmup", False)):
             continue
-        n_it = int(d.get("n_iter") or d.get("max_iter") or 0)
+        if "error" in d and d["error"] is not None:
+            continue
+        if "fit_time_s" not in d or d["fit_time_s"] is None:
+            continue
+        if "n_iter" not in d or d["n_iter"] is None:
+            raise KeyError(f"{fp}: missing required key 'n_iter'")
+        if "implementation" not in d or not str(d["implementation"]).strip():
+            raise KeyError(f"{fp}: missing required key 'implementation'")
+        n_it = int(d["n_iter"])
         if n_it <= 0:
-            continue
+            raise ValueError(f"{fp}: non-positive 'n_iter' value {n_it}")
         by_impl[str(d["implementation"])][n_it].append(float(d["fit_time_s"]))
     return {
         impl: {it: float(np.median(vals)) for it, vals in sorted(it_map.items())}
