@@ -328,19 +328,41 @@ def build_iter_figure(cpu_iter_csv: Path | None, gpu_iter_csv: Path | None, out_
     cpu = _load_iter_summary(cpu_iter_csv) if cpu_iter_csv else {}
     gpu = _load_iter_summary(gpu_iter_csv) if gpu_iter_csv else {}
 
+    def _ref_ll_by_budget(data: dict[str, list[dict]]) -> dict[int, float]:
+        ref: dict[int, float] = {}
+        for r in data.get("jamica", []):
+            v = _f(r.get("ll_median"))
+            if v is not None:
+                ref[int(r["max_iter"])] = v
+        return ref
+
     with apply_publication_style():
         fig, axes = figure_grid(2, 2, width="double", panel_height_in=2.85)
         panels = [
-            (axes[0, 0], gpu, GPU_IMPLS, "t_subj_median", "Fit time (s)", "GPU fit time vs iterations", "A"),
-            (axes[0, 1], gpu, GPU_IMPLS, "ll_median", "Final log-likelihood", "GPU convergence vs iterations", "B"),
-            (axes[1, 0], cpu, CPU_IMPLS, "t_subj_median", "Fit time (s)", "CPU fit time vs iterations", "C"),
-            (axes[1, 1], cpu, CPU_IMPLS, "ll_median", "Final log-likelihood", "CPU convergence vs iterations", "D"),
+            (axes[0, 0], gpu, GPU_IMPLS, "t_subj_median", "Fit time (s)", "GPU fit time vs iterations", "A", False),
+            (axes[0, 1], gpu, GPU_IMPLS, "ll_median", r"$\Delta$LL vs jamica f64", "GPU log-likelihood diff vs jamica", "B", True),
+            (axes[1, 0], cpu, CPU_IMPLS, "t_subj_median", "Fit time (s)", "CPU fit time vs iterations", "C", False),
+            (axes[1, 1], cpu, CPU_IMPLS, "ll_median", r"$\Delta$LL vs jamica f64", "CPU log-likelihood diff vs jamica", "D", True),
         ]
-        for ax, data, impls, col, ylab, title, letter in panels:
+        for ax, data, impls, col, ylab, title, letter, diff_vs_ref in panels:
+            ref_ll = _ref_ll_by_budget(data) if diff_vs_ref else {}
+            if diff_vs_ref:
+                ax.axhline(0.0, color=INK_MUTED, lw=0.9, ls=":", zorder=1)
             for im in impls:
                 rows = data.get(im, [])
-                xs = [int(r["max_iter"]) for r in rows if _f(r.get(col)) is not None]
-                ys = [_f(r.get(col)) for r in rows if _f(r.get(col)) is not None]
+                xs: list[int] = []
+                ys: list[float] = []
+                for r in rows:
+                    v = _f(r.get(col))
+                    if v is None:
+                        continue
+                    mi = int(r["max_iter"])
+                    if diff_vs_ref:
+                        if mi not in ref_ll:
+                            continue
+                        v = v - ref_ll[mi]
+                    xs.append(mi)
+                    ys.append(v)
                 if xs:
                     st = series_style(im)
                     ax.plot(
@@ -355,7 +377,7 @@ def build_iter_figure(cpu_iter_csv: Path | None, gpu_iter_csv: Path | None, out_
                         markersize=4.5,
                         label=st["label"],
                     )
-            ax.set_xlabel("Iteration budget (B = 64K)")
+            ax.set_xlabel("Iteration budget (block size 65,536 samples)")
             ax.set_ylabel(ylab)
             ax.set_title(title)
             panel_label(ax, letter)

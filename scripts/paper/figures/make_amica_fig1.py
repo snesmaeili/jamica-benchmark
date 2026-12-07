@@ -24,10 +24,10 @@ import style as pubstyle
 OUT = OUT_ROOT / "fig_amica_workflow.svg"
 W, H = 1360, 812
 
-# ---- publication palette aligned with style.py ----
+# ---- publication palette aligned with style.py (single-implementation jamica + neutral ink) ----
 INK = pubstyle.INK; SUB = pubstyle.INK_SECONDARY; HBORD = pubstyle.INK
-TEAL = pubstyle.impl_color("pyamica"); NAVY = pubstyle.impl_color("jamica"); PETROL = pubstyle.impl_color("pyamica")
-PURPLE = pubstyle.impl_color("picard"); OCHRE = pubstyle.impl_color("pamica"); RED = pubstyle.impl_color("amica_python")
+TEAL = pubstyle.impl_color("jamica"); NAVY = pubstyle.impl_color("jamica"); PETROL = pubstyle.INK_SECONDARY
+PURPLE = pubstyle.INK_MUTED; OCHRE = pubstyle.INK_SECONDARY; RED = pubstyle.INK
 B_GPU = pubstyle.impl_color("jamica"); B_CPU = "#3b8eea"; B_NPY = "#6eaef2"
 RAMP = ["#f7fcf0", "#7bccc4", "#0868ac"]                   # EEG heatmap (GnBu)
 

@@ -367,6 +367,42 @@ def figure_grid(
     return fig, axes
 
 
+def finish_axes(ax: Axes, grid_axis: Literal["x", "y", "both"] | None = None) -> None:
+    """Apply publication spine/tick cleanup with optional faint reference grid."""
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.tick_params(which="both", length=0)
+    if grid_axis:
+        ax.grid(axis=grid_axis, color="#D9DCE0", linewidth=0.5, alpha=0.8)
+        ax.set_axisbelow(True)
+
+
+def panel_title(ax: Axes, label: str, title: str, y: float = 1.04) -> None:
+    """Place bold panel letter and title aligned above an axes in INK."""
+    ax.text(
+        0.0,
+        y,
+        label,
+        transform=ax.transAxes,
+        fontsize=PANEL_LETTER_PT,
+        fontweight="bold",
+        ha="left",
+        va="bottom",
+        color=INK,
+    )
+    ax.text(
+        0.13,
+        y,
+        title,
+        transform=ax.transAxes,
+        fontsize=10.0,
+        fontweight="bold",
+        ha="left",
+        va="bottom",
+        color=INK,
+    )
+
+
 def panel_label(
     ax: Axes, letter: str, *, offset_points: tuple[float, float] = (-26.0, 8.0)
 ) -> None:

@@ -380,25 +380,36 @@ def synthetic_archive(tmp_path: Path) -> Path:
         decomp_rows,
     )
 
-    # iter_sweep_cpu & iter_sweep_gpu at c65536
+    # iter_sweep_cpu & iter_sweep_gpu at c65536 (distinct ll_median offsets so ΔLL vs jamica f64 separates clearly)
     cpu_iter_rows = []
     gpu_iter_rows = []
     for mi in (50, 100, 250, 500):
-        for impl, rate in [("jamica", 0.95), ("jamica_mixed", 0.58), ("jamica_numpy_mixed", 5.20), ("pyamica", 1.08)]:
+        base_ll = -1.25 + 0.0003 * mi
+        for impl, rate, ll_off in [
+            ("jamica", 0.95, 0.0),
+            ("jamica_mixed", 0.58, -0.0004),
+            ("jamica_numpy_mixed", 5.20, -0.0007),
+            ("pyamica", 1.08, 0.0012),
+        ]:
             cpu_iter_rows.append({
                 "device": "cpu", "max_iter": mi, "impl": impl, "chunk": "65536",
                 "n_cells": 25, "n_subjects": 25, "t_subj_median": round(rate * mi + 3.0, 2), "t_subj_iqr": 5.0,
-                "mem_median": 2.4, "ll_median": round(-1.25 + 0.0003 * mi, 4),
+                "mem_median": 2.4, "ll_median": round(base_ll + ll_off, 5),
                 "s_per_iter_per_1m_median": rate,
                 "s_per_iter_per_1m_p25_selected": rate * 0.95, "s_per_iter_per_1m_p75_selected": rate * 1.05, "s_per_iter_per_1m_iqr_selected": rate * 0.10,
                 "s_per_iter_per_1m_p25_r1": rate * 0.95, "s_per_iter_per_1m_p75_r1": rate * 1.05, "s_per_iter_per_1m_iqr_r1": rate * 0.10,
             })
     for mi in (250, 1000, 2000, 3000):
-        for impl, rate in [("jamica", 0.042), ("jamica_mixed", 0.026), ("pamica", 0.115)]:
+        base_ll = -1.20 + 0.00004 * mi
+        for impl, rate, ll_off in [
+            ("jamica", 0.042, 0.0),
+            ("jamica_mixed", 0.026, -0.0003),
+            ("pamica", 0.115, -0.0018),
+        ]:
             gpu_iter_rows.append({
                 "device": "gpu", "max_iter": mi, "impl": impl, "chunk": "65536",
                 "n_cells": 25, "n_subjects": 25, "t_subj_median": round(rate * mi + 1.5, 2), "t_subj_iqr": 1.0,
-                "mem_median": 6.5, "ll_median": round(-1.20 + 0.00004 * mi, 4),
+                "mem_median": 6.5, "ll_median": round(base_ll + ll_off, 5),
                 "s_per_iter_per_1m_median": rate,
                 "s_per_iter_per_1m_p25_selected": rate * 0.96, "s_per_iter_per_1m_p75_selected": rate * 1.04, "s_per_iter_per_1m_iqr_selected": rate * 0.08,
                 "s_per_iter_per_1m_p25_r1": rate * 0.96, "s_per_iter_per_1m_p75_r1": rate * 1.04, "s_per_iter_per_1m_iqr_r1": rate * 0.08,
@@ -440,7 +451,8 @@ def test_make_main_figures_reads_aggregated_and_emits_all_pairs(synthetic_archiv
     for stem in (
         "fig2_reference_agreement",
         "fig3_real_eeg_benchmark",
-        "fig4_runtime_memory",
+        "fig4_realeeg_runtime",
+        "fig4b_fixed_workload_speed",
         "fig5_multimodel_stationarity",
         "figS1_dipolarity_sensitivity",
         "figS3_convergence",
@@ -449,6 +461,56 @@ def test_make_main_figures_reads_aggregated_and_emits_all_pairs(synthetic_archiv
         assert (out_dir / f"{stem}.png").is_file() and (out_dir / f"{stem}.png").stat().st_size > 0
     stats = json.loads((out_dir / "main_figure_stats.json").read_text(encoding="utf-8"))
     assert stats["layout"] == "results/<study>/aggregated/"
+
+
+def test_make_main_figures_rebind_paths_all_under_results_root(tmp_path: Path) -> None:
+    """Every data path constant must rebind strictly under --results-root (and outputs under --out)."""
+    import re
+
+    mod = _load_script(FIG_DIR / "make_main_figures.py", "_test_rebind_paths")
+    custom_results = (tmp_path / "custom_results").resolve()
+    custom_out = (tmp_path / "custom_out").resolve()
+    mod._rebind_paths(custom_results, custom_out)
+
+    single_data_paths = [
+        "WORKSPACE", "CAMPAIGN_ROOT", "REFERENCE_EVIDENCE", "REFERENCE_DENSITY",
+        "REFERENCE_BACKEND", "FIG2_TOPOGRAPHY_ROOT", "FIG2_TOPOGRAPHY_MATCHED",
+        "FIG2_TOPOGRAPHY_SUMMARY", "FIG2_TOPOGRAPHY_SELECTED", "FIG2_TOPOGRAPHY_CONFIG",
+        "FIG2_TOPOGRAPHY_MAPS", "FIG2_TOPOGRAPHY_MANIFEST", "FIG1_EMPIRICAL_DENSITIES",
+        "FIG1_EMPIRICAL_AUDIT", "FIG3_SYNTHETIC_AUDIT", "FIG5_TWO_REGIME",
+        "BENCH_505", "BENCH_505_TIMED", "BENCH_504", "BENCH_621", "ITER_TRACE",
+        "CONVERGENCE_AUDIT_CSV", "CONVERGENCE_AUDIT_JSON",
+        "MEMORY_CSV", "MEMORY_JSON_ROOT", "MEMORY_MULTISUBJECT_ROOT", "MEMORY_RECHECK_ROOT",
+        "FIXED_WORKLOAD_CPU_ROOT", "SYNTHETIC_JSON",
+        "MULTIMODEL_AUDIT_CSV", "MULTIMODEL_AUDIT_JSON", "MM_ROOT",
+    ]
+    for name in single_data_paths:
+        val = getattr(mod, name).resolve()
+        assert val == custom_results or custom_results in val.parents, f"{name}={val} not under {custom_results}"
+
+    for mapping_name in (
+        "RUNTIME_GPU_ROOTS", "MM_ROOTS", "SURR_ROOTS",
+        "SINGLE_MODEL_SYNTHETIC_ROOTS", "COMPONENT_METRICS",
+    ):
+        mapping = getattr(mod, mapping_name)
+        assert len(mapping) > 0
+        for k, v in mapping.items():
+            rv = Path(v).resolve()
+            assert custom_results in rv.parents, f"{mapping_name}[{k!r}]={rv} not under {custom_results}"
+
+    for out_name in ("FIG_DIR", "FIG4_RUNTIME_AUDIT"):
+        ov = getattr(mod, out_name).resolve()
+        assert ov == custom_out or custom_out in ov.parents, f"{out_name}={ov} not under {custom_out}"
+
+    # Verify typography and colour alias hygiene in make_main_figures.py
+    src = (FIG_DIR / "make_main_figures.py").read_text(encoding="utf-8")
+    assert not re.search(r"\b(BLUE|LIGHT_BLUE|GREEN|ORANGE|MAGENTA)\b|#004B73", src)
+    sub_75 = [
+        m.group(0)
+        for m in re.finditer(r"\b(?:fontsize|labelsize|label_fontsize)\s*=\s*([0-9]+(?:\.[0-9]+)?)\b", src)
+        if float(m.group(1)) < 7.5
+    ]
+    assert sub_75 == [], f"Found sub-7.5pt font sizes: {sub_75}"
 
 
 def test_fig1_workflow_and_empirical_densities(synthetic_archive: Path, tmp_path: Path) -> None:
