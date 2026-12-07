@@ -299,6 +299,7 @@ def main(argv: list[str] | None = None) -> int:
     # Panel B: per-seed synthetic multi-model control table (merged per Decision 34)
     panel_b_block = ""
     recovery_note = ""
+    panel_b_caption_sentence = ""
     if seed_rows:
         med_b = {
             k: st.median([r[k] for r in seed_rows])
@@ -308,6 +309,35 @@ def main(argv: list[str] | None = None) -> int:
         min_sir = min(r["sir"] for r in seed_rows)
         max_sir = max(r["sir"] for r in seed_rows)
         max_err = max(r["err"] for r in seed_rows)
+        sub99 = [r for r in seed_rows if _is_seed_recovered(r) and r["frac"] < 0.99]
+        if sub99:
+            s_ids = [str(r["seed"]) for r in sub99]
+            if len(s_ids) == 1:
+                seed_list_str = f"seed {s_ids[0]}"
+                verb = "falls"
+            elif len(s_ids) == 2:
+                seed_list_str = f"seeds {s_ids[0]} and {s_ids[1]}"
+                verb = "fall"
+            else:
+                seed_list_str = "seeds " + ", ".join(s_ids[:-1]) + f", and {s_ids[-1]}"
+                verb = "fall"
+            lo_f = min(r["frac"] for r in sub99)
+            hi_f = max(r["frac"] for r in sub99)
+            range_str = f"{lo_f:.3f}" if f"{lo_f:.3f}" == f"{hi_f:.3f}" else f"{lo_f:.3f}--{hi_f:.3f}"
+            panel_b_caption_sentence = (
+                " In Panel~B, regime recovery is defined by "
+                "$|N_{\\mathrm{eff}}(3) - 3| \\le 0.1$, $\\mathrm{SIR} \\ge 20\\text{ dB}$, "
+                "and map error $< 10^{-3}$; under the preprint criterion "
+                "($\\Delta\\mathrm{LL}(3)/\\Delta\\mathrm{LL}(10) \\ge 0.99$), "
+                f"{seed_list_str} {verb} just below ({range_str})."
+            )
+        else:
+            panel_b_caption_sentence = (
+                " In Panel~B, regime recovery is defined by "
+                "$|N_{\\mathrm{eff}}(3) - 3| \\le 0.1$, $\\mathrm{SIR} \\ge 20\\text{ dB}$, "
+                "and map error $< 10^{-3}$ (rather than the preprint "
+                "$\\Delta\\mathrm{LL}(3)/\\Delta\\mathrm{LL}(10) \\ge 0.99$ cutoff)."
+            )
         b_lines: list[str] = []
         for r in seed_rows:
             flag = "" if _is_seed_recovered(r) else r"$^{*}$"
@@ -367,7 +397,7 @@ Panel~A reports cohort medians of in-sample likelihood gain relative to \\(M=1\\
 model count at \\(M=10\\) across real-EEG cohorts, phase-randomized surrogates, and the
 synthetic stationary control ({stat_seed_phrase}). Panel~B reports per-seed recovery metrics
 for the synthetic three-regime non-stationary control (\\(M_{{\\mathrm{{true}}}}=3\\)) alongside
-its matched stationary counterpart.
+its matched stationary counterpart.{panel_b_caption_sentence}
 }}
 \\label{{tab:multimodel-summary}}
 

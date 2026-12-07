@@ -1203,6 +1203,8 @@ def test_all_rewired_table_scripts(synthetic_archive: Path, tmp_path: Path) -> N
 
     mm_sum_tex = (out_dir / "tab_multimodel_summary.tex").read_text(encoding="utf-8")
     assert r"\label{tab:multimodel-summary}" in mm_sum_tex and "Synthetic stationary control" in mm_sum_tex
+    assert r"$|N_{\mathrm{eff}}(3) - 3| \le 0.1$, $\mathrm{SIR} \ge 20\text{ dB}$, and map error $< 10^{-3}$" in mm_sum_tex
+    assert r"\Delta\mathrm{LL}(3)/\Delta\mathrm{LL}(10) \ge 0.99" in mm_sum_tex
 
     mm_seed_tex = (out_dir / "tab_multimodel_seeds.tex").read_text(encoding="utf-8")
     assert r"\label{tab:multimodel-seeds}" in mm_seed_tex and "9 of 10 seeds" in mm_seed_tex

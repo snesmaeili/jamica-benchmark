@@ -290,12 +290,13 @@ def test_multimodel_unified_two_panel_10seeds_and_actual_recovery_criteria(tmp_p
                     "ll_final": -1.2 + 0.005 * (m - 1), "effective_models": min(float(m), 8.0),
                 })
 
-    # 10 synthetic seeds where 4 seeds have frac=0.988 (<0.99!) YET recover all 3 regimes cleanly
+    # 10 synthetic seeds where 4 seeds have frac in 0.987--0.989 (<0.99!) YET recover all 3 regimes cleanly
+    sub99_fracs = {0: 0.9874, 4: 0.9882, 8: 0.9879, 9: 0.9894}
     for s in range(10):
         stat = [{"H": h, "ll": -1.25 + (0.0004 + 0.00002 * s) * (h - 1), "n_eff": 1.0 + 0.1 * (h - 1),
                  "sir_db": 20.0, "model_error": 0.03} for h in range(1, 11)]
         ns_dll3 = 0.310
-        ns_dll10 = ns_dll3 / (0.988 if s in (0, 4, 8, 9) else 1.005)
+        ns_dll10 = ns_dll3 / sub99_fracs.get(s, 1.005)
         nonstat = []
         for h in range(1, 11):
             gain = 0.0 if h == 1 else (0.18 if h == 2 else (ns_dll3 if h < 10 else ns_dll10))
@@ -316,6 +317,8 @@ def test_multimodel_unified_two_panel_10seeds_and_actual_recovery_criteria(tmp_p
     assert "all 10 of 10 seeds cleanly recovered" in tex
     assert "$^{*}$" not in tex
     assert "did not separate the three regimes" not in tex
+    assert r"$|N_{\mathrm{eff}}(3) - 3| \le 0.1$, $\mathrm{SIR} \ge 20\text{ dB}$, and map error $< 10^{-3}$" in tex
+    assert r"under the preprint criterion ($\Delta\mathrm{LL}(3)/\Delta\mathrm{LL}(10) \ge 0.99$), seeds 0, 4, 8, and 9 fall just below (0.987--0.989)." in tex
 
 
 def test_node_sharing_distinct_labels_metric_col_and_log_job_id_fallback(tmp_path: Path) -> None:
