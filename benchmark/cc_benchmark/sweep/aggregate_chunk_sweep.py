@@ -160,12 +160,21 @@ def load_cells(root: Path) -> list[dict]:
                 impl = KEY_TO_IMPL.get(rm["key"], rm["key"])
                 n_iter = int(d.get("n_iter") or 0)
                 fit = _f(d.get("fit_time_s"))
+                steady = _f(d.get("steady_iter_s"))
                 n_samples = int(d.get("n_samples") or 0)
+                s_per_iter = steady if steady is not None else ((fit / n_iter) if (fit is not None and n_iter) else None)
+                s_per_iter_per_1m = (
+                    (s_per_iter / (n_samples / 1e6))
+                    if (s_per_iter is not None and n_samples > 0)
+                    else None
+                )
                 vs = d.get("vram_stats") or {}
                 pool = _f(vs.get("peak_pool_bytes"))
                 prov = d.get("provenance") or {}
                 rows.append({
                     "device": device,
+                    "cell": cell_dir.name,
+                    "raw_impl": rm["key"],
                     "impl": impl,
                     "dtype": d.get("dtype", "mixed" if "mixed" in impl else "float64"),
                     "estep_path": d.get("estep_path"),
@@ -174,6 +183,7 @@ def load_cells(root: Path) -> list[dict]:
                     "subject": rm["subject"],
                     "fit_time_s": fit,
                     "s_per_iter": (fit / n_iter) if (fit is not None and n_iter) else None,
+                    "s_per_iter_per_1m": s_per_iter_per_1m,
                     "ll_final": _f(d.get("ll_final")),
                     "n_iter": n_iter,
                     "max_iter": int(d.get("max_iter") or m["iter"]),
@@ -190,9 +200,73 @@ def load_cells(root: Path) -> list[dict]:
                     "gpu_slice": prov.get("gpu_slice"),
                     "threads_requested": d.get("threads_requested"),
                     "hostname": prov.get("hostname"),
+                    "source_run": "r1",
                     "file": str(f),
                 })
     return rows
+
+
+def load_slow_fit_selection(tsv_path: Path) -> dict[tuple[str, str, str], dict[str, str]]:
+    """Load ``slow_fit_selection.tsv`` keyed by ``(cell, impl, subject)``."""
+    selection: dict[tuple[str, str, str], dict[str, str]] = {}
+    with tsv_path.open("r", encoding="utf-8", newline="") as fh:
+        reader = csv.DictReader(fh, delimiter="\t")
+        required = {"cell", "impl", "subject", "chosen"}
+        if reader.fieldnames is None or not required.issubset(set(reader.fieldnames)):
+            raise ValueError(
+                f"{tsv_path}: missing required columns {sorted(required - set(reader.fieldnames or ()))}"
+            )
+        for row in reader:
+            cell = row["cell"].strip()
+            impl = row["impl"].strip()
+            subject = row["subject"].strip()
+            chosen = row["chosen"].strip().lower()
+            if chosen not in ("r1", "r2"):
+                raise ValueError(f"{tsv_path}: invalid chosen={chosen!r} for {(cell, impl, subject)}")
+            selection[(cell, impl, subject)] = dict(row)
+    return selection
+
+
+def apply_slow_fit_selection(
+    rows: list[dict],
+    selection_tsv: Path,
+    rerun_root: Path,
+) -> list[dict]:
+    """Overlay selected ``r2`` fits from ``rerun_root`` without mutating any ``r1`` files."""
+    selection = load_slow_fit_selection(selection_tsv)
+    r2_rows = load_cells(rerun_root)
+    r2_index: dict[tuple[str, str, str], dict] = {}
+    for rr in r2_rows:
+        rr_copy = dict(rr)
+        rr_copy["source_run"] = "r2"
+        r2_index[(rr["cell"], rr["raw_impl"], rr["subject"])] = rr_copy
+        r2_index[(rr["cell"], rr["impl"], rr["subject"])] = rr_copy
+
+    out: list[dict] = []
+    applied = 0
+    for r in rows:
+        key_raw = (r.get("cell", ""), r.get("raw_impl", r["impl"]), r["subject"])
+        key_mapped = (r.get("cell", ""), r["impl"], r["subject"])
+        sel = selection.get(key_raw) or selection.get(key_mapped)
+        if sel is not None and sel["chosen"].strip().lower() == "r2":
+            replacement = r2_index.get(key_raw) or r2_index.get(key_mapped)
+            if replacement is None:
+                raise FileNotFoundError(
+                    f"slow_fit_selection chose r2 for {key_raw}, but no matching result found under {rerun_root}"
+                )
+            out.append(dict(replacement))
+            applied += 1
+        else:
+            rc = dict(r)
+            rc.setdefault("source_run", "r1")
+            out.append(rc)
+
+    expected_r2 = sum(1 for v in selection.values() if v["chosen"].strip().lower() == "r2")
+    if applied != expected_r2:
+        raise ValueError(
+            f"slow_fit_selection requested {expected_r2} r2 replacements, but matched {applied} base rows"
+        )
+    return out
 
 
 def write_csv(path: Path, header: list[str], rows: list[list]) -> None:
@@ -221,12 +295,17 @@ def summarize(rows: list[dict]) -> list[list]:
         for r in rs:
             by_subj[r["subject"]].append(r)
         subj_t = [_med([x["fit_time_s"] for x in v]) for v in by_subj.values()]
+        subj_norm = [_med([x.get("s_per_iter_per_1m") for x in v]) for v in by_subj.values()]
+        norm_p25 = _pct(subj_norm, 25)
+        norm_p75 = _pct(subj_norm, 75)
+        norm_iqr = (norm_p75 - norm_p25) if (norm_p25 is not None and norm_p75 is not None) else None
         out.append([
             device, impl, chunk, len(rs), len(by_subj), "|".join(sorted(by_subj)),
             _fmt(_med([r["fit_time_s"] for r in rs])), _fmt(_med(subj_t)), _fmt(_pct(subj_t, 25)), _fmt(_pct(subj_t, 75)),
             _fmt(_med([mem_of(r) for r in rs])), _fmt(_med([r["s_per_iter"] for r in rs])), _fmt(_med([r["ll_final"] for r in rs])),
             min(r["n_iter"] for r in rs), _fmt(_med([float(r["n_iter"]) for r in rs])), max(r["n_iter"] for r in rs),
             min(r["n_samples"] for r in rs), max(r["n_samples"] for r in rs),
+            _fmt(_med(subj_norm)), _fmt(norm_p25), _fmt(norm_p75), _fmt(norm_iqr),
         ])
     return out
 
@@ -235,21 +314,30 @@ SUMMARY_HEADER = [
     "device", "impl", "chunk", "n_cells", "n_subjects", "subjects", "t_pooled_median", "t_subj_median",
     "t_subj_p25", "t_subj_p75", "mem_median", "s_per_iter_median", "ll_median", "n_iter_min",
     "n_iter_median", "n_iter_max", "n_samples_min", "n_samples_max",
+    "s_per_iter_per_1m_median", "s_per_iter_per_1m_p25", "s_per_iter_per_1m_p75", "s_per_iter_per_1m_iqr",
 ]
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", type=Path, required=True, help="sweep out-root (contains gpu/ and/or cpu/)")
     ap.add_argument("--tag", default="fir_unified")
     ap.add_argument("--out-dir", type=Path, default=Path(__file__).resolve().parents[2] / "comparator" / "results" / "xperf_chunksize" / "raw")
+    ap.add_argument("--slow-fit-selection", type=Path, default=None,
+                    help="Optional slow_fit_selection.tsv overlay table (selects r2 fits without mutating r1).")
+    ap.add_argument("--rerun-root", type=Path, default=None,
+                    help="Rerun out-root (contains cpu/ and/or gpu/) required when --slow-fit-selection chooses any r2.")
     ap.add_argument("--allow-mixed-hardware", action="store_true",
                     help="Override R1-04 homogeneity check (diagnostic inspection of legacy archives only).")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     rows = load_cells(args.root)
     if not rows:
         raise SystemExit(f"no result cells under {args.root}")
+    if args.slow_fit_selection is not None:
+        if args.rerun_root is None:
+            raise SystemExit("--rerun-root is required when --slow-fit-selection is provided")
+        rows = apply_slow_fit_selection(rows, args.slow_fit_selection, args.rerun_root)
     if not args.allow_mixed_hardware:
         verify_provenance_homogeneity(rows)
     print(f"[agg] {len(rows)} cells (hardware homogeneity verified)")
@@ -261,17 +349,19 @@ def main() -> int:
         write_csv(
             args.out_dir / f"{args.tag}_{device}_percell.csv",
             [
-                "device", "impl", "chunk", "rep", "subject", "fit_time_s", "s_per_iter", "ll_final",
-                "n_iter", "max_iter", "n_samples", "mem_gb", "nvml_gb", "alloc_gb", "pool_gb",
+                "device", "impl", "chunk", "rep", "subject", "fit_time_s", "s_per_iter", "s_per_iter_per_1m",
+                "ll_final", "n_iter", "max_iter", "n_samples", "mem_gb", "nvml_gb", "alloc_gb", "pool_gb",
                 "ctx_gb", "rss_gb", "gnu_time_rss_gb", "clamped", "cpu_model", "gpu_slice", "threads_requested",
+                "source_run",
             ],
             [
                 [
                     r["device"], r["impl"], r["chunk"], r["rep"], r["subject"], _fmt(r["fit_time_s"]),
-                    _fmt(r["s_per_iter"]), _fmt(r["ll_final"]), r["n_iter"], r["max_iter"], r["n_samples"],
-                    _fmt(mem_of(r)), _fmt(r["nvml_gb"]), _fmt(r["alloc_gb"]), _fmt(r["pool_gb"]),
-                    _fmt(r["ctx_gb"]), _fmt(r["rss_gb"]), _fmt(r["gnu_time_rss_gb"]), r["clamped"],
-                    r["cpu_model"] or "", r["gpu_slice"] or "", r["threads_requested"] or "",
+                    _fmt(r["s_per_iter"]), _fmt(r.get("s_per_iter_per_1m")), _fmt(r["ll_final"]), r["n_iter"],
+                    r["max_iter"], r["n_samples"], _fmt(mem_of(r)), _fmt(r["nvml_gb"]), _fmt(r["alloc_gb"]),
+                    _fmt(r["pool_gb"]), _fmt(r["ctx_gb"]), _fmt(r["rss_gb"]), _fmt(r["gnu_time_rss_gb"]),
+                    r["clamped"], r["cpu_model"] or "", r["gpu_slice"] or "", r["threads_requested"] or "",
+                    r.get("source_run", "r1"),
                 ]
                 for r in drows
             ],
