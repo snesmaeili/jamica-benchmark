@@ -210,7 +210,7 @@ def test_item14_cosmetics_rules() -> None:
     assert "#257de0" not in f6_code.lower()
     assert "— 120 channels" in f6_code
     assert "— 19 channels" in f6_code
-    assert "— 127 channels" in f6_code
+    assert "— 123 channels" in f6_code
     assert '— 120 ch"' not in f6_code and '— 19 ch"' not in f6_code and '— 127 ch"' not in f6_code
 
     # Figure 1 Panel B: legends placed cleanly above axes (off density peaks)

@@ -55,7 +55,7 @@ COHORTS = [
         "label": "Eyes-open rest",
         "accession": "ds004621",
         "role": "High-density resting replication",
-        "chans": "127 stored $\\rightarrow 64$ PCs\n(128-channel system)",
+        "chans": "123 of 127 stored $\\rightarrow$ 64 PCs\n(128-channel system)",
         "sampling": "1000 $\\rightarrow$ 250~Hz",
     },
 ]
