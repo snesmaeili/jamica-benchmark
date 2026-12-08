@@ -1224,7 +1224,7 @@ def make_figure2_reference() -> dict:
                 ax.text(
                     -0.15,
                     0.5,
-                    f"Difficult {row + 1}\nsource {source + 1}",
+                    f"Example {row + 1}\nsource {source + 1}",
                     transform=ax.transAxes,
                     ha="right",
                     va="center",
@@ -1262,7 +1262,7 @@ def make_figure2_reference() -> dict:
                 ("C", "Known-topography recovery", [ax_c]),
             ],
             [
-                ("D", "Common difficult topographies", [ax for r in d_axes for ax in r]),
+                ("D", "Example maps (seed 101)", [ax for r in d_axes for ax in r]),
             ],
         ],
     )
@@ -1760,6 +1760,19 @@ def make_figure3() -> dict:
     ax.set_xlabel(
         "$\\Delta$ near-dipolar fraction\n(percentage points)",
         fontsize=7.8,
+    )
+    ax.legend(
+        handles=[
+            Line2D([0], [0], marker="o", color="none", markerfacecolor=INK, markeredgecolor=INK, markersize=4.6, label="RV \u22645%"),
+            Line2D([0], [0], marker="D", color="none", markerfacecolor=INK, markeredgecolor=INK, markersize=4.2, label="RV \u226410%"),
+        ],
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.30),
+        ncol=2,
+        frameon=False,
+        fontsize=pubstyle.DENSE_PT,
+        handletextpad=0.3,
+        columnspacing=1.0,
     )
     add_dataset_bands(
         ax,
@@ -2854,7 +2867,7 @@ MULTIMODEL_META = {
         "root": MM_ROOTS["ds004621 rest (127 ch)"],
         "cohort_id": "ds004621_rest_127ch",
         "dataset": "ds004621",
-        "display": "Eyes-open rest — 127 ch",
+        "display": "Eyes-open rest — 123 ch",
         "source_type": "real_eeg",
         "surrogate_type": "none",
         "recorded_channel_count": 128,
@@ -3127,7 +3140,7 @@ def _load_multimodel_audit() -> tuple[pd.DataFrame, dict, pd.DataFrame, pd.DataF
             "ds004505_task_120ch": "120 selected scalp-EEG channels, reduced to 16 PCs for the model-order sweep.",
             "ds004505_task_19ch": "19 name-matched 10-20 channels selected from ds004505, reduced to 16 PCs.",
             "ds004504_rest_19ch": "19 EEG channels, reduced to 16 PCs.",
-            "ds004621_rest_127ch": "A nominal 128-channel system with 127 stored EEG channels because FCz was the online reference; reduced to 16 PCs.",
+            "ds004621_rest_127ch": "A nominal 128-channel system with 127 stored EEG channels because FCz was the online reference; the 123 channels with standard_1005 positions were retained and reduced to 16 PCs.",
         },
         "surrogate_method_audit": {
             "stage": "Applied after PCA and per-component variance normalisation.",
@@ -3250,7 +3263,7 @@ def make_figure5_multimodel_published(
             markeredgecolor=pubstyle.INK,
             markeredgewidth=0.5,
             linewidth=1.85,
-            label=r"non-stationary ($M_{\mathrm{true}}=3$)",
+            label="three regimes",
         )
         ax.plot(
             stationary.M,
@@ -3262,7 +3275,7 @@ def make_figure5_multimodel_published(
             markeredgecolor=pubstyle.INK_SECONDARY,
             markeredgewidth=0.95,
             linewidth=1.45,
-            label="stationary",
+            label="stationary control",
         )
         ax.axvline(3, color=pubstyle.INK_MUTED, linestyle=":", linewidth=0.95)
         ax.set_xticks([1, 3, 5, 7, 10])
@@ -3273,15 +3286,15 @@ def make_figure5_multimodel_published(
         frameon=False,
         loc="lower right",
         fontsize=pubstyle.DENSE_PT,
-        handlelength=1.6,
+        handlelength=1.2,
         labelspacing=0.3,
     )
 
     real_styles = {
-        "ds004505_task_120ch": (pubstyle.INK, "o", "-", pubstyle.INK, "Table tennis — 120 channels"),
-        "ds004505_task_19ch": (pubstyle.INK, "s", "--", pubstyle.SURFACE, "Table tennis — 19 channels"),
-        "ds004504_rest_19ch": (pubstyle.INK_SECONDARY, "^", "-.", pubstyle.INK_SECONDARY, "Eyes-closed rest — 19 channels"),
-        "ds004621_rest_127ch": (pubstyle.INK_MUTED, "D", ":", pubstyle.SURFACE, "Eyes-open rest — 127 channels"),
+        "ds004505_task_120ch": ("#0072B2", "o", "-", "#0072B2", "Table tennis — 120 channels"),
+        "ds004505_task_19ch": ("#56B4E9", "s", "--", pubstyle.SURFACE, "Table tennis — 19 channels"),
+        "ds004504_rest_19ch": ("#D55E00", "^", "-.", "#D55E00", "Eyes-closed rest — 19 channels"),
+        "ds004621_rest_127ch": ("#009E73", "D", ":", pubstyle.SURFACE, "Eyes-open rest — 123 channels"),
     }
     phase_styles = {
         "ds004505_phase_surrogate": (pubstyle.INK_SECONDARY, (0, (4, 2)), "Table tennis phase surrogate"),
@@ -3346,7 +3359,7 @@ def make_figure5_multimodel_published(
             ax.plot([1, 10], [1, 10], color="#D4D7DA", linestyle=":", linewidth=0.9, zorder=0)
             ax.set_ylim(0.75, 10.35)
     legend_handles.append(
-        Line2D([0], [0], color=pubstyle.INK_SECONDARY, linestyle=(0, (1, 1.5)), linewidth=1.35, label="Synthetic stationary")
+        Line2D([0], [0], color=pubstyle.INK_SECONDARY, linestyle=(0, (1, 1.5)), linewidth=1.35, label="Stationary control")
     )
 
     fig.legend(
@@ -3367,11 +3380,11 @@ def make_figure5_multimodel_published(
     # per row to avoid aligning panel E to panel B's column x0.
     pubstyle.add_panel_letters(
         fig,
-        [[("A", "Likelihood gain", axes_top[0]), ("B", "Source recovery", axes_top[1]), ("C", "Map recovery", axes_top[2])]],
+        [[("A", "Simulation: likelihood gain", axes_top[0]), ("B", "Source recovery", axes_top[1]), ("C", "Map recovery", axes_top[2])]],
     )
     pubstyle.add_panel_letters(
         fig,
-        [[("D", "Likelihood gain", axes_bot[0]), ("E", "Effective model count", axes_bot[1])]],
+        [[("D", "Real EEG: likelihood gain", axes_bot[0]), ("E", "Effective model count", axes_bot[1])]],
     )
     target_dir = FIG_DIR if output_dir is None else output_dir
     pubstyle.save_figure_pair(fig, target_dir, stem)
