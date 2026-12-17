@@ -39,7 +39,7 @@ COHORTS = [
     {"label": "Table tennis, 120 channels", "cohort": "mmbench_ds004505", "group": "real"},
     {"label": "Table tennis, 19 channels", "cohort": "mmbench_ds004505_ch19", "group": "real"},
     {"label": "Eyes-closed rest, 19 channels", "cohort": "mmbench_ds004504", "group": "real"},
-    {"label": "Eyes-open rest, 127 channels", "cohort": "mmbench_ds004621", "group": "real"},
+    {"label": "Eyes-open rest, 123 channels", "cohort": "mmbench_ds004621", "group": "real"},
     {"label": "Table tennis phase surrogate", "cohort": "mmbench_ds004505_surr", "group": "surrogate"},
     {"label": "Eyes-closed rest phase surrogate", "cohort": "mmbench_ds004504_surr", "group": "surrogate"},
 ]
