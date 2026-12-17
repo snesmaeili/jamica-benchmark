@@ -99,8 +99,12 @@ def main() -> None:
     if raw_chunk is None or not str(raw_chunk).strip():
         raw_chunk = cfg.get("block_size")
     requested_chunk_t: int | None = None
-    if raw_chunk is not None and str(raw_chunk).strip().lower() not in ("", "none", "full", "fullbatch"):
-        requested_chunk_t = int(str(raw_chunk).strip())
+    if raw_chunk is not None:
+        _chunk_tok = str(raw_chunk).strip().lower()
+        if _chunk_tok in ("full", "fullbatch"):
+            requested_chunk_t = int(n_samples)
+        elif _chunk_tok not in ("", "none"):
+            requested_chunk_t = int(_chunk_tok)
 
     # Iteration-matched mode: pyamica has THREE stop families (use_min_dll, use_grad_norm, minlrate);
     # disable all so the fit runs the full max_iter.

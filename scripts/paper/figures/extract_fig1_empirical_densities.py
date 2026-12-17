@@ -20,19 +20,15 @@ import pandas as pd
 from scipy.special import gammaln
 
 
-from _paths import DATA_ROOT as WORKSPACE, REPO_ROOT
+from _paths import DATA_ROOT, OUT_ROOT, REPO_ROOT, add_path_args, configure_paths, data, study_agg
 
 HERE = Path(__file__).resolve().parent
-RESULT_DIR = WORKSPACE / "realeeg_f64/ds004505"
+RESULT_DIR = data("results", "realeeg", "runs", "ds004505")
 JSON_PATH = RESULT_DIR / "benchmark_sub-01_hp1.0hz_jax_gpu.json"
 ICA_PATH = RESULT_DIR / "benchmark_sub-01_hp1.0hz_jax_gpu_ica.fif"
-RAW_PATH = (
-    WORKSPACE
-    / "datasets/ds004505/raw_bids/sub-01/eeg"
-    / "sub-01_task-TableTennis_eeg.fdt"
-)
-CSV_PATH = WORKSPACE / "fig1/fig1_empirical_densities.csv"
-AUDIT_PATH = WORKSPACE / "fig1/fig1_empirical_densities_audit.json"
+RAW_PATH = data("datasets", "ds004505", "raw_bids", "sub-01", "eeg", "sub-01_task-TableTennis_eeg.fdt")
+CSV_PATH = study_agg("realeeg", "fig1_empirical_densities.csv")
+AUDIT_PATH = study_agg("realeeg", "fig1_empirical_densities_audit.json")
 
 
 def sha256(path: Path) -> str:
@@ -61,17 +57,31 @@ def mixture_pdf(
 
 def main(argv: list[str] | None = None) -> None:
     import argparse
-    from _paths import add_path_args, configure_paths
-    global WORKSPACE, RESULT_DIR, CSV_PATH, AUDIT_PATH
+    global RESULT_DIR, JSON_PATH, ICA_PATH, RAW_PATH, CSV_PATH, AUDIT_PATH
     ap = argparse.ArgumentParser()
     add_path_args(ap)
     args = ap.parse_args(argv)
     data_root, out_root = configure_paths(args.results_root, args.out)
-    WORKSPACE = data_root
-    RESULT_DIR = data_root / "realeeg_f64/ds004505"
     CSV_PATH = out_root / "fig1_empirical_densities.csv"
     AUDIT_PATH = out_root / "fig1_empirical_densities_audit.json"
     out_root.mkdir(parents=True, exist_ok=True)
+
+    # New shared README layout: copy pre-aggregated empirical densities if already provided
+    agg_csv = study_agg("realeeg", "fig1_empirical_densities.csv")
+    agg_audit = study_agg("realeeg", "fig1_empirical_densities_audit.json")
+    if agg_csv.is_file():
+        CSV_PATH.write_bytes(agg_csv.read_bytes())
+        if agg_audit.is_file():
+            AUDIT_PATH.write_bytes(agg_audit.read_bytes())
+        print(f"wrote {CSV_PATH} (from {agg_csv})")
+        return
+
+    RESULT_DIR = data_root / "results" / "realeeg" / "runs" / "ds004505"
+    json_matches = sorted(RESULT_DIR.glob("benchmark_sub-01_*jax_gpu.json")) if RESULT_DIR.is_dir() else []
+    ica_matches = sorted(RESULT_DIR.glob("benchmark_sub-01_*jax_gpu_ica.fif")) if RESULT_DIR.is_dir() else []
+    JSON_PATH = json_matches[0] if json_matches else (RESULT_DIR / "benchmark_sub-01_hp1.0hz_jax_gpu.json")
+    ICA_PATH = ica_matches[0] if ica_matches else (RESULT_DIR / "benchmark_sub-01_hp1.0hz_jax_gpu_ica.fif")
+    RAW_PATH = data_root / "datasets" / "ds004505" / "raw_bids" / "sub-01" / "eeg" / "sub-01_task-TableTennis_eeg.fdt"
     for path in (JSON_PATH, ICA_PATH, RAW_PATH):
         if not path.exists():
             raise FileNotFoundError(path)
@@ -80,7 +90,7 @@ def main(argv: list[str] | None = None) -> None:
         sys.path.insert(0, str(REPO_ROOT))
     os.environ.setdefault(
         "BIDS_ROOT_DS4505",
-        str(WORKSPACE / "datasets/ds004505/raw_bids"),
+        str(data_root / "datasets" / "ds004505" / "raw_bids"),
     )
     from amica_python.benchmark.runner import load_data, preprocess
 

@@ -176,6 +176,8 @@ def load_cells(root: Path) -> list[dict]:
                 vs = d.get("vram_stats") or {}
                 pool = _f(vs.get("peak_pool_bytes"))
                 prov = d.get("provenance") or {}
+                eff_cfg = d.get("effective_config") or {}
+                eff_chunk_t = eff_cfg.get("effective_chunk_t", d.get("block_size"))
                 rows.append({
                     "device": device,
                     "cell": cell_dir.name,
@@ -184,6 +186,7 @@ def load_cells(root: Path) -> list[dict]:
                     "dtype": d.get("dtype", "mixed" if "mixed" in impl else "float64"),
                     "estep_path": d.get("estep_path"),
                     "chunk": chunk,
+                    "effective_chunk_t": eff_chunk_t,
                     "rep": int(m["rep"]),
                     "subject": rm["subject"],
                     "fit_time_s": fit,
@@ -272,6 +275,58 @@ def apply_slow_fit_selection(
             f"slow_fit_selection requested {expected_r2} r2 replacements, but matched {applied} base rows"
         )
     return out
+
+
+def apply_pyamica_fullbatch_overlay(
+    rows: list[dict],
+    r1_rows: list[dict],
+    overlay_root: Path,
+) -> tuple[list[dict], list[dict]]:
+    """Replace CPU ``pyamica`` ``fullbatch`` rows from a verified rerun directory.
+
+    Fails closed if ``overlay_root`` has zero CPU ``pyamica`` ``fullbatch`` cells
+    or if ANY overlay cell has ``effective_chunk_t != n_samples``.
+    """
+    ov_all = load_cells(overlay_root)
+    ov_fb = [
+        r for r in ov_all
+        if r["device"] == "cpu" and r["impl"] == "pyamica" and r["chunk"] == "fullbatch"
+    ]
+    if not ov_fb:
+        raise FileNotFoundError(
+            f"No CPU pyamica fullbatch cells found under {overlay_root}"
+        )
+    ov_index: dict[tuple[int, str], dict] = {}
+    for rr in ov_fb:
+        eff = rr.get("effective_chunk_t")
+        ns = int(rr.get("n_samples") or 0)
+        if eff is None or ns <= 0 or int(eff) != ns:
+            raise ValueError(
+                f"pyamica full-batch overlay FAILED verification for {rr['subject']}: "
+                f"effective_chunk_t={eff!r} != n_samples={ns}"
+            )
+        rr_copy = dict(rr)
+        rr_copy["source_run"] = "pyamica_fullbatch_rerun"
+        ov_index[(int(rr["budget"]), str(rr["subject"]))] = rr_copy
+
+    def _replace(target: list[dict]) -> list[dict]:
+        replaced_keys: set[tuple[int, str]] = set()
+        out_list: list[dict] = []
+        for r in target:
+            if r["device"] == "cpu" and r["impl"] == "pyamica" and r["chunk"] == "fullbatch":
+                key = (int(r["budget"]), str(r["subject"]))
+                if key in ov_index:
+                    out_list.append(dict(ov_index[key]))
+                    replaced_keys.add(key)
+                    continue
+            out_list.append(r)
+        # Append any overlay subjects not previously present in base
+        for key, rec in sorted(ov_index.items()):
+            if key not in replaced_keys:
+                out_list.append(dict(rec))
+        return out_list
+
+    return _replace(rows), _replace(r1_rows)
 
 
 def write_csv(path: Path, header: list[str], rows: list[list]) -> None:
@@ -364,6 +419,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="Optional slow_fit_selection.tsv overlay table (selects r2 fits without mutating r1).")
     ap.add_argument("--rerun-root", type=Path, default=None,
                     help="Rerun out-root (contains cpu/ and/or gpu/) required when --slow-fit-selection chooses any r2.")
+    ap.add_argument("--pyamica-fullbatch-overlay", type=Path, default=None,
+                    help="Optional verified pyamica CPU full-batch rerun root (replaces broken chunk_t=16384 FB cells).")
     ap.add_argument("--allow-mixed-hardware", action="store_true",
                     help="Override R1-04 homogeneity check (diagnostic inspection of legacy archives only).")
     args = ap.parse_args(argv)
@@ -376,6 +433,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.rerun_root is None:
             raise SystemExit("--rerun-root is required when --slow-fit-selection is provided")
         rows = apply_slow_fit_selection(r1_rows, args.slow_fit_selection, args.rerun_root)
+    if args.pyamica_fullbatch_overlay is not None:
+        rows, r1_rows = apply_pyamica_fullbatch_overlay(rows, r1_rows, args.pyamica_fullbatch_overlay)
     if not args.allow_mixed_hardware:
         verify_provenance_homogeneity(rows)
     print(f"[agg] {len(rows)} cells (hardware homogeneity verified)")

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Generate tab_correctness.tex (Supplementary Table S8) from the campaign evidence files.
 
-Sources, all produced from raw arrays of the jamica 0.3.0 campaign (September 2026):
+Sources, all produced from raw arrays of the jamica campaign under
+``results/parity_fortran/aggregated/``:
 
-* ``fig2_reference_evidence.json`` and ``fig2_reference_density.csv`` beside this script,
-  written by ``scripts/v030_build_fig2_evidence.py`` in the validation workspace from the
-  Fortran-parity ``parity.json`` files, the cross-backend agreement tables, the test-job
-  outputs (full-batch/chunked pair, MNE interoperability) and the seed-robustness table;
-* ``agg/nearstock_parity_v030.json`` (``scripts/v030_nearstock_parity.py``): the
-  free-initialisation Fortran agreement row.
+* ``fig2_reference_evidence.json`` and ``fig2_reference_density.csv``, built by
+  ``scripts/parity/build_fig2_evidence.py`` from the Fortran-parity cell JSONs
+  (including the five free-initialisation ``free_init_K3_newton_seed{0..4}.json``
+  cells aggregated into ``free_init_summary``), the cross-backend agreement
+  tables, the full-batch/chunked pair, and MNE interoperability outputs.
 
 The density statistics (Pearson r, nRMSE/IQR per parameter) are recomputed here from the
 density CSV with the same formulas as make_main_figures.py, so the table never depends on
@@ -16,8 +16,8 @@ the order in which the figure and the table are regenerated. A partial evidence 
 (``complete: false``) is refused.
 
 Usage:
-    python make_tab_correctness.py            # print
-    python make_tab_correctness.py --write    # write <OUT_ROOT>/tab_correctness.tex
+    python make_tab_correctness.py --results-root <root>            # print
+    python make_tab_correctness.py --results-root <root> --write    # write <OUT_ROOT>/tab_correctness.tex
 """
 
 from __future__ import annotations
@@ -29,13 +29,15 @@ from pathlib import Path
 
 import numpy as np
 
-from _paths import data, out
+from _paths import add_path_args, configure_paths, out, study_agg
 
 HERE = Path(__file__).resolve().parent
-EVIDENCE = data("parity", "fig2_reference_evidence.json")
-DENSITY = data("parity", "fig2_reference_density.csv")
-NEARSTOCK_JSON = data("results", "v030", "agg", "nearstock_parity_v030.json")
-OUT = out("tab_correctness.tex")
+
+
+def _require_key(obj: dict, key: str, source: Path) -> object:
+    if key not in obj:
+        raise KeyError(f"{source}: missing required key {key!r}")
+    return obj[key]
 
 
 def sci(x: float, sig: int = 2) -> str:
@@ -75,10 +77,22 @@ def rmin(x: float) -> str:
     return r(x, dp)
 
 
-def density_stats(csv_path: Path) -> dict[str, dict[str, float]]:
+def density_stats(csv_path: Path) -> tuple[dict[str, dict[str, float]], int]:
     """Pearson r and nRMSE/IQR per density parameter (same formulas as make_main_figures)."""
     import pandas as pd
+
+    if not csv_path.is_file():
+        raise FileNotFoundError(f"Missing required density CSV: {csv_path}")
     density = pd.read_csv(csv_path)
+    required = [
+        f"{key}_{side}"
+        for key in ("alpha", "mu", "beta", "rho")
+        for side in ("fortran", "python")
+    ]
+    missing = [col for col in required if col not in density.columns]
+    if missing:
+        raise KeyError(f"{csv_path}: missing required column(s) {missing}")
+
     stats = {}
     for key in ("alpha", "mu", "beta", "rho"):
         x = density[f"{key}_fortran"].to_numpy(float)
@@ -91,33 +105,71 @@ def density_stats(csv_path: Path) -> dict[str, dict[str, float]]:
     return stats, len(density)
 
 
-def main() -> int:
-    from _paths import add_path_args, configure_paths
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--write", action="store_true")
     add_path_args(ap)
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     configure_paths(args.results_root, args.out)
 
-    ev = json.loads(EVIDENCE.read_text(encoding="utf-8"))
-    if not ev.get("complete", False):
-        raise SystemExit(f"{EVIDENCE.name} is a partial build (complete=false); rebuild it with "
-                         "scripts/v030_build_fig2_evidence.py once every campaign input exists")
-    near = json.loads(NEARSTOCK_JSON.read_text(encoding="utf-8"))
-    panel = {e["label"].replace("\n", " "): e for e in ev["panel_a"]}
-    dens, n_terms = density_stats(DENSITY)
-    back, chunk, mne = ev["backend"], ev["chunking"], ev["mne"]
+    evidence_path = study_agg("parity_fortran", "fig2_reference_evidence.json")
+    density_path = study_agg("parity_fortran", "fig2_reference_density.csv")
+    out_path = out("tab_correctness.tex")
 
-    def p(label):
+    for req in (evidence_path, density_path):
+        if not req.is_file():
+            raise FileNotFoundError(f"Missing required correctness table input: {req}")
+
+    ev = json.loads(evidence_path.read_text(encoding="utf-8"))
+    if not bool(_require_key(ev, "complete", evidence_path)):
+        raise SystemExit(
+            f"{evidence_path.name} is a partial build (complete=false); rebuild it "
+            "once every campaign input exists"
+        )
+    free_init = _require_key(ev, "free_init_summary", evidence_path)
+    if not isinstance(free_init, dict):
+        raise ValueError(f"{evidence_path}: 'free_init_summary' must be an object")
+    for k in ("n_seeds", "max_iter", "relative_ll_difference_pct", "worst_row_correlation"):
+        _require_key(free_init, k, evidence_path)
+    for k in ("median", "min", "max"):
+        _require_key(free_init["relative_ll_difference_pct"], k, evidence_path)
+        _require_key(free_init["worst_row_correlation"], k, evidence_path)
+
+    panel_rows = _require_key(ev, "panel_a", evidence_path)
+    panel = {}
+    for e in panel_rows:
+        lbl = str(_require_key(e, "label", evidence_path)).replace("\n", " ")
+        panel[lbl] = e
+    dens, n_terms = density_stats(density_path)
+    back = _require_key(ev, "backend", evidence_path)
+    chunk = _require_key(ev, "chunking", evidence_path)
+    mne = _require_key(ev, "mne", evidence_path)
+
+    def p(label: str) -> dict:
         for k, v in panel.items():
             if label in k:
                 return v
-        raise SystemExit(f"panel_a row not found: {label}")
+        raise KeyError(f"{evidence_path}: panel_a row not found: {label!r}")
 
     k1, k3n, k3g = p("K=1, Newton"), p("K=3, Newton"), p("natural gradient")
     real = p("ds004505 sub-01")
-    fixture_iters = int(k3n["fixture"]["max_iter"])
-    fixture_samples = int(k3n["fixture"]["n_samples"])
+    fixture_iters = int(_require_key(_require_key(k3n, "fixture", evidence_path), "max_iter", evidence_path))
+    fixture_samples = int(_require_key(k3n["fixture"], "n_samples", evidence_path))
+
+    for row_obj in (k1, k3n, k3g, real):
+        _require_key(row_obj, "relative_ll_difference_pct", evidence_path)
+        _require_key(row_obj, "worst_row_correlation", evidence_path)
+    _require_key(real, "absolute_ll_difference", evidence_path)
+    _require_key(real, "mean_row_correlation", evidence_path)
+
+    for k in ("n_subjects", "median_worst_row_correlation", "maximum_absolute_mir_difference_kbits_s"):
+        _require_key(back, k, evidence_path)
+    for k in ("n_components", "n_samples", "max_iter", "chunk_size",
+              "absolute_final_ll_difference", "unmixing_frobenius_relative_error"):
+        _require_key(chunk, k, evidence_path)
+    for k in ("tests_selected", "python_ci_versions", "ci_operating_systems",
+              "transform_inverse_frobenius_relative_residual"):
+        _require_key(mne, k, evidence_path)
 
     dr = min(v["pearson_r"] for v in dens.values())
     nl = min(v["nrmse_over_iqr"] for v in dens.values())
@@ -144,13 +196,18 @@ def main() -> int:
          f"{n_terms} aligned density terms"),
         ("& 6-channel Laplacian, \\(K=3\\), Newton, free initialization on both sides",
          "Relative \\(\\Delta LL\\); \\(r_W^{\\min}\\)",
-         f"{pct(near['rel_ll_delta_pct'])}; {rmin(near['W_matched_abs_r_min'])}",
-         f"Converged solutions compared in sensor space; {int(near['config']['max_iter']):,} iterations"),
+         f"{pct(float(free_init['relative_ll_difference_pct']['median']))} "
+         f"({pct(float(free_init['relative_ll_difference_pct']['min']))}--"
+         f"{pct(float(free_init['relative_ll_difference_pct']['max']))}); "
+         f"{rmin(float(free_init['worst_row_correlation']['median']))} "
+         f"(min {rmin(float(free_init['worst_row_correlation']['min']))})",
+         f"Converged solutions in sensor space; {int(free_init['n_seeds'])} seeds, "
+         f"{int(free_init['max_iter']):,} iterations"),
         ("& Table tennis sub-01, 64 PCs, 100 iterations",
          "Absolute \\(\\Delta LL\\) (relative);\n\\(\\bar r_W\\) (\\(r_W^{\\min}\\))",
          f"{sci(real['absolute_ll_difference'])}\n({pct(real['relative_ll_difference_pct'])});\n"
          f"{r(real['mean_row_correlation'], 5)} ({rmin(real['worst_row_correlation'])})",
-         "One subject; single model"),
+         "One participant; single model"),
     ]
 
     body = "\n\n".join(f"{a}\n& {b}\n& {c}\n& {d} \\\\" for a, b, c, d in rows)
@@ -189,9 +246,8 @@ reordering, rank reduction, model access, and ICLabel
 & Not a universal conformance claim \\\\"""
 
     tex = f"""% GENERATED by scripts/paper/figures/make_tab_correctness.py -- do not edit by hand.
-% Sources: fig2_reference_evidence.json and fig2_reference_density.csv (built from the
-% jamica 0.3.0 campaign outputs by scripts/v030_build_fig2_evidence.py) and
-% agg/nearstock_parity_v030.json (scripts/v030_nearstock_parity.py).
+% Sources: results/parity_fortran/aggregated/fig2_reference_evidence.json and
+% results/parity_fortran/aggregated/fig2_reference_density.csv.
 % Supplementary numerical audit supporting main Figure~\\ref{{fig:reference-agreement}}.
 \\begin{{table}}[htbp]
 \\centering
@@ -235,18 +291,20 @@ AMICA (\\(M=1\\)) and to the listed fixtures only.
 \\end{{table}}
 """
     if args.write:
-        OUT.write_text(tex, encoding="utf-8")
-        print(f"wrote {OUT}")
+        out_path.write_text(tex, encoding="utf-8")
+        print(f"wrote {out_path}")
     else:
         print(tex)
 
     print("\nrow sources:")
     for lbl, e in panel.items():
-        print(f"  {lbl:44s} <- {e.get('source', '?')[:70]}")
-    print(f"  {'free-initialisation row':44s} <- {NEARSTOCK_JSON}")
-    print(f"  {'cross-backend':44s} <- {back.get('source', '?')[:70]}")
-    print(f"  {'full-batch/chunked':44s} <- {chunk.get('source', '?')[:70]}")
-    print(f"  {'MNE interoperability':44s} <- {mne.get('source', '?')[:70]}")
+        src = str(e["source"])[:70] if "source" in e else "(unrecorded)"
+        print(f"  {lbl:44s} <- {src}")
+    free_srcs = free_init.get("sources") or []
+    print(f"  {'free-initialisation row':44s} <- {evidence_path} ({len(free_srcs)} seeds)")
+    for name, block in (("cross-backend", back), ("full-batch/chunked", chunk), ("MNE interoperability", mne)):
+        src = str(block["source"])[:70] if "source" in block else "(unrecorded)"
+        print(f"  {name:44s} <- {src}")
     return 0
 
 
